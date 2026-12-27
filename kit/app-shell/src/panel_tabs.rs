@@ -8,6 +8,7 @@ use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::panel::{Beside, Panel, PartId};
 use ahjo_app_kit::popup::OpensPopup;
+use ahjo_app_kit::settings;
 use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::{kit, pane};
 use gpui::{
@@ -343,10 +344,12 @@ impl Shell {
                 None => hub.fleet.here().state == LinkState::Open,
             };
             let away = (!is_live).then(|| {
-                let known = tab.node.as_ref().map(|node| hub.settings.nodes.get(node));
-                known.map_or(String::new(), |n| {
-                    n.map_or("its device".into(), |n| n.device.clone())
-                })
+                let name = |node: &String| {
+                    Some(settings::label(&hub.settings.nodes, node))
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| "its device".into())
+                };
+                tab.node.as_ref().map(name).unwrap_or_default()
             });
             let state = match (away, self.index_of(page)) {
                 (Some(device), _) => Waits::Node(device),

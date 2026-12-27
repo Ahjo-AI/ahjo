@@ -570,6 +570,17 @@ impl Page for FilesPage {
         if state != Some(LinkState::Open) {
             if self.tree.node == node.as_str() {
                 self.tree.away = true;
+                // No longer followed: the list goes to a node that is.
+                if state.is_none()
+                    && let Some(first) = self.host.first(cx)
+                {
+                    self.on_node(first.as_str(), cx);
+                }
+            }
+            if state.is_none()
+                && let Some(list) = &self.panel
+            {
+                list.update(cx, |list, cx| list.link(node, None, window, cx));
             }
             cx.notify();
             return;
@@ -592,9 +603,15 @@ impl Page for FilesPage {
             self.start(cx);
             self.refresh_recent(cx);
         }
-        if !self.restored {
+        let kept: store::Kept = self.host.setting(cx).unwrap_or_default();
+        // The files kept are of the node they were open on.
+        let of = match kept.tree.node.is_empty() {
+            true => self.host.here(cx).map(|n| n.0).unwrap_or_default(),
+            false => kept.tree.node.clone(),
+        };
+        if !self.restored && of == node.as_str() {
             self.restored = true;
-            let kept: store::Kept = self.host.setting(cx).unwrap_or_default();
+            self.on_node(node.as_str(), cx);
             let here = self.tree.node.clone();
             for tab in &kept.tabs {
                 self.tabs.show((here.clone(), tab.clone()), true, None);
@@ -1151,7 +1168,7 @@ impl FilesPage {
         NodeId(self.tree.node.clone())
     }
     /// Shows `node`'s files from here on.
-    fn on_node(&mut self, node: &str, cx: &mut Context<Self>) {
+    pub(crate) fn on_node(&mut self, node: &str, cx: &mut Context<Self>) {
         if self.tree.node != node {
             self.tree.choose_node(node);
             self.recent = None;
@@ -1164,7 +1181,7 @@ impl FilesPage {
         }
     }
     pub fn start(&mut self, cx: &mut Context<Self>) {
-        let Some(node) = self.host.nodes(cx).first().map(|n| n.id.to_string()) else {
+        let Some(node) = self.host.first(cx).map(|n| n.to_string()) else {
             return;
         };
         if self.tree.node.is_empty() {

@@ -51,7 +51,7 @@ impl Terminals {
     /// Reads the quotas that are due from the serving node; `opened` when
     /// its link just opened.
     pub(super) fn read_quota(&mut self, opened: bool, cx: &mut Context<Self>) {
-        let Some(node) = self.host.nodes(cx).first().map(|n| n.id.0.clone()) else {
+        let Some(node) = self.host.first(cx).map(|n| n.0) else {
             return;
         };
         self.quota.of(&node);
@@ -63,7 +63,7 @@ impl Terminals {
     /// Asks for `provider`, or which there are; `pressed` by its arrow, which then shows
     /// a check for a moment.
     fn request_quota(&mut self, provider: Option<String>, pressed: bool, cx: &mut Context<Self>) {
-        let Some(node) = self.host.nodes(cx).first().map(|n| n.id.0.clone()) else {
+        let Some(node) = self.host.first(cx).map(|n| n.0) else {
             return;
         };
         self.quota.of(&node);

@@ -123,7 +123,7 @@ impl ScheduledPage {
                 choices.push(Choice {
                     id: choice_id(id, &target).into(),
                     label: target_name(&target),
-                    detail: several.then(|| node.device.clone()),
+                    detail: several.then(|| node.name.clone()),
                     ..Choice::default()
                 });
             }

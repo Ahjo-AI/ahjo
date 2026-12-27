@@ -10,7 +10,7 @@ use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, px};
 /// A file on a node, by its path there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeFile {
-    /// Empty for the serving node, as in a [`crate::host::Request`].
+    /// Empty for the first node, as in a [`crate::host::Request`].
     pub node: NodeId,
     pub path: String,
 }

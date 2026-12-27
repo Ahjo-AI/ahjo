@@ -1021,11 +1021,27 @@ impl FilesPage {
         .debug_selector(|| "files-list".into());
         let drop_into = self.tree.folder_here();
         let side = (!self.is_panel && !self.palette).then(|| self.side_switch(t, cx));
+        let page = cx.entity().downgrade();
+        let nodes = kit::node_choice(
+            t,
+            "files-node",
+            &self.host.nodes(cx),
+            &self.tree.node,
+            move |node, _, cx| {
+                let _ = page.update(cx, |page, cx| {
+                    page.on_node(node.as_str(), cx);
+                    page.keep(cx);
+                    cx.notify();
+                });
+            },
+        )
+        .map(|row| row.px(px(size::ROW_PAD)).pb(px(size::HEAD_GAP)));
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
+            .children(nodes)
             .children(side)
             .child(body);
         let frame = if !self.is_panel && (self.side == Side::Changes || self.finding.get()) {

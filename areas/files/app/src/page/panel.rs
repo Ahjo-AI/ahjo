@@ -529,9 +529,7 @@ impl FilesPage {
 }
 
 fn device(host: &Host, node: &str, cx: &App) -> String {
-    let nodes = host.nodes(cx);
-    let known = nodes.into_iter().find(|n| n.id.as_str() == node);
-    known.map_or_else(|| node.to_owned(), |n| n.device)
+    host.node_name(node, cx)
 }
 
 /// What tells the file `key` from those of its name in `others`: as many of

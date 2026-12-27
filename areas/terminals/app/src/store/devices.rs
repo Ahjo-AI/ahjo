@@ -3,7 +3,7 @@
 //! keeps its place and its last list, so nothing moves when it comes back.
 
 use super::settings::Kept;
-use ahjo_app_kit::settings::KnownNode;
+use ahjo_app_kit::settings::{KnownNode, label};
 use ahjo_terminals_contract::Session;
 use std::collections::BTreeMap;
 
@@ -34,32 +34,6 @@ pub type Heard<'a> = (bool, Option<&'a [Session]>);
 /// retain empty and offline nodes so their status remains visible.
 pub fn visible_in_search(node: &NodeRows, query: &str) -> bool {
     query.trim().is_empty() || !super::sessions::search(&node.sessions, query).is_empty()
-}
-
-/// What a remembered node is called: the name the user gave it, or else its
-/// device's, with its environment where the device has another node, and the
-/// start of its id where even that is the same.
-pub fn label(nodes: &BTreeMap<String, KnownNode>, node: &str) -> String {
-    let Some(known) = nodes.get(node) else {
-        return String::new();
-    };
-    if !known.name.is_empty() {
-        return known.name.clone();
-    }
-    let on_device = || nodes.values().filter(|n| n.device == known.device);
-    if on_device().count() < 2 {
-        return known.device.clone();
-    }
-    let label = format!("{} {}", known.device, known.environment);
-    if on_device()
-        .filter(|n| n.environment == known.environment)
-        .count()
-        < 2
-    {
-        return label;
-    }
-    let start: String = node.chars().take(4).collect();
-    format!("{label} {start}")
 }
 
 /// Every remembered node, by device: the serving node's device first, then

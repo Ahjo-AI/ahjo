@@ -1,10 +1,8 @@
-//! The app's link to the nodes: one socket per node, through the serving
-//! node, and plain HTTP to it.
+//! The app's link to the nodes: one socket and plain HTTP to each,
+//! at its own address.
 
 pub mod client;
-pub mod devices;
 pub mod fleet;
 pub mod http;
 pub mod server;
-pub mod serving;
 pub mod socket;

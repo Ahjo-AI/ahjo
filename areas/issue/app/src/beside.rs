@@ -311,7 +311,7 @@ impl Issue {
         cx: &mut Context<Self>,
     ) {
         let node = node
-            .or_else(|| self.host.nodes(cx).first().map(|n| n.id.clone()))
+            .or_else(|| self.host.first(cx))
             .unwrap_or_else(|| NodeId(String::new()));
         let host = self.host.clone();
         let at = (id, node);

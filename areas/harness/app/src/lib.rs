@@ -285,7 +285,15 @@ impl Page for HarnessPage {
     ) {
         let closed = match state {
             Some(LinkState::Open) => self.host.closed(node, "harness", cx),
-            None => None,
+            None => {
+                self.state.forget(node.as_str());
+                if self.shape.node == node.as_str() && !self.shape.editing {
+                    self.shape.node.clear();
+                    let dir = self.shape.dir.clone();
+                    self.shape_open(None, dir, None, cx);
+                }
+                None
+            }
             Some(_) => return,
         };
         self.state.set_closed(node.as_str(), closed);
@@ -298,12 +306,7 @@ impl Render for HarnessPage {
             .host
             .nodes(cx)
             .into_iter()
-            .map(|n| {
-                (
-                    n.id.to_string(),
-                    format!("{} · {}", n.device, n.environment),
-                )
-            })
+            .map(|n| (n.id.to_string(), n.name))
             .collect();
         if !self.started && !self.nodes.is_empty() {
             self.started = true;

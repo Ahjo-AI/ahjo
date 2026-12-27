@@ -323,7 +323,7 @@ impl HarnessPage {
         let v = &mut self.shape;
         let node = node
             .or_else(|| (!v.node.is_empty()).then(|| v.node.clone()))
-            .or_else(|| self.host.nodes(cx).first().map(|n| n.id.to_string()));
+            .or_else(|| self.host.first(cx).map(|n| n.to_string()));
         let Some(node) = node else {
             v.error = Some("No node is connected.".into());
             cx.notify();
@@ -800,6 +800,10 @@ impl HarnessPage {
         };
         let mut out: Vec<(String, String, String)> = vec![];
         for s in &list.read(cx).sessions {
+            // Its folder is on its own node.
+            if !self.shape.node.is_empty() && s.node != self.shape.node {
+                continue;
+            }
             let Some(cwd) = &s.cwd else { continue };
             if out.iter().any(|(d, ..)| d == cwd) {
                 continue;
@@ -833,6 +837,20 @@ impl HarnessPage {
                 .debug_selector(|| "shape-folder".into())
                 .child(self.inputs.folder.clone()),
         );
+        let page = cx.entity().downgrade();
+        let nodes = kit::node_choice(
+            &t,
+            "shape-node",
+            &self.host.nodes(cx),
+            &self.shape.node,
+            move |node, _, cx| {
+                let _ = page.update(cx, |s, cx| {
+                    let dir = s.shape.dir.clone();
+                    s.shape_open(Some(node.to_string()), dir, None, cx)
+                });
+            },
+        );
+        rows = rows.children(nodes.map(|row| row.px(px(size::ROW_PAD)).pb(px(size::HEAD_GAP))));
         let running = self.running(cx);
         let home = self
             .shape

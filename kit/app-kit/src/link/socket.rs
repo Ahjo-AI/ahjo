@@ -26,6 +26,18 @@ pub enum Event {
     Closed(LinkId, String),
 }
 
+impl Event {
+    /// The link it came from.
+    pub fn link(&self) -> LinkId {
+        match self {
+            Event::Opened(id, _)
+            | Event::Refused(id, _)
+            | Event::Frame(id, ..)
+            | Event::Closed(id, _) => *id,
+        }
+    }
+}
+
 /// Takes frames on the network thread, before they reach the UI: given the
 /// node a frame came from, its kind and body, it says whether it took the
 /// frame. A page whose frames come fast and only feed its own state (a
@@ -79,21 +91,13 @@ impl Net {
         }
     }
 
-    /// Opens a link to `url`, which reaches node `target` (`None`: the node
-    /// that answers, by its hello).
-    pub fn open(
-        &self,
-        id: LinkId,
-        url: String,
-        target: Option<String>,
-        events: async_channel::Sender<Event>,
-    ) -> Link {
+    /// Opens a link to `url`.
+    pub fn open(&self, id: LinkId, url: String, events: async_channel::Sender<Event>) -> Link {
         let (out, rx) = mpsc::unbounded_channel();
         let redial = Arc::new(Notify::new());
         let to = To {
             id,
             url,
-            target,
             taps: self.taps.clone(),
         };
         self.rt.spawn(run(to, rx, redial.clone(), events));
@@ -119,7 +123,6 @@ pub fn backoff(attempt: u32) -> Duration {
 struct To {
     id: LinkId,
     url: String,
-    target: Option<String>,
     taps: Taps,
 }
 
@@ -248,7 +251,7 @@ async fn session(
                 let Some(node) = &node else {
                     match Hello::decode(&bytes) {
                         Some(hello) if hello.protocol == PROTOCOL => {
-                            node = Some(to.target.clone().unwrap_or_else(|| hello.node.clone()));
+                            node = Some(hello.node.clone());
                             if events.send(Event::Opened(id, hello)).await.is_err() {
                                 return Ending::Dropped;
                             }
@@ -291,9 +294,9 @@ pub fn refusal(hello: Option<&Hello>) -> String {
     }
 }
 
-/// The `/ws` address of a node reached through the serving node at `base`
+/// The `/ws` address of the node at `base`
 /// (`127.0.0.1:7300`, `http://host:port` or `ws://host:port`).
-pub fn ws_url(base: &str, node: Option<&str>) -> String {
+pub fn ws_url(base: &str) -> String {
     let base = base.trim().trim_end_matches('/');
     let host = base
         .strip_prefix("http://")
@@ -305,10 +308,7 @@ pub fn ws_url(base: &str, node: Option<&str>) -> String {
                 .map(|h| format!("wss://{h}"))
         })
         .unwrap_or_else(|| format!("ws://{base}"));
-    match node {
-        Some(id) => format!("{host}/ws?node={id}"),
-        None => format!("{host}/ws"),
-    }
+    format!("{host}/ws")
 }
 
 #[cfg(test)]
@@ -337,14 +337,11 @@ mod tests {
     }
 
     #[test]
-    fn addresses_a_node_through_the_serving_node() {
-        assert_eq!(ws_url("127.0.0.1:7300", None), "ws://127.0.0.1:7300/ws");
+    fn addresses_a_nodes_socket() {
+        assert_eq!(ws_url("127.0.0.1:7300"), "ws://127.0.0.1:7300/ws");
+        assert_eq!(ws_url("http://rig:7300/"), "ws://rig:7300/ws");
         assert_eq!(
-            ws_url("http://rig:7300/", Some("ab")),
-            "ws://rig:7300/ws?node=ab"
-        );
-        assert_eq!(
-            ws_url("https://rig.tail.ts.net", None),
+            ws_url("https://rig.tail.ts.net"),
             "wss://rig.tail.ts.net/ws"
         );
     }

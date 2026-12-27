@@ -54,7 +54,7 @@ impl Page for AgentsPage {
         &[ahjo_app_kit::ask::Answers::Reveal("agent")];
     fn answer(&mut self, ask: Ask, _: &'static str, _: &mut Window, cx: &mut Context<Self>) {
         if let Ask::Reveal { id, node, .. } = ask {
-            let node = node.or_else(|| self.host.nodes(cx).first().map(|node| node.id.clone()));
+            let node = node.or_else(|| self.host.first(cx));
             if let Some(node) = node {
                 self.select(node, id, cx);
             } else {
@@ -79,6 +79,15 @@ impl Page for AgentsPage {
     ) {
         if self.shown && state == Some(LinkState::Open) {
             self.read_list(node.clone(), cx);
+        }
+        if state.is_none() {
+            self.lists.remove(node.as_str());
+            if (self.selected.as_ref()).is_some_and(|(at, _)| at.as_str() == node.as_str()) {
+                self.selected = None;
+                self.detail = None;
+                self.editing = false;
+            }
+            cx.notify();
         }
     }
 }
@@ -349,15 +358,10 @@ impl AgentsPage {
 impl Render for AgentsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
-        let nodes = self.host.nodes(cx);
         let mut rows = div().flex().flex_col();
         for (node, list) in &self.lists {
             if self.lists.len() > 1 {
-                let label = nodes
-                    .iter()
-                    .find(|n| n.id.as_str() == node)
-                    .map(|n| format!("{} · {}", n.device, n.environment))
-                    .unwrap_or_else(|| node.clone());
+                let label = self.host.node_name(node, cx);
                 rows = rows.child(pane::section(&t, label).px(px(size::ROW_PAD)));
             }
             for agent in &list.agents {

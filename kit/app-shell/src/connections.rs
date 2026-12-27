@@ -44,7 +44,7 @@ impl Connections {
     fn here(&self, cx: &App) -> Option<NodeId> {
         let fleet = &self.hub.read(cx).fleet;
         let is_open = fleet.here().state == LinkState::Open;
-        fleet.here_id().filter(|_| is_open).map(NodeId::from)
+        fleet.here_id().filter(|_| is_open).map(NodeId)
     }
 
     /// The node here and its connections, once it has said them.

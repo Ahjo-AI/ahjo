@@ -10,14 +10,13 @@ use crate::chords::Run;
 use crate::clock::hhmm;
 use crate::frame::{AppFrame, Status};
 use crate::host::Node;
-use crate::link::client::{LinkState, Notice};
-use crate::link::devices;
+use crate::link::client::{Client, LinkState, Notice};
 use crate::link::fleet::Fleet;
 use crate::link::socket::{Event, Net};
 use crate::offers::{Offer, Offers};
 use crate::panel::PartId;
 use crate::panels::PanelId;
-use crate::settings::Settings;
+use crate::settings::{self, KnownNode, Settings};
 use crate::settings_file::{self, KeepsSettings, SettingsFile};
 use crate::theme::{Direction, Theme};
 use ahjo_core::{Error, NodeId};
@@ -120,7 +119,7 @@ pub struct Hub {
     answers: Vec<(&'static str, &'static [Answers])>,
     /// Nodes whose link is open, as last tracked.
     heard: HashSet<String>,
-    /// Devices said to be away.
+    /// Nodes said to be away.
     away: HashSet<String>,
     /// What a click on each desktop notification posted does, by its tag.
     clicks: HashMap<String, Run>,
@@ -288,12 +287,14 @@ impl Hub {
         self.answers = answers;
     }
 
-    /// Dials the configured node. The nodes followed until now go, and the
-    /// pages hear it.
+    /// Follows the nodes the settings name and no others. One already
+    /// followed keeps its link; the pages hear of those that went.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
-        let node = self.settings.node.clone();
         let links = self.links();
-        self.fleet.connect(&node);
+        self.fleet.follow(&self.settings.dials());
+        let followed = self.links();
+        self.heard.retain(|node| followed.contains_key(node));
+        self.away.retain(|node| followed.contains_key(node));
         self.links_changed(links, cx);
         cx.notify();
     }
@@ -327,17 +328,18 @@ impl Hub {
     /// A link event: the fleet takes it; frames go to the pages, and what
     /// the link did is told in the status line.
     pub fn handle(&mut self, ev: Event, cx: &mut Context<Self>) {
-        let was = self.fleet.here().state;
+        let link = ev.link();
         let links = self.links();
-        for (node, n) in self.fleet.handle(ev, &self.settings.nodes) {
+        for (node, n) in self.fleet.handle(ev) {
             self.notice(node, n, cx);
         }
         self.links_changed(links, cx);
-        self.remember_fleet(cx);
+        self.remember_nodes(cx);
         self.track(cx);
-        let here = self.fleet.here();
-        if was != here.state && here.state == LinkState::Refused {
-            let why = here.reason.clone().unwrap_or_default();
+        let refused = (self.fleet.clients().iter())
+            .find(|c| c.link_id() == link && c.state == LinkState::Refused)
+            .map(|c| c.reason.clone().unwrap_or_default());
+        if let Some(why) = refused {
             let (label, run) = Self::reconnect(cx);
             self.report(
                 Status {
@@ -357,18 +359,7 @@ impl Hub {
                 kind,
                 body,
             }),
-            Notice::Nodes(_) | Notice::Serving(None) => {}
-            Notice::Serving(Some(through)) => {
-                let name = self
-                    .settings
-                    .nodes
-                    .get(&through)
-                    .map(|p| format!("{} ({})", p.device, p.environment))
-                    .unwrap_or(through);
-                let text = format!("{} is away; trying {name}", self.home_name());
-                self.report(Status::failure(text), cx);
-            }
-            Notice::Opened if Some(node.as_str()) != self.fleet.here_id() => {}
+            Notice::Opened if Some(node) != self.fleet.here_id() => {}
             Notice::Opened => {
                 if let Some(h) = self.fleet.here().hello.clone() {
                     let number =
@@ -379,23 +370,13 @@ impl Hub {
                         h.environment,
                         ahjo_core::versions::build_name(number, &h.version)
                     );
-                    let text = match self.fleet.away() {
-                        Some(_) => {
-                            format!("Connected through {to} while {} is away", self.home_name())
-                        }
-                        // Connected as asked: nothing to say, unless it
-                        // follows a failure the user saw.
-                        None if self
-                            .frame
-                            .read(cx)
-                            .status
-                            .as_ref()
-                            .is_some_and(|s| s.failure) =>
-                        {
-                            format!("Connected to {to}")
-                        }
-                        None => return,
-                    };
+                    // Connected as asked: nothing to say, unless it follows
+                    // a failure the user saw.
+                    let failed = |s: &Status| s.failure;
+                    if !self.frame.read(cx).status.as_ref().is_some_and(failed) {
+                        return;
+                    }
+                    let text = format!("Connected to {to}");
                     self.report(Status::new(text), cx);
                 }
             }
@@ -436,97 +417,84 @@ impl Hub {
         self.fleet.get(node).map(|c| c.state)
     }
 
-    /// The configured node by its device, or by its address before it has
-    /// said hello.
-    fn home_name(&self) -> String {
-        self.fleet
-            .home_device()
-            .map(str::to_string)
-            .unwrap_or_else(|| self.settings.node.clone())
+    /// What the node of `client` is called: its name, or its address before
+    /// it has one.
+    pub fn node_called(&self, client: &Client) -> String {
+        Some(settings::label(&self.settings.nodes, &client.node()))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| client.base.clone())
     }
 
-    /// Keeps `nodes` the last known fleet: each node's device, environment
-    /// and address. Nodes the configured node no longer lists go.
-    fn remember_fleet(&mut self, cx: &mut Context<Self>) {
-        let nodes = &mut self.settings.nodes;
-        let before = nodes.clone();
+    /// The nodes followed as last seen, by id, also while they are away.
+    pub fn known_nodes(&self) -> BTreeMap<String, KnownNode> {
+        (self.settings.nodes.iter())
+            .filter(|(node, _)| self.fleet.get(node).is_some())
+            .map(|(node, known)| (node.clone(), known.clone()))
+            .collect()
+    }
+
+    /// Keeps `nodes` as each node last said it is, and where it answered.
+    /// Once the first node has answered, those at no address in the
+    /// settings go.
+    fn remember_nodes(&mut self, cx: &mut Context<Self>) {
+        let before = self.settings.nodes.clone();
         for c in self.fleet.clients() {
-            let node = c.node();
-            if node.is_empty() {
+            let Some(h) = &c.hello else {
                 continue;
+            };
+            for (node, known) in &mut self.settings.nodes {
+                if *node != h.node && known.address == c.base {
+                    known.address.clear();
+                }
             }
-            let p = nodes.entry(node).or_default();
-            if let Some(h) = &c.hello {
-                p.device = h.device.clone();
-                p.environment = h.environment.clone();
-            }
+            let known = self.settings.nodes.entry(h.node.clone()).or_default();
+            known.device = h.device.clone();
+            known.environment = h.environment.clone();
+            known.address = c.base.clone();
         }
-        for peer in &self.fleet.peers {
-            let p = nodes.entry(peer.node.clone()).or_default();
-            p.device = peer.device.clone();
-            p.environment = peer.environment.clone();
-            if !peer.address.is_empty() {
-                p.address = peer.address.clone();
-            }
+        if self.fleet.here().hello.is_some() {
+            let kept: Vec<String> = self.settings.addresses().cloned().collect();
+            (self.settings.nodes).retain(|_, known| kept.contains(&known.address));
         }
-        // A node serving while the configured one is away may list a cold
-        // fleet (it has not probed since nobody asked), the configured node
-        // missing: forget nothing until the configured node serves again.
-        if self.fleet.listed
-            && self.fleet.away().is_none()
-            && let Some(here) = self.fleet.here_id()
-        {
-            let peers = &self.fleet.peers;
-            nodes.retain(|n, _| n == here || peers.iter().any(|p| p.node == *n));
-        }
-        if *nodes != before {
+        if self.settings.nodes != before {
             self.save(cx);
         }
     }
 
     /// Stamps a node that stopped answering with when it was last heard,
-    /// so an away device says since when, also after a restart; says in
-    /// the status line when a device goes and comes back.
+    /// so it says since when, also after a restart; says in the status line
+    /// when a node goes and comes back.
     fn track(&mut self, cx: &mut Context<Self>) {
-        let before = self.heard.clone();
         let now = now_ms();
-        let mut stamped = false;
-        // A link still dialling for the first time (a new serving node's
-        // peers) has not lost its node: only one that went says it left.
-        let links: Vec<(String, LinkState)> = self
-            .fleet
-            .clients()
-            .iter()
-            .map(|c| (c.node(), c.state))
-            .filter(|(n, s)| !n.is_empty() && *s != LinkState::Connecting)
-            .collect();
-        for (node, state) in links {
-            if state == LinkState::Open {
-                self.heard.insert(node);
-            } else if self.heard.remove(&node)
-                && let Some(p) = self.settings.nodes.get_mut(&node)
-            {
-                p.seen = Some(now);
-                stamped = true;
-            }
-        }
-        if stamped {
-            self.save(cx);
-        }
-        let (gone, came) = devices::changed(&self.settings.nodes, &before, &self.heard);
-        let serving = self.fleet.here().hello.as_ref().map(|h| h.device.clone());
-        for device in gone {
-            let line = devices::away_line(&device, Some(&hhmm(now)));
-            let mut status = Status::new(line);
-            if serving.as_deref() == Some(device.as_str()) {
-                status.action = Some(Self::reconnect(cx));
-            }
-            self.report(status, cx);
-            self.away.insert(device);
-        }
-        for device in came {
-            if self.away.remove(&device) && serving.as_deref() != Some(device.as_str()) {
-                self.report(Status::new(format!("{device} is back")), cx);
+        let here = self.fleet.here_id();
+        for (node, state) in self.links() {
+            match state {
+                LinkState::Open => {
+                    self.heard.insert(node.clone());
+                    // The first one's return is told as it connects.
+                    if self.away.remove(&node) && here.as_ref() != Some(&node) {
+                        let name = settings::label(&self.settings.nodes, &node);
+                        self.report(Status::new(format!("{name} is back")), cx);
+                    }
+                }
+                LinkState::Connecting => {}
+                LinkState::Lost | LinkState::Refused => {
+                    if !self.heard.remove(&node) {
+                        continue;
+                    }
+                    if let Some(known) = self.settings.nodes.get_mut(&node) {
+                        known.seen = Some(now);
+                        self.save(cx);
+                    }
+                    let name = settings::label(&self.settings.nodes, &node);
+                    let mut status = Status::new(format!(
+                        "{name} offline since {} · its sessions resume when it returns",
+                        hhmm(now)
+                    ));
+                    status.action = Some(Self::reconnect(cx));
+                    self.report(status, cx);
+                    self.away.insert(node);
+                }
             }
         }
     }
@@ -1072,7 +1040,7 @@ impl Hub {
         }
     }
 
-    /// The nodes that answer now, serving node first.
+    /// The nodes that answer now, in the settings' order.
     pub fn live_nodes(&self) -> Vec<Node> {
         self.fleet
             .clients()
@@ -1082,6 +1050,7 @@ impl Hub {
                 let h = c.hello.as_ref()?;
                 Some(Node {
                     id: NodeId(c.node()),
+                    name: settings::label(&self.settings.nodes, &c.node()),
                     device: h.device.clone(),
                     environment: h.environment.clone(),
                 })
@@ -1120,8 +1089,8 @@ impl KeepsSettings for Hub {
         self.report(Status::failure(error.message), cx);
     }
 
-    /// An edit made outside the app replaced the settings: the node is
-    /// dialled if it changed, the theme drawn, and every page whose
+    /// An edit made outside the app replaced the settings: the nodes are
+    /// followed as it names them, the theme drawn, and every page whose
     /// section changed hears it.
     fn settings_reloaded(&mut self, old: Settings, cx: &mut Context<Self>) {
         // The panels are as the user has them here, whatever the file says.
@@ -1137,7 +1106,8 @@ impl KeepsSettings for Hub {
             .map(|(id, _)| *id)
             .filter(|id| old.sections.get(*id) != self.settings.sections.get(*id))
             .collect();
-        if old.node != self.settings.node {
+        let nodes = |s: &Settings| (s.node.clone(), s.others.clone(), s.off.clone());
+        if nodes(&old) != nodes(&self.settings) {
             self.connect(cx);
         }
         let is_theme_known = Direction::from_key(&self.settings.theme).is_some();

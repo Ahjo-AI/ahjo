@@ -585,7 +585,7 @@ impl ProcessesPage {
         let several = self.host.nodes(cx).len() > 1;
         let named = (self.host.nodes(cx).into_iter())
             .find(|n| n.id.as_str() == key.0)
-            .map(|n| format!("{} ({})", n.device, n.environment));
+            .map(|n| n.name);
         let mut lines = div().flex().flex_col();
         lines = lines.child(pane::line(&t, "When", div().child(moment(e.at))));
         if several {

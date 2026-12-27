@@ -1043,11 +1043,6 @@ mod tests {
         assert_eq!(overlap.message, "a and b take the same frame kinds");
         let link = check(&[meta("a", &[0x00..=0x01])]).unwrap_err();
         assert_eq!(link.message, "a takes frame kinds of the node's hello");
-        let fleet = check(&[meta("a", &[0x1b..=0x1b])]).unwrap_err();
-        assert_eq!(
-            fleet.message,
-            "a takes frame kinds of the fleet's peer list"
-        );
         let shell = check(&[meta("a", &[0xb3..=0xb3])]).unwrap_err();
         assert_eq!(shell.message, "a takes frame kinds of view control");
         const LOUD: ahjo_app_kit::Setting = ahjo_app_kit::Setting::toggle("loud", "Loud", false);

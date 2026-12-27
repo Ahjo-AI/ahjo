@@ -226,6 +226,39 @@ pub fn joined_part(
         .child(crate::pointer::watch())
 }
 
+/// Which node a page shows or makes something on: its nodes' names joined in
+/// one row, the `chosen` one filled. None with fewer than two.
+pub fn node_choice(
+    t: &Theme,
+    id: &str,
+    nodes: &[crate::host::Node],
+    chosen: &str,
+    pick: impl Fn(&ahjo_core::NodeId, &mut Window, &mut App) + 'static,
+) -> Option<Div> {
+    if nodes.len() < 2 {
+        return None;
+    }
+    let pick = std::rc::Rc::new(pick);
+    let parts = nodes.iter().map(|node| {
+        let selector = format!("{id}-{}", node.id);
+        let (pick, node_id) = (pick.clone(), node.id.clone());
+        joined_part(
+            t,
+            SharedString::from(selector.clone()),
+            node.name.clone(),
+            node.id.as_str() == chosen,
+        )
+        .debug_selector(move || selector)
+        .on_click(move |_, window, cx| pick(&node_id, window, cx))
+    });
+    // As wide as its names, and never past the column it stands in.
+    Some(
+        div()
+            .flex()
+            .child(joined(t).flex_initial().min_w_0().children(parts)),
+    )
+}
+
 /// How the tab bar draws its tabs: spaced out where the window has room
 /// for every page's tab, close together where it has not. The shell sets
 /// it as it draws the bar; every tab on the bar reads it.

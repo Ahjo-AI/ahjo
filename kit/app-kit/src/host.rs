@@ -36,6 +36,8 @@ pub struct Host {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub id: NodeId,
+    /// What it is called on screen (`settings::label`).
+    pub name: String,
     pub device: String,
     pub environment: String,
 }
@@ -66,10 +68,10 @@ pub struct WindowState {
     pub scale: f32,
 }
 
-/// An HTTP request to a node, through the serving node.
+/// An HTTP request to a node.
 #[derive(Clone, Debug)]
 pub struct Request {
-    /// The node it is for; empty for the serving node itself.
+    /// The node it is for; empty for the first one.
     pub node: NodeId,
     pub method: &'static str,
     pub path: String,
@@ -132,24 +134,25 @@ impl Answer {
 }
 
 /// The nodes as the app reached them when it was taken
-/// ([`Host::reach`]): a read sent through it goes to the serving node,
-/// which passes on one for another node. It works from any thread.
+/// ([`Host::reach`]): what is sent through it goes to the node it names, at
+/// that node's own address. It works from any thread.
 #[derive(Clone)]
 pub struct Reach {
-    base: String,
-    here: Option<String>,
+    /// Each node's id and address, the first one first.
+    nodes: Vec<(String, String)>,
     rt: tokio::runtime::Handle,
 }
 
 impl Reach {
-    /// The request's path, naming its node when that is not the serving one.
-    fn path(&self, r: &Request) -> String {
-        if r.node.as_str().is_empty() || self.here.as_deref() == Some(r.node.as_str()) {
-            r.path.clone()
-        } else {
-            let sep = if r.path.contains('?') { '&' } else { '?' };
-            format!("{}{sep}node={}", r.path, r.node)
-        }
+    /// The address of `node`; empty names the first one.
+    fn base(&self, node: &NodeId) -> Result<&str, http::NoAnswer> {
+        let named = (self.nodes.iter())
+            .find(|(id, _)| node.as_str().is_empty() || id == node.as_str())
+            .map(|(_, base)| base.as_str());
+        named.ok_or_else(|| http::NoAnswer {
+            message: "Ahjo is not connected to that node.".into(),
+            maybe_done: false,
+        })
     }
 
     /// Reads what the GET `r` asks for, its body to come as it is sent
@@ -160,13 +163,13 @@ impl Reach {
     ) -> impl std::future::Future<Output = Result<http::Streamed, Error>> + Send + 'static {
         let reach = self.clone();
         let opened = self.rt.spawn(async move {
-            let path = reach.path(&r);
+            let base = reach.base(&r.node)?;
             let headers: Vec<(&str, &str)> = r
                 .headers
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
-            http::open(&reach.base, &path, &headers, r.within).await
+            http::open(base, &r.path, &headers, r.within).await
         });
         async move {
             match opened.await {
@@ -177,14 +180,15 @@ impl Reach {
         }
     }
 
-    /// Whether `node`'s files are this computer's own: it is the serving
-    /// node, reached on this computer's own address.
+    /// Whether `node`'s files are this computer's own: it is reached on
+    /// this computer's own address.
     pub fn on_this_computer(&self, node: &str) -> bool {
-        let serving = node.is_empty() || self.here.as_deref() == Some(node);
-        let host = self
-            .base
+        let Ok(base) = self.base(&NodeId(node.to_string())) else {
+            return false;
+        };
+        let host = base
             .split_once("://")
-            .map_or(self.base.as_str(), |(_, rest)| rest)
+            .map_or(base, |(_, rest)| rest)
             .split('/')
             .next()
             .unwrap_or_default();
@@ -193,11 +197,10 @@ impl Reach {
             _ => host,
         };
         let host = host.trim_start_matches('[').trim_end_matches(']');
-        let local = host == "localhost"
+        host == "localhost"
             || host
                 .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        serving && local
+                .is_ok_and(|ip| ip.is_loopback())
     }
 
     /// Runs `work` on the link's own threads, where reads are sent.
@@ -270,15 +273,36 @@ impl Host {
         self.read(cx, Hub::shown_by_user).unwrap_or_default()
     }
 
-    /// The nodes that answer now, serving node first.
+    /// The nodes that answer now, in the settings' order.
     pub fn nodes(&self, cx: &App) -> Vec<Node> {
         self.read(cx, Hub::live_nodes).unwrap_or_default()
     }
 
-    /// The serving node's address, where HTTP requests go.
-    pub fn base(&self, cx: &App) -> String {
-        self.read(cx, |h| h.fleet.base().to_string())
-            .unwrap_or_default()
+    /// The node a page starts on, or makes something on, until the user
+    /// picks another: the first in the settings that answers. While one
+    /// before it is still being dialled for the first time there is none, so
+    /// a slow first node does not lose its place.
+    pub fn first(&self, cx: &App) -> Option<NodeId> {
+        self.read(cx, |h| {
+            (h.fleet.clients().iter())
+                .find(|c| matches!(c.state, LinkState::Open | LinkState::Connecting))
+                .filter(|c| c.state == LinkState::Open)
+                .map(|c| NodeId(c.node()))
+        })
+        .flatten()
+    }
+
+    /// The first node in the settings, answering or not; `None` until it has
+    /// said which it is.
+    pub fn here(&self, cx: &App) -> Option<NodeId> {
+        self.read(cx, |h| h.fleet.here_id().map(NodeId)).flatten()
+    }
+
+    /// What `node` is called on screen, also while it is away.
+    pub fn node_name(&self, node: &str, cx: &App) -> String {
+        self.read(cx, |h| crate::settings::label(&h.settings.nodes, node))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| node.to_owned())
     }
 
     /// Sends `r` and hands back the node's answer, or why there was none:
@@ -290,14 +314,14 @@ impl Host {
         };
         cx.background_executor().spawn(async move {
             let sent = reach.rt.clone().spawn(async move {
-                let path = reach.path(&r);
+                let base = reach.base(&r.node)?;
                 let headers: Vec<(&str, &str)> = r
                     .headers
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.as_str()))
                     .collect();
                 let body = r.body.as_ref().map(|(t, b)| (t.as_str(), b.as_slice()));
-                http::send(&reach.base, r.method, &path, &headers, body, r.within).await
+                http::send(base, r.method, &r.path, &headers, body, r.within).await
             });
             match sent.await {
                 Ok(Ok((status, body))) => Ok(Answer { status, body }),
@@ -312,8 +336,9 @@ impl Host {
     /// thread (a web view's requests): `None` once the app is closing.
     pub fn reach(&self, cx: &App) -> Option<Reach> {
         self.read(cx, |h| Reach {
-            base: h.fleet.base().to_string(),
-            here: h.fleet.here_id().map(str::to_string),
+            nodes: (h.fleet.clients().iter())
+                .map(|c| (c.node(), c.base.clone()))
+                .collect(),
             rt: h.fleet.here().runtime().clone(),
         })
     }
@@ -380,21 +405,20 @@ impl Host {
         self.read(cx, of).flatten()
     }
 
-    /// No node answers: the serving node's link went or was refused, as
-    /// the top bar's offline words say. A page with nothing read yet says
+    /// No node answers: every link went or was refused, as the top bar's
+    /// offline words say. A page with nothing read yet says
     /// so rather than that it is reading.
     pub fn offline(&self, cx: &App) -> bool {
         self.read(cx, |h| {
-            matches!(h.fleet.here().state, LinkState::Lost | LinkState::Refused)
+            (h.fleet.clients().iter())
+                .all(|c| matches!(c.state, LinkState::Lost | LinkState::Refused))
         })
         .unwrap_or(false)
     }
 
-    /// The fleet as last seen, by node: each node's device and environment,
-    /// also while it is away.
+    /// The nodes followed as last seen, by id, also while they are away.
     pub fn known_nodes(&self, cx: &App) -> BTreeMap<String, KnownNode> {
-        self.read(cx, |h| h.settings.nodes.clone())
-            .unwrap_or_default()
+        self.read(cx, Hub::known_nodes).unwrap_or_default()
     }
 
     /// Hands every frame of this page's kinds, from every node, to `tap`

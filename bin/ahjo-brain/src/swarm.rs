@@ -46,7 +46,7 @@ fn others(s: &Settings, here: Option<&str>) -> Vec<Remote> {
         }
         out.push(Remote {
             name: device.to_string(),
-            url: format!("http://{}", known.address),
+            url: known.address.clone(),
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));

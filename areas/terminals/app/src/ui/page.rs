@@ -7,7 +7,6 @@ use super::launcher::Launcher;
 use super::surface::{self, NameAt, Naming, Surface};
 use crate::remote::Notice;
 use crate::remotes::{PaneAt, Remotes};
-use crate::store::devices;
 use crate::store::launch;
 use crate::store::layout::Side;
 use crate::store::sessions::{self, HeldBy, Key, Lost};
@@ -814,13 +813,13 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let first = self.host.nodes(cx).first().map(|n| n.id.0.clone());
+        let first = self.host.here(cx).map(|n| n.0);
         if state == Some(LinkState::Open) {
             self.finds_sessions(|key| key.node == node.as_str(), cx);
             // A look told while the link was down may not have arrived.
             self.seen_sent.clear();
-            // The quota is read once the serving node answers.
-            if first.as_deref() == Some(node.as_str()) {
+            // The quota is read once its node answers.
+            if self.host.first(cx).as_ref() == Some(node) {
                 self.read_quota(true, cx);
             }
         }
@@ -910,7 +909,7 @@ impl Terminals {
 
     /// What a node the app remembers is called on screen.
     pub fn node_called(&self, node: &str) -> Option<String> {
-        (self.nodes.contains_key(node)).then(|| devices::label(&self.nodes, node))
+        (self.nodes.contains_key(node)).then(|| ahjo_app_kit::settings::label(&self.nodes, node))
     }
 
     /// Where a node is, as it said last.

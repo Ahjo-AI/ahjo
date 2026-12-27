@@ -107,8 +107,8 @@ impl HarnessPage {
             self.shape.dir.clone()
         };
         if self.shape.node.is_empty() {
-            match self.host.nodes(cx).first() {
-                Some(n) => self.shape.node = n.id.to_string(),
+            match self.host.first(cx) {
+                Some(n) => self.shape.node = n.to_string(),
                 None => return,
             }
         }

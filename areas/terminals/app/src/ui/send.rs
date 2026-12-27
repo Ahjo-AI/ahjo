@@ -823,9 +823,9 @@ impl Terminals {
     fn send_attach_node(&mut self, file: &NodeFile, cx: &mut Context<Self>) {
         let mut file = file.clone();
         if file.node.as_str().is_empty()
-            && let Some(here) = self.host.nodes(cx).into_iter().next()
+            && let Some(here) = self.host.first(cx)
         {
-            file.node = here.id;
+            file.node = here;
         }
         let file = Attachment::OnNode(file);
         if !self.send.files.contains(&file) {

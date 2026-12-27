@@ -10,6 +10,7 @@
 
 use crate::connections::Connections;
 use crate::kept::{self, APP, Owner};
+use crate::nodes_table::NodesTable;
 use crate::settings_table::SettingTable;
 use crate::shortcuts;
 use ahjo_app_kit::ask::{Answers, Ask};
@@ -70,6 +71,8 @@ pub struct SettingsPage {
     fields: HashMap<(Owner, &'static str), Entity<TextField>>,
     /// The settings that are tables, each with its rows' fields.
     tables: HashMap<(Owner, &'static str), Entity<SettingTable>>,
+    /// The nodes the app shows.
+    nodes: Entity<NodesTable>,
     /// What each field was last given: one that holds anything else is
     /// being typed in.
     given: HashMap<(Owner, &'static str), String>,
@@ -216,6 +219,8 @@ impl SettingsPage {
             ));
             fields.insert((owner, key), field);
         }
+        let first = fields[&(Owner::App, "node")].clone();
+        let nodes = cx.new(|cx| NodesTable::new(hub.clone(), first, cx));
         let search = cx.new(|cx| TextField::new(cx, "Search settings"));
         subscriptions.push(cx.subscribe(&search, |page, _, ev: &FieldEvent, cx| {
             match ev {
@@ -246,6 +251,7 @@ impl SettingsPage {
             titles,
             fields,
             tables,
+            nodes,
             given: HashMap::new(),
             _fields: subscriptions,
             picker: None,
@@ -605,6 +611,7 @@ impl SettingsPage {
         for table in self.tables.values() {
             table.update(cx, |table, cx| table.refresh(drafts, cx));
         }
+        self.nodes.update(cx, |nodes, cx| nodes.refresh(drafts, cx));
         let all: Vec<_> = self.fields.keys().copied().collect();
         for at in all {
             let given = self.given.get(&at).map_or("", String::as_str);
@@ -775,6 +782,16 @@ impl SettingsPage {
                 .when(!setting.note.is_empty(), |d| {
                     d.child(kit::note(t, setting.note, Some(t.dim)))
                 });
+            // The first node stands in the list of them all.
+            if owner == Owner::App && setting.key == "node" {
+                out.push(
+                    pane::section(t, "Nodes")
+                        .child(kit::note(t, setting.note, Some(t.dim)))
+                        .child(self.nodes.clone())
+                        .into_any_element(),
+                );
+                continue;
+            }
             // A table takes the width, under its own name.
             if let Control::Table { .. } = setting.control {
                 out.push(
@@ -853,7 +870,7 @@ impl SettingsPage {
 /// A node's address as typed, made whole: nothing typed is this
 /// computer's own node, and `host:port` gets its `http://`. What could
 /// not be an address is refused in words instead of dialled for ever.
-fn node_address(typed: &str) -> Result<String, String> {
+pub(crate) fn node_address(typed: &str) -> Result<String, String> {
     let typed = typed.trim().trim_end_matches('/');
     if typed.is_empty() {
         return Ok(DEFAULT_NODE.into());

@@ -116,7 +116,7 @@ impl RelaysPage {
             cx.notify();
             return;
         }
-        let Some(node) = self.host.nodes(cx).first().map(|node| node.id.to_string()) else {
+        let Some(node) = self.host.first(cx).map(|node| node.to_string()) else {
             self.state.error = Some("No node is connected.".into());
             cx.notify();
             return;
@@ -776,6 +776,21 @@ impl RelaysPage {
         if !form.busy {
             go = go.on_click(cx.listener(|page, _, _, cx| page.submit_manage(cx)));
         }
+        let page = cx.entity().downgrade();
+        let nodes = kit::node_choice(
+            t,
+            "relay-form-node",
+            &self.host.nodes(cx),
+            &form.node,
+            move |node, _, cx| {
+                let _ = page.update(cx, |page, cx| {
+                    if let Some(form) = page.manage.form.as_mut().filter(|form| !form.busy) {
+                        form.node = node.to_string();
+                        cx.notify();
+                    }
+                });
+            },
+        );
         let fields = div()
             .p(px(PAD))
             .flex()
@@ -787,6 +802,14 @@ impl RelaysPage {
                 "Ctrl+Enter creates it from any field.",
                 Some(t.text2),
             ))
+            .children(nodes.map(|row| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(PAD))
+                    .child(kit::label(t, "Where"))
+                    .child(row)
+            }))
             .child(kit::label(t, "Name"))
             .child(
                 div()

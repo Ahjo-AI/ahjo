@@ -20,7 +20,7 @@ pub(crate) const APP: &[Setting] = &[
         "The whole app's text and spacing. Ctrl+wheel sizes it anywhere without a zoom of its own. Terminals keep their own text size.",
     ),
     Setting::text("node", "Node", DEFAULT_NODE)
-        .note("The node this app talks to, as http://host:port. Enter connects."),
+        .note("The nodes this app shows, each at its address, as http://host:port. Enter connects. Switched off, a node shows nothing here and its work runs on."),
     Setting::toggle("keys", "Shortcuts", true)
         .note("Ahjo Swarm's shortcuts take their keys before the terminal does. Off, every key is the terminal's but the one that lists every shortcut."),
     Setting::toggle("show_keys", "Show shortcut keys", false)

@@ -667,14 +667,9 @@ impl ScheduledPage {
         }
     }
 
-    /// A node's device and environment, for words.
+    /// What a node is called, for words.
     pub(crate) fn node_name(&self, node: &str, cx: &gpui::App) -> String {
-        self.host
-            .nodes(cx)
-            .into_iter()
-            .find(|n| n.id.as_str() == node)
-            .map(|n| format!("{} ({})", n.device, n.environment))
-            .unwrap_or_else(|| node.to_string())
+        self.host.node_name(node, cx)
     }
 
     /// Runs `C` on `node` and hands its answer, or the words of why it

@@ -178,10 +178,9 @@ mod tests {
         let quiet = listing("quiet", &[], &[]);
         let table = kinds_table(&[a, quiet]);
         let lines: Vec<&str> = table.lines().collect();
-        assert_eq!(lines[0], "0x00        the node's hello");
-        assert_eq!(lines[1], "0x03, 0x1b  the fleet's peer list");
-        assert_eq!(lines[2], "0x40-0x41   lights");
-        assert_eq!(lines[3], "0xb0-0xbf   view control");
+        assert_eq!(lines[0], "0x00       the node's hello");
+        assert_eq!(lines[1], "0x40-0x41  lights");
+        assert_eq!(lines[2], "0xb0-0xbf  view control");
         assert!(!table.contains("quiet"), "an area with no kinds has no row");
     }
 }

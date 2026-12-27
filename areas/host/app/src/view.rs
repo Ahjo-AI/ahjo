@@ -159,11 +159,7 @@ pub(crate) fn option_words(node: &Node, unreadable: bool, troubles: Option<usize
 }
 
 pub fn title(node: &Node) -> String {
-    if node.environment.is_empty() {
-        node.device.clone()
-    } else {
-        format!("{} · {}", node.device, node.environment)
-    }
+    node.name.clone()
 }
 
 #[cfg(test)]
@@ -173,6 +169,7 @@ mod tests {
 
     fn node(device: &str, environment: &str) -> Node {
         Node {
+            name: String::new(),
             id: NodeId(format!("{device}-{environment}")),
             device: device.into(),
             environment: environment.into(),

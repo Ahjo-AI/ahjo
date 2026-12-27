@@ -6,7 +6,7 @@ use crate::shell::Shell;
 use ahjo_app_kit::frame;
 use ahjo_app_kit::hub::{Edge, SideOn};
 use ahjo_app_kit::keys_file;
-use ahjo_app_kit::link::client::LinkState;
+use ahjo_app_kit::link::client::{Client, LinkState};
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::offers;
 use ahjo_app_kit::panel::{self, Act, EdgeColumn, Panel, PartId, Section};
@@ -137,21 +137,39 @@ impl Shell {
         let off = self.hub.read(cx).areas_off();
         let hub = self.hub.read(cx);
         let keys_on = hub.settings.keys;
-        let here = hub.fleet.here();
+        let trouble = |c: &&Client| match c.state {
+            LinkState::Refused => 0,
+            LinkState::Lost => 1,
+            LinkState::Connecting => 2,
+            LinkState::Open => 3,
+        };
+        let here = (hub.fleet.clients().iter())
+            .min_by_key(trouble)
+            .unwrap_or_else(|| hub.fleet.here());
         let link = match here.state {
             LinkState::Open => None,
             LinkState::Connecting => Some(("Connecting…", t.dim)),
             LinkState::Lost => Some(("Offline, retrying", t.error)),
             LinkState::Refused => Some(("Refused by the node", t.error)),
         };
-        let address = hub.fleet.base().to_string();
+        // With several nodes, the one that does not answer is named, and the
+        // others work on.
+        let several = hub.fleet.clients().len() > 1;
+        let words = link.map(|(words, _)| match several {
+            true => format!("{}: {words}", hub.node_called(here)),
+            false => words.to_string(),
+        });
+        let link = link.map(|(_, colour)| colour);
+        let address = here.base.clone();
         let keys_words = if keys_on { "Keys" } else { "Keys off" };
         let update = self.update_badge(cx);
         let end_w = Self::words_w(window, keys_words)
             + END_PAD * 2.
             + theme::art::MARK
             + theme::art::MARK_PAD * 2.
-            + link.map_or(0., |(w, _)| Self::words_w(window, w) + END_PAD * 2.)
+            + words
+                .as_ref()
+                .map_or(0., |w| Self::words_w(window, w) + END_PAD * 2.)
             + update
                 .as_ref()
                 .map_or(0., |b| Self::words_w(window, b.words) + END_PAD * 2.);
@@ -249,7 +267,7 @@ impl Shell {
         }
         let bar = bar
             .child(div().flex_1())
-            .children(link.map(|(words, colour)| {
+            .children(words.zip(link).map(|(words, colour)| {
                 // Said only while the link is not open: what the app shows
                 // is then old.
                 kit::tab(&t, "connection", false, cx)

@@ -11,7 +11,6 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use ahjo_core::commands::View;
-use ahjo_core::fleet::{self, Peer};
 use ahjo_core::frame::{RESERVED, channel};
 use ahjo_core::{ClosedArea, Hello, PROTOCOL, view};
 use serde_json::json;
@@ -247,19 +246,6 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             }
             .encode(),
         ),
-        (
-            "nodes",
-            fleet::nodes(&[Peer {
-                node: "0123abcd".into(),
-                device: "rig".into(),
-                environment: "wsl".into(),
-                version: "1.2.3".into(),
-                protocol: PROTOCOL,
-                state: "online".into(),
-                address: "100.64.0.1:7777".into(),
-            }]),
-        ),
-        ("nodes on", fleet::nodes_on()),
         (
             "view shown",
             view::shown(&View {

@@ -16,8 +16,8 @@ pub use down::{
     SessionProject, SizingPane, decode_down, found, history_place, launcher, searched, sessions,
 };
 
-/// Every frame kind the area owns, both ways. 0x1b (the fleet's nodes) and
-/// 0x04, 0x1c, 0x1d and 0x2a (settings) keep their numbers for those areas.
+/// Every frame kind the area owns, both ways. 0x04, 0x1c, 0x1d and 0x2a (settings)
+/// keep their numbers for that area, and 0x1b is free.
 /// 0x17, 0x18, 0x1e, 0x1f, 0x25 and 0x2b were a session's launch, kill,
 /// seen, rename, their answer and the mouse, which are commands now
 /// ([`commands`]); they stay the area's, unused.

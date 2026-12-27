@@ -5,8 +5,7 @@
 
 use super::socket::{Event, Link, LinkId, Net, ws_url};
 use ahjo_core::Hello;
-use ahjo_core::fleet::{self, Peer};
-use ahjo_core::frame::{NODES, channel};
+use ahjo_core::frame::channel;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -27,11 +26,6 @@ pub enum LinkState {
 pub enum Notice {
     /// The link opened, after being lost or refused (or the first time).
     Opened,
-    /// The serving node's peers, as it lists them now.
-    Nodes(Vec<Peer>),
-    /// Another node serves while the configured one is away; `None` once
-    /// the configured node serves again.
-    Serving(Option<String>),
     /// A frame of a kind the link does not own, for the page that takes it.
     Frame { kind: u8, body: Vec<u8> },
 }
@@ -40,9 +34,8 @@ pub struct Client {
     net: Net,
     link: Option<Link>,
     link_id: LinkId,
-    /// The node this client reaches through the serving one; `None` is the
-    /// serving node itself.
-    pub target: Option<String>,
+    /// The node that answered here last, until this link's own hello.
+    remembered: Option<String>,
     pub base: String,
     pub state: LinkState,
     pub hello: Option<Hello>,
@@ -55,12 +48,12 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(net: Net, target: Option<String>) -> Self {
+    pub fn new(net: Net, remembered: Option<String>) -> Self {
         Self {
             net,
             link: None,
             link_id: 0,
-            target,
+            remembered,
             base: String::new(),
             state: LinkState::Connecting,
             hello: None,
@@ -80,21 +73,26 @@ impl Client {
         self.hello = None;
         self.reason = None;
         self.misses = 0;
-        self.link = Some(self.net.open(
-            self.link_id,
-            ws_url(base, self.target.as_deref()),
-            self.target.clone(),
-            events,
-        ));
+        self.link = Some(self.net.open(self.link_id, ws_url(base), events));
     }
 
-    /// The node's id: the one it was addressed by, or the one it said.
+    /// The node's id: the one it said, or before that the one it had when
+    /// it last answered; empty while neither is known.
     pub fn node(&self) -> String {
-        match (&self.target, &self.hello) {
-            (Some(t), _) => t.clone(),
-            (None, Some(h)) => h.node.clone(),
+        match (&self.hello, &self.remembered) {
+            (Some(h), _) => h.node.clone(),
+            (None, Some(node)) => node.clone(),
             (None, None) => String::new(),
         }
+    }
+
+    /// Gives up on the link, saying why, until it is dialled anew.
+    pub fn refuse(&mut self, why: String) {
+        self.link = None;
+        self.remembered = None;
+        self.hello = None;
+        self.state = LinkState::Refused;
+        self.reason = Some(why);
     }
 
     pub fn link_id(&self) -> LinkId {
@@ -125,13 +123,7 @@ impl Client {
     }
 
     pub fn handle(&mut self, ev: Event) -> Vec<Notice> {
-        let id = match &ev {
-            Event::Opened(i, _)
-            | Event::Refused(i, _)
-            | Event::Frame(i, ..)
-            | Event::Closed(i, _) => *i,
-        };
-        if id != self.link_id {
+        if ev.link() != self.link_id {
             return vec![];
         }
         match ev {
@@ -140,9 +132,6 @@ impl Client {
                 self.state = LinkState::Open;
                 self.misses = 0;
                 self.reason = None;
-                if self.target.is_none() {
-                    self.send(fleet::nodes_on());
-                }
                 for &kind in &self.channels {
                     self.send(channel(kind, true));
                 }
@@ -159,10 +148,6 @@ impl Client {
                 self.reason = Some(why);
                 vec![]
             }
-            Event::Frame(_, NODES, body) => match fleet::read_nodes(&body) {
-                Some(list) if self.target.is_none() => vec![Notice::Nodes(list)],
-                _ => vec![],
-            },
             Event::Frame(_, kind, body) => vec![Notice::Frame { kind, body }],
         }
     }

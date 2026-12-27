@@ -7,6 +7,7 @@
 //! The running app keeps it as a [`crate::settings_file::SettingsFile`]: an
 //! edit made outside it applies at once (`Hub::watch`).
 
+use crate::link::fleet::Dial;
 use ahjo_core::Error;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,13 @@ pub const DEFAULT_NODE: &str = "http://127.0.0.1:7301";
 #[serde(default, remote = "Self")]
 pub struct Settings {
     pub node: String,
+    /// The other nodes the app shows beside `node`, each by its address.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<String>,
+    /// The nodes switched off, by address: the app does not connect to them,
+    /// so nothing of theirs shows. Their work runs on.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub off: BTreeSet<String>,
     /// Keys on: chords are intercepted.
     pub keys: bool,
     /// A shortcut's keys show at the foot of the window as it runs: for
@@ -46,10 +54,8 @@ pub struct Settings {
     /// The panel's width while its content stands in columns
     /// ([`crate::panel::Panel::wide`]), as last dragged.
     pub wide_panel_width: f32,
-    /// The fleet as last seen: each node's device and environment, so an
-    /// away device keeps its name until it answers again, across restarts
-    /// too, and an address to serve through while the configured node is
-    /// away.
+    /// The nodes as last seen, by id: what each is called, so one that is
+    /// away keeps its name until it answers again, across restarts too.
     pub nodes: BTreeMap<String, KnownNode>,
     /// The user's panels as they left them; none kept is one, empty.
     #[serde(
@@ -76,8 +82,7 @@ pub struct KnownNode {
     /// When its link last went, Unix ms: an away device says since when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<u64>,
-    /// Where its serving node last heard it on the tailnet: where the app
-    /// dials it when the configured node goes away.
+    /// The address in these settings it last answered at.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub address: String,
     /// What a page remembers of it, kept as it reads.
@@ -112,6 +117,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             node: DEFAULT_NODE.into(),
+            others: vec![],
+            off: Default::default(),
             keys: true,
             show_keys: false,
             theme: crate::theme::Direction::default().key().into(),
@@ -126,6 +133,58 @@ impl Default for Settings {
             panels: None,
             sections: Map::new(),
         }
+    }
+}
+
+/// What a remembered node is called: the name the user gave it, or else its
+/// device's, with its environment where the device has another node, and the
+/// start of its id where even that is the same.
+pub fn label(nodes: &BTreeMap<String, KnownNode>, node: &str) -> String {
+    let Some(known) = nodes.get(node) else {
+        return String::new();
+    };
+    if !known.name.is_empty() {
+        return known.name.clone();
+    }
+    let on_device = || nodes.values().filter(|n| n.device == known.device);
+    if on_device().count() < 2 {
+        return known.device.clone();
+    }
+    let label = format!("{} {}", known.device, known.environment);
+    if on_device()
+        .filter(|n| n.environment == known.environment)
+        .count()
+        < 2
+    {
+        return label;
+    }
+    let start: String = node.chars().take(4).collect();
+    format!("{label} {start}")
+}
+
+impl Settings {
+    /// Every node's address, in the order they show.
+    pub fn addresses(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.node).chain(&self.others)
+    }
+
+    /// The nodes to follow: every one that is switched on. The app always
+    /// follows one, so with all of them off it is the first.
+    pub fn dials(&self) -> Vec<Dial> {
+        let dial = |address: &String| Dial {
+            address: address.clone(),
+            node: (self.nodes.iter())
+                .find(|(_, known)| known.address == *address)
+                .map(|(id, _)| id.clone()),
+        };
+        let on: Vec<Dial> = (self.addresses())
+            .filter(|a| !self.off.contains(*a))
+            .map(dial)
+            .collect();
+        if on.is_empty() {
+            return vec![dial(&self.node)];
+        }
+        on
     }
 }
 
@@ -283,6 +342,37 @@ mod tests {
         assert_eq!(again["font_size"], 16);
         assert_eq!(again["nodes"]["n"]["sessions"][0]["name"], "a");
         assert!(Settings::parse("[1]").is_none());
+    }
+
+    #[test]
+    fn every_node_switched_on_is_followed_under_the_id_it_last_had() {
+        let mut s = Settings {
+            node: "http://a:1".into(),
+            others: vec!["http://b:2".into(), "http://c:3".into()],
+            ..Default::default()
+        };
+        s.nodes.insert(
+            "bee".into(),
+            KnownNode {
+                address: "http://b:2".into(),
+                ..Default::default()
+            },
+        );
+        s.off.insert("http://c:3".into());
+        let dial = |address: &str, node: Option<&str>| Dial {
+            address: address.into(),
+            node: node.map(str::to_string),
+        };
+        assert_eq!(
+            s.dials(),
+            [dial("http://a:1", None), dial("http://b:2", Some("bee"))]
+        );
+        s.off.insert("http://a:1".into());
+        assert_eq!(s.dials(), [dial("http://b:2", Some("bee"))]);
+        s.off.insert("http://b:2".into());
+        assert_eq!(s.dials(), [dial("http://a:1", None)], "one always is");
+        let back = Settings::parse(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
     }
 
     #[test]

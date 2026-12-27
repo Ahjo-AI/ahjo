@@ -123,7 +123,7 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut Test
         };
         until(cx, "the notice", |cx| shown(cx).is_some());
         let (first, undo) = shown(cx).unwrap();
-        let left = hub.read_with(cx, |hub, _| hub.fleet.here_id().map(NodeId::from));
+        let left = hub.read_with(cx, |hub, _| hub.fleet.here_id().map(NodeId));
         let left = left.expect("its hello");
         let gone = Rc::new(RefCell::new(vec![]));
         let heard = gone.clone();

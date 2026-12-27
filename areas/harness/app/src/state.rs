@@ -490,6 +490,12 @@ impl HarnessState {
         };
     }
 
+    /// The app no longer follows `node`: nothing of it shows.
+    pub fn forget(&mut self, node: &str) {
+        self.reports.remove(node);
+        self.frame_errors.retain(|(at, _), _| at != node);
+    }
+
     /// A frame of the channel from `node`. Returns a sync's outcome to say.
     pub fn frame(&mut self, node: &str, kind: u8, body: &[u8]) -> Option<Option<Synced>> {
         let key = (node.to_owned(), kind);

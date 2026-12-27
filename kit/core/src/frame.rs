@@ -11,10 +11,6 @@ pub type Kinds = &'static [RangeInclusive<u8>];
 
 /// The node's own first frame on every connection; no area may own it.
 pub const HELLO: u8 = 0x00;
-/// The serving node's peer list, and each change to it, down.
-pub const NODES: u8 = 0x03;
-/// Asks for the peer list and its changes, up.
-pub const NODES_ON: u8 = 0x1b;
 /// The app's view control, both ways: what it shows, and what it is told to.
 pub const VIEW: Kinds = &[0xb0..=0xbf];
 
@@ -22,10 +18,6 @@ pub const VIEW: Kinds = &[0xb0..=0xbf];
 /// lists them with the areas'.
 pub const RESERVED: &[(&str, Kinds)] = &[
     ("the node's hello", &[HELLO..=HELLO]),
-    (
-        "the fleet's peer list",
-        &[NODES..=NODES, NODES_ON..=NODES_ON],
-    ),
     ("view control", VIEW),
 ];
 
@@ -120,7 +112,6 @@ mod tests {
         assert!(overlap(A, C) && overlap(C, A));
         assert!(!overlap(&[], A));
         assert_eq!(describe(A), "0x01-0x02, 0x10-0x1a");
-        assert_eq!(reserved(B), Some("the fleet's peer list"));
         assert_eq!(reserved(&[0xb8..=0xb8]), Some("view control"));
         assert_eq!(reserved(A), None);
     }

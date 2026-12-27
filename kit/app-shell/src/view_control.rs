@@ -1,6 +1,6 @@
-//! View control (docs/protocol.md, View): the serving node is told which
+//! View control (docs/protocol.md, View): each node is told which
 //! page the window shows, when its link opens and after each change, and
-//! an agent's `open` command arrives from it and is answered. The command
+//! an agent's `open` command arrives from its own node and is answered there. The command
 //! names a page by its id and at most one thing to show on it, which goes
 //! to the page as an ask to reveal it. A `send` command (another app's
 //! Send, through the node) goes as an ask to send to the page that sends to
@@ -23,9 +23,10 @@ use ahjo_core::{
 };
 use gpui::{Context, Task, Window};
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// The serving node hears of changes at most this often.
+/// A node hears of changes at most this often.
 const EVERY: Duration = Duration::from_millis(250);
 
 /// An `open` command: the page, and what to reveal on it.
@@ -122,8 +123,8 @@ pub fn setting(json: &[u8]) -> Result<Option<Settings>, String> {
 
 #[derive(Default)]
 pub struct ViewControl {
-    /// What the serving node was last told, on which link.
-    told: Option<(LinkId, View)>,
+    /// What each node was last told, by its link.
+    told: HashMap<LinkId, View>,
     at: Option<Instant>,
     /// A change waiting out the time since the last report.
     waiting: Option<Task<()>>,
@@ -136,24 +137,22 @@ impl Shell {
         }
     }
 
-    /// Each draw: the serving node hears the view if it changed since it
-    /// last did on this link, at most every 250 ms. Nothing waits while
-    /// nothing changed.
+    /// Each draw: every node hears the view if it changed since it last did
+    /// on its link, at most every 250 ms. Nothing waits while nothing changed.
     pub(crate) fn view_changed(&mut self, cx: &mut Context<Self>) {
-        let here = self.hub.read(cx).fleet.here();
-        let link = here.link_id();
+        let open: Vec<LinkId> = (self.hub.read(cx).fleet.clients().iter())
+            .filter(|c| c.state == LinkState::Open)
+            .map(|c| c.link_id())
+            .collect();
         // A node that went has forgotten this app: when the link opens
         // again, on the same link or not, it is told afresh.
-        if here.state != LinkState::Open {
-            self.view.told = None;
+        self.view.told.retain(|link, _| open.contains(link));
+        let view = self.view_snapshot();
+        let is_told = |link: &LinkId| self.view.told.get(link) == Some(&view);
+        if self.view.waiting.is_some() || open.iter().all(is_told) {
             return;
         }
-        if self.view.waiting.is_some()
-            || self.view.told.as_ref() == Some(&(link, self.view_snapshot()))
-        {
-            return;
-        }
-        let new_link = self.view.told.as_ref().is_none_or(|(l, _)| *l != link);
+        let new_link = open.iter().any(|l| !self.view.told.contains_key(l));
         let wait = match self.view.at {
             Some(t) if !new_link => EVERY.saturating_sub(t.elapsed()),
             _ => Duration::ZERO,
@@ -173,15 +172,16 @@ impl Shell {
 
     fn view_tell(&mut self, cx: &mut Context<Self>) {
         let view = self.view_snapshot();
-        let here = self.hub.read(cx).fleet.here();
-        if here.send(frames::shown(&view)) {
-            self.view.told = Some((here.link_id(), view));
-            self.view.at = Some(Instant::now());
+        for c in self.hub.read(cx).fleet.clients() {
+            if self.view.told.get(&c.link_id()) != Some(&view) && c.send(frames::shown(&view)) {
+                self.view.told.insert(c.link_id(), view.clone());
+                self.view.at = Some(Instant::now());
+            }
         }
     }
 
-    /// A view command from `node`: applied and answered on the serving
-    /// node's link, the only one that takes them.
+    /// A view command from `node`: applied and answered on that node's
+    /// link. What it names is on that node unless it says another.
     pub(crate) fn view_do(
         &mut self,
         node: &str,
@@ -189,10 +189,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if Some(node) != self.hub.read(cx).fleet.here_id() {
-            log::warn!("a view command from {node}, not the serving node, was ignored");
-            return;
-        }
         let Some((id, json)) = frames::read_id(body) else {
             log::warn!("a view command frame too short to answer was ignored");
             return;
@@ -204,7 +200,12 @@ impl Shell {
                 .map(|setting| json!({ "ok": true, "setting": setting })),
             Ok(None) => match send(json) {
                 Ok(Some(send)) => self.view_send(send, window, cx),
-                Ok(None) => command(json).and_then(|open| self.view_open(open, window, cx)),
+                Ok(None) => command(json).and_then(|mut open| {
+                    if let Some(Ask::Reveal { node: on, .. }) = &mut open.reveal {
+                        on.get_or_insert_with(|| NodeId(node.to_string()));
+                    }
+                    self.view_open(open, window, cx)
+                }),
                 Err(e) => Err(e),
             }
             .map(|view| json!({ "ok": true, "view": view })),
@@ -217,8 +218,7 @@ impl Shell {
         self.hub
             .read(cx)
             .fleet
-            .here()
-            .send(frames::done(id, &answer));
+            .send(node, frames::done(id, &answer));
     }
 
     fn metas(&self) -> Vec<Meta> {
