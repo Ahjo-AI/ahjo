@@ -100,7 +100,7 @@ impl RelaysPage {
         }
         // The try under way, when the work is back at the step it loops to.
         if let Some((target, _)) = canvas::back_loop(relay, gate) {
-            let state = crate::store::run_state::project(&run.events);
+            let state = crate::store::run_state::of_run(run);
             let now = state.attempts.get(&target).copied().unwrap_or(0);
             let judged = verdicts.last().map(|e| e.attempt).unwrap_or(0);
             if now > judged

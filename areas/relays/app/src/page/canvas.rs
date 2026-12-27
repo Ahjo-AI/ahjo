@@ -451,9 +451,7 @@ impl RelaysPage {
                 _ => self.canvas.follow = None,
             }
         }
-        let states = self
-            .selected_run()
-            .map(|run| crate::store::run_state::project(&run.events));
+        let states = self.selected_run().map(crate::store::run_state::of_run);
         let ports = board::ports(relay, &board);
         let findings = if running {
             Vec::new()
@@ -913,7 +911,7 @@ impl RelaysPage {
                 | crate::store::run_state::CardState::Blocked,
             ) => t.error,
             Some(crate::store::run_state::CardState::Running) => t.running,
-            Some(crate::store::run_state::CardState::Waiting) => t.needs,
+            Some(crate::store::run_state::CardState::Waiting) => t.text2,
             _ if card.kind == board::Kind::End => {
                 if relay
                     .ends
@@ -2295,7 +2293,7 @@ fn gate_face(
         Some(CardState::Done) => t.done,
         Some(CardState::Failed | CardState::Blocked) => t.error,
         Some(CardState::Running) => t.running,
-        Some(CardState::Waiting) => t.needs,
+        Some(CardState::Waiting) => t.text2,
         _ => t.divider,
     };
     // The gate's icon, as the attempts have it: shut until it has passed.
@@ -2488,9 +2486,8 @@ fn state_words(
     match state {
         Some(CardState::Done) => ("done", t.done),
         Some(CardState::Running) => ("running", t.running),
-        // Waiting on its inputs
-        // open: the gate's own panel says which.
-        Some(CardState::Waiting) => ("waiting", t.needs),
+        // For its inputs, or for its agent's quota: nobody is needed.
+        Some(CardState::Waiting) => ("waiting", t.text2),
         Some(CardState::Blocked) => ("blocked", t.error),
         Some(CardState::Failed) => ("failed", t.error),
         Some(CardState::Canceled) => ("stopped", t.dim),

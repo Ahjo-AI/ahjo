@@ -273,9 +273,23 @@ pub fn project(events: &[RunEvent]) -> Projection {
     p
 }
 
+/// As [`project`], where `run` is: a step that stopped a run which goes on by
+/// itself waits as the run does.
+pub fn of_run(run: &Run) -> Projection {
+    let mut p = project(&run.events);
+    if run.status == "blocked" && !words::needs_you(run) {
+        for state in p.states.values_mut().filter(|s| **s == CardState::Blocked) {
+            *state = CardState::Waiting;
+        }
+    }
+    p
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointKind {
     Running,
+    /// Blocked, and goes on by itself.
+    Waiting,
     Blocked,
     Failed,
     Canceled,
@@ -314,7 +328,7 @@ impl Point {
 /// Every place a run is now: each step and gate running, a blocked run's
 /// block, or where a failed or canceled run stopped.
 pub fn points(run: &Run) -> Vec<Point> {
-    let p = project(&run.events);
+    let p = of_run(run);
     let events = sorted(&run.events);
     let latest = |state: CardState| -> String {
         p.states
@@ -360,6 +374,11 @@ pub fn points(run: &Run) -> Vec<Point> {
     match run.status.as_str() {
         "running" => running,
         "blocked" => {
+            let (kind, state) = if words::needs_you(run) {
+                (PointKind::Blocked, CardState::Blocked)
+            } else {
+                (PointKind::Waiting, CardState::Waiting)
+            };
             let block = events.iter().rev().find(|e| e.kind == "run_blocked");
             let node = block
                 .map(|b| {
@@ -370,8 +389,8 @@ pub fn points(run: &Run) -> Vec<Point> {
                     }
                 })
                 .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| latest(CardState::Blocked));
-            let mut pt = Point::new(PointKind::Blocked, &node, p.gates.contains(&node));
+                .unwrap_or_else(|| latest(state));
+            let mut pt = Point::new(kind, &node, p.gates.contains(&node));
             pt.reason = block
                 .map(|b| {
                     if b.detail.is_empty() {
@@ -422,11 +441,16 @@ pub fn phrase(point: &Point, title: &str) -> String {
             format!("running {at} (attempt {})", point.attempt)
         }
         PointKind::Running => format!("running {at}"),
-        PointKind::Blocked => {
-            let mut s = if at.is_empty() {
-                "blocked".to_string()
+        PointKind::Blocked | PointKind::Waiting => {
+            let stands = if point.kind == PointKind::Waiting {
+                "waiting"
             } else {
-                format!("blocked at {at}")
+                "blocked"
+            };
+            let mut s = if at.is_empty() {
+                stands.to_string()
+            } else {
+                format!("{stands} at {at}")
             };
             if !point.reason.is_empty() {
                 s.push_str(&format!(": {}", point.reason));
@@ -607,13 +631,16 @@ mod tests {
         let mut run = test_run("blocked");
         run.events = vec![ev(1, "card_started", "b"), blocked];
         assert!(words::needs_you(&run));
+        assert_eq!(of_run(&run).states["b"], CardState::Blocked);
         run.resume_at = "2026-01-02T03:04:10Z".into();
         assert!(!words::needs_you(&run));
+        assert_eq!(of_run(&run).states["b"], CardState::Waiting);
+        assert_eq!(words::state_word(&run), "waiting");
         let said = phrase(&points(&run)[0], "B");
         let at = words::short_time(&run.resume_at, time::OffsetDateTime::now_utc());
         assert_eq!(
             said,
-            format!("blocked at B: The agent's quota is spent; the run goes on by itself at {at}")
+            format!("waiting at B: The agent's quota is spent; the run goes on by itself at {at}")
         );
     }
 

@@ -84,7 +84,7 @@ impl RelaysPage {
         let t = theme(cx).clone();
         let relay = self.run_relay()?.clone();
         let run = self.selected_run()?;
-        let state = run_state::project(&run.events).states.get(&id).copied();
+        let state = run_state::of_run(run).states.get(&id).copied();
         let word = run_view::state_word(state);
         let head = div()
             .flex()

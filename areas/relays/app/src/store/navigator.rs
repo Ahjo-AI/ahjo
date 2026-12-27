@@ -143,7 +143,7 @@ pub fn matches(query: &str, row: &Row) -> bool {
             &number,
             &row.run.run_id,
             &row.run.status,
-            words::state_word(&row.run.status),
+            words::state_word(&row.run),
         ],
     )
     .is_some()

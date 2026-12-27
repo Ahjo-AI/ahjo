@@ -210,7 +210,7 @@ impl RelaysPage {
             let subtitle = if group.broken.is_some() {
                 "Unreadable".into()
             } else if let Some(r) = group.runs.first() {
-                format!("Run {} · {}", r.number, words::state_word(&r.run.status))
+                format!("Run {} · {}", r.number, words::state_word(&r.run))
             } else {
                 match group.steps {
                     0 => "Empty".into(),

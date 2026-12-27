@@ -765,7 +765,7 @@ impl RelaysPage {
                 };
                 let word = match row.run.status.as_str() {
                     "succeeded" => "done",
-                    other => crate::store::words::state_word(other),
+                    _ => crate::store::words::state_word(&row.run),
                 }
                 .to_owned();
                 let (node, slug, id) = (

@@ -266,7 +266,7 @@ impl RelaysPage {
         let relay = self.run_relay()?;
         let step = relay.steps.iter().find(|step| step.id == id)?;
         let run = self.selected_run()?;
-        let state = run_state::project(&run.events).states.get(id).copied();
+        let state = run_state::of_run(run).states.get(id).copied();
         let in_run = seats::seats(run);
         let mut part = div().flex().flex_col().gap(px(PAD));
         for seat in &step.seats {

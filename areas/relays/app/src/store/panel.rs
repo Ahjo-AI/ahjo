@@ -255,7 +255,7 @@ pub fn step_lines(relay: &Relay, run: &Run) -> Vec<StepLine> {
     let Some(section) = section else {
         return Vec::new();
     };
-    let projected = run_state::project(&run.events);
+    let projected = run_state::of_run(run);
     section
         .steps
         .iter()

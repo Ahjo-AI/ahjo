@@ -254,7 +254,7 @@ impl RelaysPanel {
                 feed.relays.iter().flatten().map(move |listing| {
                     let last = model::runs_of(feed, &listing.slug).first().map(|run| {
                         (
-                            words::state_word(&run.status).to_owned(),
+                            words::state_word(run).to_owned(),
                             state_colour(t, run),
                             words::short_time(&run.started_at, now_time),
                         )
@@ -576,7 +576,7 @@ impl RelaysPanel {
                         .gap(px(size::HEAD_GAP))
                         .child(pane::meta(
                             t,
-                            words::state_word(&run.status).to_owned(),
+                            words::state_word(&run).to_owned(),
                             Some(colour),
                         ))
                         .child(
@@ -1104,7 +1104,8 @@ fn card_colour(t: &Theme, state: Option<CardState>) -> Hsla {
         Some(CardState::Running) => t.running,
         Some(CardState::Done) => t.done,
         Some(CardState::Failed) => t.error,
-        Some(CardState::Blocked | CardState::Waiting) => t.needs,
+        Some(CardState::Blocked) => t.needs,
+        Some(CardState::Waiting) => t.text2,
         Some(CardState::Canceled) | None => t.dim,
     }
 }

@@ -773,7 +773,7 @@ impl RelaysPage {
         node: &str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let state = run_state::project(&run.events);
+        let state = run_state::of_run(run);
         let evidence = self.run.evidence.evidence.as_ref();
         let seats = crate::store::seats::seats(run);
         let mut rows: Vec<[AnyElement; STEPS.len()]> = Vec::new();
@@ -1330,15 +1330,15 @@ pub(super) fn state_word(state: Option<run_state::CardState>) -> &'static str {
     }
 }
 
-/// Colour means state: running, failed, blocked or waiting. Done and not
-/// yet are quiet.
+/// Colour means state: running, failed or blocked. Done, waiting and not yet
+/// are quiet, for they need nobody.
 pub(super) fn state_colour(t: &Theme, state: Option<run_state::CardState>) -> gpui::Hsla {
     use run_state::CardState;
     match state {
         Some(CardState::Running) => t.running,
         Some(CardState::Failed) => t.error,
-        Some(CardState::Blocked | CardState::Waiting) => t.needs,
-        Some(CardState::Done) => t.text2,
+        Some(CardState::Blocked) => t.needs,
+        Some(CardState::Done | CardState::Waiting) => t.text2,
         Some(CardState::Canceled) | None => t.dim,
     }
 }

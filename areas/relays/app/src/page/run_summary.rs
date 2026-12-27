@@ -62,7 +62,7 @@ impl RunSummary {
         Self {
             title,
             time: words::short_time(&run.started_at, now),
-            state: words::state_word(&run.status).to_owned(),
+            state: words::state_word(run).to_owned(),
             colour: state_colour(t, run),
             meta: if run.relay_rev > 1 {
                 format!("v{} · {}", run.relay_rev, words::run_span(run, now))

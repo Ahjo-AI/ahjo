@@ -16,10 +16,12 @@ pub fn run_reference(run: &Run, device: &str) -> String {
 pub fn relay_reference(slug: &str, device: &str) -> String {
     format!("relay {slug} on {device}")
 }
-/// A run state in the navigator: a word, never a dot.
-pub fn state_word(status: &str) -> &str {
-    match status {
+/// A run state in the navigator: a word, never a dot. A blocked run that goes
+/// on by itself waits.
+pub fn state_word(run: &Run) -> &str {
+    match run.status.as_str() {
         "canceled" => "stopped",
+        "blocked" if !needs_you(run) => "waiting",
         other => other,
     }
 }

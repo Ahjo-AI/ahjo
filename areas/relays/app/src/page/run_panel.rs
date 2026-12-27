@@ -2,7 +2,7 @@
 //! what the plan says it does, to read. The plan is changed on the
 //! relay's own board; the run only takes the user's answers.
 use super::*;
-use crate::store::run_state::project;
+use crate::store::run_state::of_run;
 use ahjo_app_kit::theme::Theme;
 use ahjo_relays_contract::{EndOutcome, GateKind};
 
@@ -129,7 +129,7 @@ impl RelaysPage {
             };
             body = body.child(fact("When it fails", fails));
         } else if let Some(end) = relay.end(id) {
-            let reached = project(&run.events).states.contains_key(id);
+            let reached = of_run(run).states.contains_key(id);
             body = body
                 .child(fact(
                     "A run that ends here is",
