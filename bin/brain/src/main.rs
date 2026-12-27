@@ -109,7 +109,8 @@ usage:
   brain serve --dev [FOLDER]              run one of its own for development (default ./.brain-dev)
   brain connector add NAME --may read,ask,write [--days N]
                                           let a chat outside this machine, such as ChatGPT, use the
-                                          brain for what you name, and get its token
+                                          brain for what you name, and get its token; write
+                                          includes read
   brain connector list                    those chats, what each may do and when it was last used
   brain connector revoke NAME             end a chat's use of the brain, at once and for good
   brain mcp                               the brain as tools for an agent, over stdio: an agent

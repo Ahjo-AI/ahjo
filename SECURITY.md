@@ -215,9 +215,12 @@ What the door keeps is in `kit/node-kit/src/mcp/notice.rs`; its tests are in
   product their User-Agent names and the Cloudflare Access user. The first
   message from one not seen before, even a read, is recorded in
   `connector-clients` in the node's folder and, where `[node] connectors`
-  names a command as `on_new_client`, runs it once. Nothing is mailed.
+  names a command as `on_new_client`, runs that command once. Ahjo mails
+  nothing.
 - **What a chat did is only recorded**, whatever it was, starting an agent
-  included. A call that could not be recorded is said in the node's log.
+  included: no call of a client seen before tells anyone. A call that could
+  not be recorded, or a command for a new client that failed, is said in the
+  node's log.
 
 ## Pages inside the app
 

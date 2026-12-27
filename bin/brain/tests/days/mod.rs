@@ -26,7 +26,7 @@ fn days_tell_what_came_of_the_pages_and_who_did_it_where_that_is_recorded() {
     let home = in_git(GOOD);
     // A chat that was let in once, and is no longer, has signed all the same.
     let connectors = json!({"schema": 1, "connectors": [{"name": "pine", "sha256": "0".repeat(64),
-        "may": ["write"], "made": "2031-01-01T00:00:00Z", "expires": "2031-01-02T00:00:00Z",
+        "may": ["read", "write"], "made": "2031-01-01T00:00:00Z", "expires": "2031-01-02T00:00:00Z",
         "revoked": "2031-01-01T00:00:00Z"}]});
     let data = home.config().join("data");
     std::fs::create_dir_all(&data).unwrap();

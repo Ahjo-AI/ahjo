@@ -261,6 +261,17 @@ fn a_chat_is_offered_and_allowed_only_what_it_was_let() {
     }
     assert_eq!(home.git(&["rev-parse", "HEAD"]), before);
 
+    let (_, err, code) = home.run(&["connector", "add", "elm"]);
+    assert_ne!(code, 0);
+    holds(&err, &["write (which includes read)"]);
+    let added = home.brain(&["connector", "add", "elm", "--may", "write"]);
+    holds(&added, &["elm may read, write until "]);
+    let listed = home.brain(&["connector", "list"]);
+    holds(
+        &listed,
+        &["writer  read, write  until ", "reader  read  until "],
+    );
+
     let both = Chat::new(&home, "both", "write");
     let (_, hello) = both.asks("initialize", json!({"protocolVersion": "2025-06-18"}));
     let told = hello["result"]["instructions"].as_str().unwrap();

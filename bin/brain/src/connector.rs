@@ -40,7 +40,8 @@ pub async fn run(words: &[String]) -> Result<ExitCode, Failed> {
 async fn add(args: Args) -> Result<(), Failed> {
     let may = args.value("--may").ok_or_else(|| {
         Failed::usage(
-            "say what the chat may do with --may: read, ask, write, or several, as read,ask",
+            "say what the chat may do with --may: read, ask, write (which includes read), or \
+             several, as read,ask",
         )
     })?;
     let may = (may.split(','))
@@ -116,7 +117,10 @@ fn line(one: &Connector) -> String {
 }
 
 fn may_do(one: &Connector) -> String {
-    let words: Vec<&str> = one.may.iter().map(|may| may.word()).collect();
+    let words: Vec<&str> = (May::ALL.into_iter())
+        .filter(|&does| one.may.iter().any(|may| may.covers(does)))
+        .map(May::word)
+        .collect();
     words.join(", ")
 }
 
