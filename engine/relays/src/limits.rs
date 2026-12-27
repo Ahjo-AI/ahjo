@@ -283,7 +283,10 @@ pub(crate) fn time_budget(
         let Some(warn) = limit.warn_seconds.filter(|warn| *warn > 0) else {
             continue;
         };
-        if whole && warned(events, &limit.id) {
+        if whole
+            && warned(events, &limit.id)
+            && !crate::seats::telling::warning_untold(events, node, &limit.id)
+        {
             continue;
         }
         let warn_left = left.min(warn).max(0);
@@ -614,6 +617,29 @@ mod tests {
             (TOKENS, 110, 100)
         );
         assert_eq!(token_budget(&m, &events, "work").unwrap().used, 110);
+    }
+
+    #[test]
+    fn a_relay_warning_no_seat_was_told_yet_is_still_due() {
+        let m = relay(
+            "[[limit]]\nid = \"lim\"\ntitle = \"Clock\"\nscope = \"inp\"\nseconds = 600\nwarn_seconds = 600\n",
+        );
+        let t = "2026-01-01T00:00:00Z";
+        let mut events = Vec::new();
+        let mut due_after = |kind: &str, data: serde_json::Value| {
+            let mut e = event(events.len() as u64 + 1, t, kind, "work", data);
+            e.attempt = 1;
+            e.seat_id = "seat".into();
+            events.push(e);
+            time_budget(&m, &events, "work", at(t)).1.len()
+        };
+        due_after("card_started", json!({"card_kind":"step"}));
+        let claim = json!({"limit_id":"lim","relay":true,"pastes_recorded":true});
+        assert_eq!(due_after("limit_warning", claim), 1);
+        let paste = |status: &str| json!({"claim":"limit_warning","about":"lim","status":status});
+        assert_eq!(due_after("seat_note", paste("pasting")), 0);
+        assert_eq!(due_after("seat_note", paste("refused")), 1);
+        assert_eq!(due_after("seat_note", paste("pasting")), 0);
     }
 
     #[test]

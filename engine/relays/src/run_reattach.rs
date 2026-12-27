@@ -402,14 +402,8 @@ pub(crate) fn resolve(
     if !failed.is_empty() {
         let (code, reason) = block_reason(&reasons);
         let mut data = json!({"code":code,"reason":reason,"resume_allowed":true,"resume_policy":"explicit","open_dispatches":failed}).as_object().unwrap().clone();
-        // Goes on by itself only where nothing else needs a person.
-        let quotas: Option<Vec<_>> = reasons
-            .iter()
-            .map(|one| crate::quota::resume_at(one))
-            .collect();
-        if let Some(at) = quotas.and_then(|all| all.into_iter().min()) {
-            crate::quota::wait(&mut data, at);
-        }
+        let events = c.ledger(id)?.read().map_err(crate::error::to_io)?;
+        crate::quota::wait(&mut data, &events, &reasons);
         c.append(
             id,
             RunEvent {

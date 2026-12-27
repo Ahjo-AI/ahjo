@@ -22,14 +22,14 @@
 //! group's leader, the shell (on Linux, by the parent-death signal), and
 //! what it started lives on: `command_started` records the group and when
 //! its leader started, before the command runs its first word ([`held`]),
-//! and the next node kills what is left of that group
-//! before it takes the run up again ([`stop_left_running`]), so a new
-//! attempt never overlaps the one cut short. Elsewhere than Linux the next
-//! node cannot tell the group is still the command's, and leaves it. A
-//! command a stop or crash cut short runs again from the start, as a new
-//! attempt, once the node is back; one cut short [`CUTS`] times in a row
-//! waits for a person, for its run may never outlast the next restart
-//! ([`cut_too_often`]).
+//! and the next node kills what is left of the group of every command the
+//! crash cut short before it takes the run up again ([`stop_left_running`]),
+//! so a new attempt never overlaps the one cut short. A command a stop or
+//! crash cut short runs again from the start, as a new attempt, once the
+//! node is back. It waits for a person instead where the next node cannot
+//! tell whether a group is still the command's, as anywhere but on Linux
+//! after a crash; and once it was cut short [`CUTS`] times in a row, for it
+//! may never outlast the next restart ([`cut_too_often`]).
 
 use crate::coordinator::Control;
 use crate::run_worker::{append_live, event};
@@ -568,21 +568,26 @@ fn execute(
     )))
 }
 
-/// The `command_started` of the command step a stop or crash of the node
-/// cut short, if any: its card is still open and its command started in
-/// that attempt.
-fn cut_short_start<'a>(relay: &Relay, events: &'a [RunEvent]) -> Option<&'a RunEvent> {
+/// The `command_started` of each command step a stop or crash of the node
+/// cut short: its card is still open and its command started in that
+/// attempt.
+fn cut_short<'a>(relay: &Relay, events: &'a [RunEvent]) -> Vec<&'a RunEvent> {
     let replay = crate::run_replay::Replay::read(relay, events);
-    replay.open.values().find_map(|open| {
-        if !relay.step(&open.card_id).is_some_and(Step::is_command) {
-            return None;
-        }
-        events.iter().rev().find(|started| {
-            started.kind == "command_started"
-                && started.card_id == open.card_id
-                && started.attempt == open.attempt
-                && started.seq > open.seq
-        })
+    let commands = (replay.open.values())
+        .filter(|open| relay.step(&open.card_id).is_some_and(Step::is_command));
+    commands
+        .filter_map(|open| of_attempt(events, open, "command_started"))
+        .collect()
+}
+
+/// The latest event of this kind in the attempt that `start` belongs to,
+/// after it.
+fn of_attempt<'a>(events: &'a [RunEvent], start: &RunEvent, kind: &str) -> Option<&'a RunEvent> {
+    events.iter().rev().find(|event| {
+        event.kind == kind
+            && event.card_id == start.card_id
+            && event.attempt == start.attempt
+            && event.seq > start.seq
     })
 }
 
@@ -590,48 +595,80 @@ fn cut_short_start<'a>(relay: &Relay, events: &'a [RunEvent]) -> Option<&'a RunE
 /// waits for a person.
 const CUTS: usize = 3;
 
-/// The command step a stop or crash of the node cut short, once that has
-/// happened [`CUTS`] times in a row since a person last resumed the run: its
-/// id, and why the run waits.
-pub(crate) fn cut_too_often(relay: &Relay, events: &[RunEvent]) -> Option<(String, String)> {
-    let step = &cut_short_start(relay, events)?.card_id;
+/// A command step that is not started again until a person says so: its id,
+/// and why the run waits.
+pub(crate) type Held = (String, String);
+
+/// A command step a stop or crash of the node cut short, once that has
+/// happened to it [`CUTS`] times in a row since a person last resumed the
+/// run.
+pub(crate) fn cut_too_often(relay: &Relay, events: &[RunEvent]) -> Option<Held> {
     let resumed = events
         .iter()
-        .rposition(|e| e.kind == "run_resumed" && !crate::run_resume::by_ahjo(&e.actor));
-    let starts = (resumed.unwrap_or(0)..events.len())
-        .rev()
-        .filter(|&at| events[at].kind == "card_started" && &events[at].card_id == step);
-    // The latest is the one cut short now.
-    let earlier = starts
-        .skip(1)
-        .take_while(|&at| crate::limits::cut_short_by_restart(events, at));
-    (1 + earlier.count() >= CUTS).then(|| {
-        let reason = format!(
-            "Ahjo stopped {CUTS} times in a row while step {:?} ran its command, so it was not started again. Resume to run it again from the start",
-            relay.card_name(step)
-        );
-        (step.clone(), reason)
-    })
+        .rposition(|e| e.kind == "run_resumed" && !crate::run_resume::by_ahjo(&e.actor))
+        .unwrap_or(0);
+    let cuts = |step: &str| {
+        let starts = (resumed..events.len())
+            .rev()
+            .filter(|&at| events[at].kind == "card_started" && events[at].card_id == step);
+        // The latest is the one cut short now.
+        let earlier = starts
+            .skip(1)
+            .take_while(|&at| crate::limits::cut_short_by_restart(events, at));
+        1 + earlier.count()
+    };
+    let step = &(cut_short(relay, events).into_iter())
+        .find(|started| cuts(&started.card_id) >= CUTS)?
+        .card_id;
+    let reason = format!(
+        "Ahjo stopped {CUTS} times in a row while step {:?} ran its command, so it was not started again. Resume to run it again from the start",
+        relay.card_name(step)
+    );
+    Some((step.clone(), reason))
 }
 
-/// Kills what is left of the process group of the command a crash cut
-/// short, and says whether there was any. The group is the command's only
-/// when this is the boot it started on and either its leader is still the
-/// process that started then or no process has the leader's id: Linux
-/// gives no new process the id of a group that still has members.
-pub(crate) fn stop_left_running(relay: &Relay, events: &[RunEvent]) -> bool {
-    let Some(started) = cut_short_start(relay, events) else {
-        return false;
-    };
-    let number = |key: &str| started.data.get(key).and_then(Value::as_i64);
-    let (Some(group), Some(leader_started)) = (number("group"), number("leader_started")) else {
-        return false;
-    };
-    let boot = started.data.get("boot_id").and_then(Value::as_str);
-    if group <= 1 || boot.is_none() || boot.map(str::to_owned) != boot_id() {
-        return false;
+/// What a crash left running of the commands it cut short.
+#[derive(Default)]
+pub(crate) struct LeftRunning {
+    /// Whether there was any, which is killed now.
+    pub killed: bool,
+    /// A command of which it cannot be told.
+    pub unknown: Option<Held>,
+}
+
+/// Kills what is left of the process group of every command a crash cut
+/// short. A group is the command's only when this is the boot it started on
+/// and either its leader is still the process that started then or no
+/// process has the leader's id: Linux gives no new process the id of a group
+/// that still has members. A command whose start does not record these
+/// cannot be told from a stranger's, and is left alone.
+pub(crate) fn stop_left_running(relay: &Relay, events: &[RunEvent]) -> LeftRunning {
+    let mut left = LeftRunning::default();
+    for started in cut_short(relay, events) {
+        let number = |key: &str| started.data.get(key).and_then(Value::as_i64);
+        // Without a group the command never started, and one that ended
+        // left nothing.
+        let Some(group) = number("group").filter(|group| *group > 1) else {
+            continue;
+        };
+        if of_attempt(events, started, "command_ended").is_some() {
+            continue;
+        }
+        let boot = started.data.get("boot_id").and_then(Value::as_str);
+        let (Some(leader_started), Some(boot)) = (number("leader_started"), boot) else {
+            let step = &started.card_id;
+            let reason = format!(
+                "Ahjo crashed while step {:?} ran its command. What the command started may still be running, and Ahjo cannot find it on this computer, so the command was not started again. Stop what is left of it, then resume to run it again from the start",
+                relay.card_name(step)
+            );
+            left.unknown.get_or_insert((step.clone(), reason));
+            continue;
+        };
+        if Some(boot) == boot_id().as_deref() {
+            left.killed |= kill_left_group(group, leader_started as u64);
+        }
     }
-    kill_left_group(group, leader_started as u64)
+    left
 }
 
 #[cfg(target_os = "linux")]
@@ -667,6 +704,42 @@ fn kill_left_group(_: i64, _: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two commands at once, of which only the second was cut three times.
+    #[test]
+    fn cuts_are_counted_for_each_command() {
+        let step =
+            |id: &str| format!("[[step]]\nid = \"{id}\"\ntitle = \"{id}\"\ncommand = \"true\"\n");
+        let relay = Relay::parse(&format!(
+            "schema = 9\nid = \"rel\"\nslug = \"two\"\ntitle = \"Two\"\nrev = 1\n{}{}",
+            step("stp_a"),
+            step("stp_b")
+        ))
+        .unwrap();
+        let mut events = Vec::new();
+        let mut add = |kind: &str, card: &str, attempt: i64| {
+            let data = json!({"code":"coordinator_interrupted","card_kind":"step"});
+            let mut event = event(kind, card, attempt, data);
+            event.seq = events.len() as u64 + 1;
+            if kind == "run_resumed" {
+                event.actor = crate::run_recovery::RESTART.into();
+            }
+            events.push(event);
+            cut_too_often(&relay, &events)
+        };
+        let mut start = |card: &str, attempt: i64| {
+            add("card_started", card, attempt);
+            add("command_started", card, attempt);
+            add("error", "", 0);
+            add("run_resumed", "", 0)
+        };
+        assert_eq!(start("stp_b", 1), None);
+        assert_eq!(start("stp_b", 2), None);
+        assert_eq!(start("stp_a", 1), None);
+        let (step, reason) = start("stp_b", 3).unwrap();
+        assert_eq!(step, "stp_b");
+        assert!(reason.contains("\"stp_b\""), "{reason}");
+    }
 
     #[test]
     fn a_stream_keeps_its_start_and_end_and_says_what_it_cut() {

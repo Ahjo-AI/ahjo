@@ -20,7 +20,7 @@ mod side;
 mod state;
 pub use side::{DispatchId, SeatFuture, SeatSide};
 mod side_local;
-mod telling;
+pub(crate) mod telling;
 
 /// The code of a seat's error when the seat asks something, so that nothing
 /// was sent to it.

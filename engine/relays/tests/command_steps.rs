@@ -396,48 +396,33 @@ fn a_command_cut_short_three_times_in_a_row_waits_for_a_person() {
 const LEAVES_A_CHILD: &str = r#"if [ -e "$brief" ]; then echo went; exit 0; fi
 sleep 300 & echo $! > "$brief.new"; mv "$brief.new" "$brief"; wait"#;
 
-#[test]
-fn a_command_a_crash_cut_short_is_killed_before_it_runs_again() {
-    let node = Node::new(&relay(LEAVES_A_CHILD, "", DONE));
-    let c = node.open(&node.root.0);
-    let marker = node.folder.parent().unwrap().join("child");
-    let id = node.start(&c, marker.to_str().unwrap());
-    let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
-    while !marker.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the command did not start its child"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let child: i32 = std::fs::read_to_string(&marker)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    // The child may be there before the engine has recorded the start.
-    node.until(&node.root.0, &id, "the command's start", |e| {
-        !started(e).is_empty()
-    });
-    // The node's state as a crash leaves it, with the command's group still
-    // running: the command started and nothing after.
+/// The node's state as a crash leaves it, with each command's group still
+/// running: the commands started and nothing after.
+fn crashed(node: &Node) -> PathBuf {
     let crashed = node.root.0.parent().unwrap().join("crashed");
     let copied = std::process::Command::new("cp")
         .arg("-a")
-        .arg(&node.root.0)
-        .arg(&crashed)
+        .args([&node.root.0, &crashed])
         .status()
         .unwrap();
     assert!(copied.success());
+    crashed
+}
 
-    let recovered = node.open(&crashed);
-    let events = node.events(&crashed, &id);
-    let blocked = events.iter().rfind(|e| e.kind == "run_blocked").unwrap();
-    assert_eq!(blocked.data["code"], "coordinator_interrupted");
-    assert_eq!(blocked.data["command_group_killed"], true);
-    let run = node.settle(&recovered, &id);
-    assert_eq!(run.status, "succeeded");
-    // What the first attempt left running did not outlive the crash.
+/// The process ids in the file, once it has `count`.
+fn children(file: &Path, count: usize) -> Vec<i32> {
+    let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
+    loop {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        if text.ends_with('\n') && text.lines().count() >= count {
+            return text.lines().map(|line| line.parse().unwrap()).collect();
+        }
+        assert!(Instant::now() < deadline, "no {count} children: {text:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn dies(child: i32) {
     let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(10));
     while alive(child) {
         assert!(
@@ -446,6 +431,26 @@ fn a_command_a_crash_cut_short_is_killed_before_it_runs_again() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_a_crash_cut_short_is_killed_before_it_runs_again() {
+    let node = Node::new(&relay(LEAVES_A_CHILD, "", DONE));
+    let c = node.open(&node.root.0);
+    let marker = node.folder.parent().unwrap().join("child");
+    let id = node.start(&c, marker.to_str().unwrap());
+    let child = children(&marker, 1)[0];
+    let crashed = crashed(&node);
+
+    let recovered = node.open(&crashed);
+    let events = node.events(&crashed, &id);
+    let blocked = events.iter().rfind(|e| e.kind == "run_blocked").unwrap();
+    assert_eq!(blocked.data["code"], "coordinator_interrupted");
+    assert_eq!(blocked.data["command_group_killed"], true);
+    let run = node.settle(&recovered, &id);
+    assert_eq!(run.status, "succeeded");
+    dies(child);
     node.settle(&c, &id);
     drop(c);
     let attempts = recovered.attempts(&id, None).unwrap();
@@ -453,6 +458,90 @@ fn a_command_a_crash_cut_short_is_killed_before_it_runs_again() {
     assert_eq!(tries.len(), 2);
     assert_eq!(tries[0].status, "stopped");
     assert_eq!(tries[1].outputs[0].text.text, "went\nexit code: 0");
+}
+
+/// A second command beside the first, which names each child it leaves in a
+/// file of its own.
+const BESIDE: &str = r#"
+[[step]]
+id = "stp_two"
+title = "Beside it"
+command = 'sleep 300 & echo $! >> "$brief.two"; wait'
+input = [{ id = "port_in_two", label = "Input" }]
+output = [{ id = "port_out_two", label = "Output" }]
+
+[[wire]]
+id = "edge_start_two"
+from = "inp:out"
+to = "stp_two:port_in_two"
+
+[[wire]]
+id = "edge_done_two"
+from = "stp_two:port_out_two"
+to = "end_done:in"
+"#;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn every_command_a_crash_cut_short_is_killed_before_any_runs_again() {
+    let one = r#"sleep 300 & echo $! >> "$brief.one"; wait"#;
+    let node = Node::new(&relay(one, "", &format!("{DONE}{BESIDE}")));
+    let c = node.open(&node.root.0);
+    let files = node.folder.parent().unwrap().join("child");
+    node.start(&c, files.to_str().unwrap());
+    let files = ["one", "two"].map(|name| files.with_extension(name));
+    let first = files.each_ref().map(|file| children(file, 1)[0]);
+    let crashed = crashed(&node);
+
+    let recovered = node.open(&crashed);
+    for (file, first) in files.iter().zip(first) {
+        assert_ne!(children(file, 2)[1], first);
+        dies(first);
+    }
+    recovered
+        .shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
+/// Where a node cannot tell whose a process group is, it records only the
+/// group's id, as on macOS.
+#[test]
+fn a_command_whose_leftovers_cannot_be_found_waits_for_a_person_after_a_crash() {
+    let node = Node::new(&relay(LEAVES_A_CHILD, "", DONE));
+    let c = node.open(&node.root.0);
+    let marker = node.folder.parent().unwrap().join("child");
+    let id = node.start(&c, marker.to_str().unwrap());
+    let child = children(&marker, 1)[0];
+    let crashed = crashed(&node);
+    let ledger = crashed.join(format!("runs/{id}.ndjson"));
+    let mut lines = String::new();
+    for line in std::fs::read_to_string(&ledger).unwrap().lines() {
+        let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+        if let Some(data) = event["data"].as_object_mut() {
+            data.remove("leader_started");
+            data.remove("boot_id");
+        }
+        lines += &format!("{event}\n");
+    }
+    std::fs::write(&ledger, lines).unwrap();
+
+    let recovered = node.open(&crashed);
+    let run = recovered.run(&id).unwrap();
+    assert!(run.needs_you(), "{run:?}");
+    assert_eq!(run.resume_policy, "explicit");
+    let events = node.events(&crashed, &id);
+    let block = events.last().unwrap();
+    assert_eq!(block.data["blocked_card_id"], "stp_run");
+    let reason = block.data["reason"].as_str().unwrap();
+    assert!(reason.contains("\"Run it\""), "{reason}");
+    assert!(reason.contains("may still be running"), "{reason}");
+    assert_eq!(started(&events).len(), 1);
+    assert!(alive(child));
+    // Whoever has looked says when it may run again.
+    resume(&recovered, &id);
+    assert_eq!(node.settle(&recovered, &id).status, "succeeded");
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
 }
 
 #[test]

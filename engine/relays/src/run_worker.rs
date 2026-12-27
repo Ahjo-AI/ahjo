@@ -224,14 +224,15 @@ pub fn execute(
                 let mut data = json!({"code":code,"reason":detail,"detail":e.to_string(),"blocked_card_id":blocked_node,"blocked_gate_id":gate_id,"resume_allowed":true,"resume_policy":"explicit"}).as_object().unwrap().clone();
                 if let Some(pending) = pending { data.insert("pending_output".into(), pending); }
                 let events = c.ledger(&id).and_then(|ledger| ledger.read().map_err(crate::error::to_io)).unwrap_or_default();
-                let quota = (code == crate::quota::CODE).then(|| crate::quota::earliest(&events)).flatten();
-                // No person looks at a run before it goes on by itself, so
-                // its block names every seat it left: one that failed for
-                // another reason then blocks the run for them.
-                let open: Vec<_> = crate::run_open_dispatch::unresolved(&events).into_iter().filter(|event| (quota.is_some() || event.card_id == blocked_node || crate::quota::stopped(&events, event)) && !crate::run_open_dispatch::failed_completion(&events, event)).map(|event| event.data).collect();
+                // A quota is the reason only where nothing else is, so its
+                // block names every seat it left.
+                let quota = code == crate::quota::CODE;
+                let open: Vec<_> = crate::run_open_dispatch::unresolved(&events).into_iter().filter(|event| (quota || event.card_id == blocked_node || crate::quota::stopped(&events, event)) && !crate::run_open_dispatch::failed_completion(&events, event)).map(|event| event.data).collect();
                 data.insert("open_dispatches".into(), json!(open));
-                if let Some(at) = quota {
-                    crate::quota::wait(&mut data, at);
+                if quota {
+                    let stops = crate::run_scheduler::stops(&events);
+                    let reasons: Vec<_> = stops.into_iter().map(|stop| crate::run_scheduler::stop_reason(stop).unwrap_or_default().to_owned()).collect();
+                    crate::quota::wait(&mut data, &events, &reasons);
                 }
                 RunEvent {
                     kind: "run_blocked".into(),

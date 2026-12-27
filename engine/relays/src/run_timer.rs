@@ -1,7 +1,8 @@
 //! Resumes each run whose block names when Ahjo goes on with it
 //! (`resume_at`), once then. The ledger keeps the time, so a node that starts
 //! again waits on; one coordinator owns a state directory, and a resume here
-//! is for one block only, so no block is ever resumed twice.
+//! is for one block only, so no block is ever resumed twice. A run it cannot
+//! resume waits for a person instead.
 use crate::coordinator::Inner;
 use crate::{Coordinator, RunEvent};
 use ahjo_relay_model::ResumeRequest;
@@ -13,7 +14,7 @@ use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// The longest sleep: the machine may sleep too, or its clock be set.
 const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
-/// When a resume that could not be made is tried again.
+/// When a resume that could be neither made nor recorded is tried again.
 const RETRY: Duration = Duration::minutes(30);
 
 /// The runs that wait for a time.
@@ -106,10 +107,15 @@ pub(crate) fn start(inner: &Arc<Inner>) {
                 ..Default::default()
             };
             let resumed = (due.coordinator).resume_block(&due.id, request, Some(due.block));
+            // A person hears of it: nobody watches a run that goes on by
+            // itself, and what refused it now would do so again.
             if let Err(error) = resumed
-                && due.coordinator.stands_at(&due.id, due.block)
+                && let Err(unsaid) = (due.coordinator).block_unresumed(&due.id, due.block, &error)
             {
-                eprintln!("ahjo: run {} could not go on yet: {error}", due.id);
+                eprintln!(
+                    "ahjo: run {} could not go on: {error}; nor could its ledger say so: {unsaid}",
+                    due.id
+                );
                 timer.set(&due.id, OffsetDateTime::now_utc() + RETRY, due.block);
             }
         }

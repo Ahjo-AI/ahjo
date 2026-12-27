@@ -179,6 +179,14 @@ impl SeatSide for LocalSeats {
         })()
         .map_err(|message| crate::Error::new("seat_error", message))
     }
+    fn asks(&self, id: &str) -> bool {
+        let Ok(Some(seat)) = self.records().seat(id) else {
+            return false;
+        };
+        let pane = seat.session.pane_id;
+        (self.engine().list().iter())
+            .any(|session| session.waiting.iter().any(|(asks, _)| *asks == pane))
+    }
     fn notify(&self, id: &str, text: &str) -> SeatFuture<'_, ()> {
         let id = id.to_owned();
         let text = text.to_owned();

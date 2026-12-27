@@ -1,14 +1,15 @@
 //! Resuming a step whose seat stopped short: the kept seat is asked to go
 //! on once per resume, never more, and a seat that is gone says so.
 use crate::{
-    AgentSeat, Dispatch, DispatchResult, Executor, OpenDispatch, PublishedTurn, SeatEvent,
-    SeatExecutor, SeatFuture, SeatId, SeatSide, TurnWorkspace,
+    AgentSeat, Dispatch, DispatchResult, Executor, OpenDispatch, PublishedTurn, RunEvent,
+    SeatEvent, SeatExecutor, SeatFuture, SeatId, SeatSide, TurnWorkspace,
 };
 use ahjo_relay_model::{Seat, Step};
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
+    thread::JoinHandle,
 };
 use tokio::sync::mpsc as stream;
 
@@ -34,6 +35,8 @@ struct Kept {
     /// The codes the seat refuses what it is told with, one each, and every
     /// text it was sent.
     refusals: Mutex<VecDeque<&'static str>>,
+    /// How often the seat, looked at, still asks something.
+    asks: Mutex<usize>,
     sent: Mutex<Vec<String>>,
 }
 
@@ -128,6 +131,12 @@ impl SeatSide for Kept {
     }
     fn seat_alive(&self, _: &SeatId) -> SeatFuture<'_, bool> {
         Box::pin(async { Ok(self.worker.is_none()) })
+    }
+    fn asks(&self, _: &str) -> bool {
+        let mut asks = self.asks.lock().unwrap();
+        let still = *asks > 0;
+        *asks -= usize::from(still);
+        still
     }
     fn notify(&self, _: &str, text: &str) -> SeatFuture<'_, ()> {
         self.sent.lock().unwrap().push(text.into());
@@ -293,15 +302,13 @@ fn a_correction_its_quota_stopped_goes_on_too() {
     assert!(dispatched[2].brief.contains("its run goes on now"));
 }
 
-/// What a seat is told, against a ledger that refuses a note it has.
-fn telling(refusals: &[&'static str], rounds: usize) -> (Vec<String>, usize) {
-    let seats = Kept::default();
-    seats.refusals.lock().unwrap().extend(refusals);
-    let (sink, ledger) = ledger();
+/// What a seat is told while as many nodes, one after another, have its
+/// dispatch, and look `rounds` times each, against the one ledger.
+fn telling(seats: Kept, nodes: usize, rounds: usize, events: Vec<RunEvent>) -> Told {
+    let (sink, ledger) = ledger(events);
     let limits = warned();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    // A second round of notes is a node that took the dispatch up again.
-    for _ in 0..2 {
+    for _ in 0..nodes {
         let mut telling = super::telling::Telling {
             seats: &seats,
             dispatch: "dsp_initial",
@@ -317,7 +324,31 @@ fn telling(refusals: &[&'static str], rounds: usize) -> (Vec<String>, usize) {
         }
     }
     drop(sink);
-    (seats.sent.into_inner().unwrap(), ledger.join().unwrap())
+    let events = ledger.join().unwrap();
+    Told {
+        sent: seats.sent.into_inner().unwrap().len(),
+        claims: count(&events, "limit_warning"),
+        pastes: count(&events, "seat_note"),
+        events,
+    }
+}
+
+struct Told {
+    sent: usize,
+    claims: usize,
+    pastes: usize,
+    events: Vec<RunEvent>,
+}
+
+fn count(events: &[RunEvent], kind: &str) -> usize {
+    events.iter().filter(|event| event.kind == kind).count()
+}
+
+fn refusing(codes: &[&'static str]) -> Kept {
+    Kept {
+        refusals: Mutex::new(codes.iter().copied().collect()),
+        ..Default::default()
+    }
 }
 
 fn warned() -> crate::AttemptLimits {
@@ -332,31 +363,76 @@ fn warned() -> crate::AttemptLimits {
     }
 }
 
-/// A sink that takes each note once, and how many it took.
-fn ledger() -> (crate::ExecutionSink, std::thread::JoinHandle<usize>) {
+/// A sink into a ledger that refuses what a run's own does, and that ledger.
+fn ledger(mut events: Vec<RunEvent>) -> (crate::ExecutionSink, JoinHandle<Vec<RunEvent>>) {
     let (sender, notes) = std::sync::mpsc::channel::<crate::executor::PendingEvent>();
     let ledger = std::thread::spawn(move || {
-        let mut taken = std::collections::HashSet::new();
         for note in notes {
-            let new = taken.insert((note.event.kind, note.event.seat_id));
-            let _ = note.ack.send(new.then_some(()).ok_or("told".into()));
+            let mut event = crate::run_worker::event(
+                &note.event.kind,
+                "fmn_answer",
+                1,
+                serde_json::Value::Object(note.event.data),
+            );
+            event.seat_id = note.event.seat_id;
+            event.seq = events.len() as u64 + 1;
+            let refused = crate::run_job::refused(&events, &event);
+            if !refused {
+                events.push(event);
+            }
+            let _ = note.ack.send((!refused).then_some(()).ok_or("told".into()));
         }
-        taken.len()
+        events
     });
     (crate::ExecutionSink { sender }, ledger)
 }
 
 #[test]
 fn a_note_waits_for_a_seat_that_asks_and_is_never_sent_twice() {
-    // Asked twice, then told; the third round and the next node add nothing.
+    // It began to ask as it was told, twice; the rounds and the node after
+    // that add nothing.
     let asks = crate::SEAT_ASKS;
-    let (sent, taken) = telling(&[asks, asks], 4);
-    assert_eq!((sent.len(), taken), (3, 1));
+    let told = telling(refusing(&[asks, asks]), 2, 4, Vec::new());
+    assert_eq!((told.sent, told.claims, told.pastes), (3, 1, 5));
     // In the seat already, or refused for another reason: once is all.
     for code in [crate::SEAT_UNSENT, "seat_error"] {
-        let (sent, taken) = telling(&[code], 3);
-        assert_eq!((sent.len(), taken), (1, 1), "{code}");
+        let told = telling(refusing(&[code]), 2, 3, Vec::new());
+        assert_eq!((told.sent, told.claims, told.pastes), (1, 1, 1), "{code}");
     }
+    // A question that stays open fills no ledger.
+    let seats = Kept {
+        asks: Mutex::new(50),
+        ..Default::default()
+    };
+    let told = telling(seats, 1, 51, Vec::new());
+    assert_eq!((told.sent, told.claims, told.pastes), (1, 1, 1));
+}
+
+#[test]
+fn a_note_claimed_before_a_restart_is_delivered_after_it_once() {
+    // The first node stops while the question is open, whether it had seen
+    // that or was refused by it; the second delivers, and the third has
+    // nothing to add.
+    let asking = Kept {
+        asks: Mutex::new(1),
+        ..Default::default()
+    };
+    let told = telling(asking, 3, 1, Vec::new());
+    assert_eq!((told.sent, told.claims, told.pastes), (1, 1, 1));
+    let told = telling(refusing(&[crate::SEAT_ASKS]), 3, 1, Vec::new());
+    assert_eq!((told.sent, told.claims, told.pastes), (2, 1, 3));
+}
+
+#[test]
+fn a_note_that_may_have_been_pasted_is_not_pasted_again() {
+    let whole = telling(Kept::default(), 1, 1, Vec::new()).events;
+    assert_eq!(whole.len(), 2);
+    // The node stopped as it pasted.
+    assert_eq!(telling(Kept::default(), 1, 2, whole.clone()).sent, 0);
+    // A node from before pastes were recorded claimed it.
+    let mut older = whole[0].clone();
+    older.data.remove("pastes_recorded");
+    assert_eq!(telling(Kept::default(), 1, 2, vec![older]).sent, 0);
 }
 
 #[test]
@@ -367,7 +443,7 @@ fn a_seat_taken_up_after_a_restart_is_warned_once_it_has_its_answer() {
         ..Default::default()
     });
     (seats.refusals.lock().unwrap()).push_back(crate::SEAT_ASKS);
-    let (sink, ledger) = ledger();
+    let (sink, ledger) = ledger(Vec::new());
     let request = OpenDispatch {
         limits: warned(),
         sink: Some(sink),
@@ -375,7 +451,7 @@ fn a_seat_taken_up_after_a_restart_is_warned_once_it_has_its_answer() {
     };
     assert_eq!(reattach(&seats, request).unwrap(), DONE);
     assert_eq!(*seats.sent.lock().unwrap(), ["5 min left"; 2]);
-    assert_eq!(ledger.join().unwrap(), 1);
+    assert_eq!(count(&ledger.join().unwrap(), "limit_warning"), 1);
 }
 
 #[test]
@@ -399,7 +475,7 @@ fn a_lead_taken_up_after_a_restart_is_told_which_worker_is_gone() {
         ..Default::default()
     });
     (seats.refusals.lock().unwrap()).push_back(crate::SEAT_ASKS);
-    let (sink, ledger) = ledger();
+    let (sink, ledger) = ledger(Vec::new());
     let mut request = OpenDispatch {
         sink: Some(sink),
         ..by_itself()
@@ -412,5 +488,5 @@ fn a_lead_taken_up_after_a_restart_is_told_which_worker_is_gone() {
     assert_eq!(reattach(&seats, request).unwrap(), DONE);
     let told = "Worker seat_2 (session build-helper) is gone. Continue without that worker.";
     assert_eq!(*seats.sent.lock().unwrap(), [told; 2]);
-    assert_eq!(ledger.join().unwrap(), 1);
+    assert_eq!(count(&ledger.join().unwrap(), "worker_observation"), 1);
 }

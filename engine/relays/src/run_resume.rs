@@ -49,6 +49,60 @@ impl Coordinator {
         })
     }
 
+    /// Makes the block that Ahjo could not resume run `id` from one for a
+    /// person, saying why. Not where the run went on or ended meanwhile, and
+    /// not as the node stops: the next one resumes it.
+    pub(crate) fn block_unresumed(
+        &self,
+        id: &str,
+        block: u64,
+        why: &crate::Error,
+    ) -> io::Result<()> {
+        let _admission = self.inner.admission.lock().unwrap();
+        let stopping = &self.inner.shutting_down;
+        if stopping.load(std::sync::atomic::Ordering::Acquire)
+            || self.inner.controls.lock().unwrap().contains_key(id)
+        {
+            return Ok(());
+        }
+        let events = self.ledger(id)?.read().map_err(crate::error::to_io)?;
+        let from = events.iter().rposition(|e| e.seq == block);
+        let Some(from) = from else { return Ok(()) };
+        // The resume may have been recorded before it failed.
+        let since: Vec<_> = (events[from + 1..].iter())
+            .filter(|e| e.kind.starts_with("run_"))
+            .collect();
+        match since[..] {
+            [] => self.append(
+                id,
+                RunEvent {
+                    kind: "run_resumed".into(),
+                    actor: QUOTA_BACK.into(),
+                    timestamp: crate::run_storage::now(),
+                    data: serde_json::json!({"resumed_by":QUOTA_BACK,"resumed_from_seq":block})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    ..Default::default()
+                },
+            )?,
+            [resumed] if resumed.kind == "run_resumed" && resumed.actor == QUOTA_BACK => {}
+            _ => return Ok(()),
+        }
+        // The seats it kept are the next resume's.
+        let mut blocked = events[from].clone();
+        blocked.epoch = 0;
+        blocked.timestamp = crate::run_storage::now();
+        blocked.data.remove("resume_at");
+        let reason = format!(
+            "The agent's quota is back, but Ahjo could not go on with the run: {why}. Resume to try again"
+        );
+        let says =
+            serde_json::json!({"code":"resume_failed","reason":reason,"resume_policy":"explicit"});
+        blocked.data.extend(says.as_object().unwrap().clone());
+        self.append(id, blocked)
+    }
+
     /// Resumes run `id`; given a `block`, only while that event blocks it.
     pub(crate) fn resume_block(
         &self,

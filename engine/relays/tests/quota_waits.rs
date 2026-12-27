@@ -18,14 +18,15 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-/// The run's one seat: each turn takes the next of its errors, and answers
+/// The run's seats: each turn takes the next error of its step, and answers
 /// once there is none.
 #[derive(Clone, Default)]
-struct Seat(Arc<Mutex<VecDeque<String>>>);
+struct Seat(Arc<Mutex<BTreeMap<String, VecDeque<String>>>>);
 
 impl Seat {
     fn turn(&self, step: &Step) -> Result<StepResult, Error> {
-        if let Some(error) = self.0.lock().unwrap().pop_front() {
+        let next = (self.0.lock().unwrap().get_mut(&step.id)).and_then(VecDeque::pop_front);
+        if let Some(error) = next {
             return Err(Error::new("executor_error", error));
         }
         Ok(StepResult {
@@ -51,6 +52,10 @@ impl Executor for Seat {
             seat_id: seat.clone(),
             data: dispatch.as_object().unwrap().clone(),
         })?;
+        if request.step.id == BESIDE {
+            // Either error stops the run the same way, whichever is first.
+            std::thread::sleep(Duration::from_millis(200));
+        }
         self.turn(&request.step)
     }
     fn reattach(&self, dispatch: OpenDispatch) -> Result<StepResult, Error> {
@@ -66,8 +71,39 @@ fn spent(back_in: Duration) -> String {
     format!("seat_quota_spent[{at}]: the agent's quota is spent")
 }
 
+/// What a seat says that was not told when its quota is back, a while ago.
+fn spent_until_who_knows() -> String {
+    let at = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    format!("seat_quota_spent[try {at}]: the agent's quota is spent")
+}
+
+const ASKS: &str = "seat_idle_without_sentinel: the agent stopped to ask something";
 const LONG: Duration = Duration::from_secs(3600);
 const SOON: Duration = Duration::from_millis(1500);
+
+/// The relay's one step, and the one [`beside`] puts next to it.
+const WORK: &str = "fmn_work";
+const BESIDE: &str = "fmn_beside";
+
+/// Gives the relay a second step that works at the same time as its first.
+fn beside(node: &Node) {
+    let path = node.root.0.join("relays/hello.relay.toml");
+    let relay = std::fs::read_to_string(&path).unwrap();
+    let work = relay.split("[[step]]").nth(1).unwrap();
+    let work = work.split("[[end]]").next().unwrap();
+    let work = work.split("[[wire]]").next().unwrap();
+    let beside = work
+        .replace(WORK, BESIDE)
+        .replace("seat_work", "seat_beside")
+        .replace("port_in", "port_beside_in")
+        .replace("port_out", "port_beside_out");
+    let wire = |id: &str, from: &str, to: &str| {
+        format!("\n[[wire]]\nid = \"{id}\"\nfrom = \"{from}\"\nto = \"{to}\"\n")
+    };
+    let to = wire("edge_to", "inp_hello:out", "fmn_beside:port_beside_in");
+    let from = wire("edge_from", "fmn_beside:port_beside_out", "end_done:in");
+    std::fs::write(path, format!("{relay}\n[[step]]{beside}{to}{from}")).unwrap();
+}
 
 struct Node {
     root: Scratch,
@@ -84,7 +120,11 @@ impl Node {
         node
     }
     fn then(&self, turns: &[String]) {
-        self.seat.0.lock().unwrap().extend(turns.iter().cloned());
+        self.then_of(WORK, turns);
+    }
+    fn then_of(&self, step: &str, turns: &[String]) {
+        let mut seats = self.seat.0.lock().unwrap();
+        (seats.entry(step.into()).or_default()).extend(turns.iter().cloned());
     }
     fn try_open(&self) -> Result<Coordinator, Error> {
         let seat = Box::new(self.seat.clone());
@@ -241,8 +281,7 @@ fn a_person_may_try_sooner_without_losing_the_seat() {
 
 #[test]
 fn a_run_that_waits_for_a_person_is_never_resumed_by_the_clock() {
-    let asks = "seat_idle_without_sentinel: the agent stopped to ask something";
-    let node = Node::new(&[spent(SOON), asks.into()]);
+    let node = Node::new(&[spent(SOON), ASKS.into()]);
     let c = node.try_open().unwrap();
     let id = node.start(&c);
     node.until(&c, &id, "blocked", 1);
@@ -265,4 +304,77 @@ fn a_run_that_waits_for_a_person_is_never_resumed_by_the_clock() {
     std::thread::sleep(SOON * 2);
     assert_eq!(c.run(&id).unwrap().status, "canceled");
     assert_eq!(node.count(&id, "run_resumed"), 0);
+}
+
+#[test]
+fn a_seat_that_asks_is_heard_beside_one_whose_quota_is_spent() {
+    for asks in [WORK, BESIDE] {
+        let waits = if asks == WORK { BESIDE } else { WORK };
+        let node = Node::new(&[]);
+        beside(&node);
+        node.then_of(asks, &[ASKS.into()]);
+        node.then_of(waits, &[spent(LONG), spent(LONG)]);
+        let c = node.try_open().unwrap();
+        let id = node.start(&c);
+        let run = node.until(&c, &id, "blocked", 1);
+        assert!(run.needs_you(), "{asks}: {run:?}");
+        assert_eq!(run.block_code, "seat_idle_without_sentinel");
+        let block = node.events(&id).pop().unwrap();
+        assert_eq!(block.data["blocked_card_id"], asks);
+        let reason = block.data["reason"].as_str().unwrap();
+        assert!(reason.contains("stopped to ask something"), "{reason}");
+        assert_eq!(c.notifications(&id).unwrap().len(), 1);
+        // Resumed, the other waits on, and both keep their seats.
+        resume(&c, &id);
+        assert!(!node.until(&c, &id, "blocked", 2).needs_you());
+        resume(&c, &id);
+        node.until(&c, &id, "succeeded", 2);
+        assert_eq!(node.count(&id, "seat_dispatch"), 2);
+    }
+}
+
+#[test]
+fn a_run_that_could_not_go_on_when_its_quota_was_back_waits_for_a_person() {
+    let node = Node::new(&[spent(SOON * 2)]);
+    let c = node.try_open().unwrap();
+    let id = node.start(&c);
+    node.until(&c, &id, "blocked", 1);
+    let bindings = node.root.0.join(format!("runs/{id}.bindings.toml"));
+    let sound = std::fs::read(&bindings).unwrap();
+    std::fs::write(&bindings, "x = [").unwrap();
+    let run = node.until(&c, &id, "blocked", 2);
+    assert!(run.needs_you() && run.resume_allowed, "{run:?}");
+    let block = node.events(&id).pop().unwrap();
+    let reason = block.data["reason"].as_str().unwrap();
+    assert!(reason.contains("could not go on"), "{reason}");
+    assert!(reason.contains("TOML"), "{reason}");
+    assert_eq!(c.notifications(&id).unwrap().len(), 1);
+    // Mended, the seat is still there to go on.
+    std::fs::write(&bindings, sound).unwrap();
+    resume(&c, &id);
+    node.until(&c, &id, "succeeded", 2);
+    assert_eq!(node.count(&id, "seat_dispatch"), 1);
+}
+
+#[test]
+fn a_quota_nobody_knows_the_end_of_is_tried_twelve_times() {
+    let node = Node::new(&vec![spent_until_who_knows(); 14]);
+    let c = node.try_open().unwrap();
+    let id = node.start(&c);
+    let run = node.until(&c, &id, "blocked", 13);
+    assert_eq!(node.count(&id, "run_resumed"), 12);
+    assert!(run.needs_you(), "{run:?}");
+    let block = node.events(&id).pop().unwrap();
+    let reason = block.data["reason"].as_str().unwrap();
+    assert!(reason.contains("12 times"), "{reason}");
+    // A person's resume counts afresh, and the seat is still the same.
+    resume(&c, &id);
+    node.until(&c, &id, "succeeded", 14);
+    assert_eq!(node.count(&id, "seat_dispatch"), 1);
+
+    // One that says when is waited for, however often.
+    let node = Node::new(&vec![spent(Duration::ZERO); 14]);
+    let c = node.try_open().unwrap();
+    let id = node.start(&c);
+    node.until(&c, &id, "succeeded", 14);
 }

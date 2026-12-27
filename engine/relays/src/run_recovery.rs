@@ -199,13 +199,21 @@ impl Coordinator {
             .collect();
         let pending = pending_capture(&events);
         let working = !finalizing && recovery_error.is_none();
-        // What a command started outlived the crash: stop it, so the next
-        // attempt never runs beside it.
-        let killed = working && crate::command_step::stop_left_running(&relay, &events);
-        // One the restarts keep cutting short waits for a person.
-        let command = working
-            .then(|| crate::command_step::cut_too_often(&relay, &events))
-            .flatten();
+        // What the commands started outlived the crash: stop it, so no next
+        // attempt runs beside it.
+        let left = if working {
+            crate::command_step::stop_left_running(&relay, &events)
+        } else {
+            Default::default()
+        };
+        let killed = left.killed;
+        // One of which that cannot be told, or that the restarts keep
+        // cutting short, waits for a person.
+        let command = (left.unknown).or_else(|| {
+            working
+                .then(|| crate::command_step::cut_too_often(&relay, &events))
+                .flatten()
+        });
         let refused = refused.filter(|_| !finalizing);
         let restarted = recovery_error.is_none() && command.is_none();
         if let Some(refused) = &refused {

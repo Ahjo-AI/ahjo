@@ -30,6 +30,49 @@ enum Stop {
     Limit(crate::run_limit::LimitStop),
 }
 
+impl Stop {
+    /// Whether the run goes on by itself after it: a person hears of any
+    /// other stop, so that one takes its place.
+    fn is_quota(&self) -> bool {
+        matches!(self, Self::Error(error) if crate::quota::resume_at(&error.to_string()).is_some())
+    }
+
+    /// Stops the run for `new`, unless it stops for another reason already.
+    fn set(stop: &mut Option<Self>, new: Self) {
+        if stop.as_ref().is_none_or(Self::is_quota) {
+            *stop = Some(new);
+        }
+    }
+}
+
+/// What has stopped a step since the run last went on, in ledger order.
+pub(crate) fn stops(events: &[crate::RunEvent]) -> Vec<&crate::RunEvent> {
+    let since = events
+        .iter()
+        .rposition(|e| matches!(e.kind.as_str(), "run_resumed" | "run_started"));
+    let since = &events[since.map_or(0, |at| at + 1)..];
+    (since.iter())
+        .filter(|e| match e.kind.as_str() {
+            // A limit that started a pick stopped nothing.
+            "error" => !since.iter().any(|pick| {
+                pick.kind == crate::run_pick::PICK_STARTED
+                    && pick.seq > e.seq
+                    && pick.card_id == e.card_id
+            }),
+            "escalation_raised" => e.data.get("blocks").and_then(|v| v.as_bool()) == Some(true),
+            "judge_attempt_failed" => {
+                e.data.get("correction").and_then(|v| v.as_bool()) != Some(true)
+            }
+            _ => false,
+        })
+        .collect()
+}
+
+/// Why one of the [`stops`] stopped, as its event says it.
+pub(crate) fn stop_reason(stop: &crate::RunEvent) -> Option<&str> {
+    (stop.data.get("detail").or_else(|| stop.data.get("reason"))).and_then(|v| v.as_str())
+}
+
 /// Re-read durable deliveries before deciding what can run next.
 pub(crate) fn schedule(
     c: &Coordinator,
@@ -81,24 +124,7 @@ pub(crate) fn schedule(
     // Steps run at once and the relay's tokens card covers them all.
     *control.tokens.lock().unwrap() = crate::limits::relay_tokens(relay, &events)
         .map(|use_| Arc::new(crate::attempt_limits::TokenPool::new(use_.max, use_.used)));
-    let stop_event = events
-        .iter()
-        .rev()
-        .take_while(|e| e.kind != "run_resumed" && e.kind != "run_started")
-        .filter(|e| match e.kind.as_str() {
-            // A limit that started a pick stopped nothing.
-            "error" => !events.iter().any(|pick| {
-                pick.kind == crate::run_pick::PICK_STARTED
-                    && pick.seq > e.seq
-                    && pick.card_id == e.card_id
-            }),
-            "escalation_raised" => e.data.get("blocks").and_then(|v| v.as_bool()) == Some(true),
-            "judge_attempt_failed" => {
-                e.data.get("correction").and_then(|v| v.as_bool()) != Some(true)
-            }
-            _ => false,
-        })
-        .last();
+    let stop_event = stops(&events).first().copied();
     let mut stop = stop_event.map(|e| match e.kind.as_str() {
         "escalation_raised" => Stop::Escalation(e.card_id.clone()),
         "error" if let Some(use_) = crate::limits::LimitUse::recorded(e) => {
@@ -121,12 +147,7 @@ pub(crate) fn schedule(
                 .unwrap_or("invalid verdict")
         ))),
         _ => Stop::Error(io::Error::other(
-            e.data
-                .get("detail")
-                .or_else(|| e.data.get("reason"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("executor_failed")
-                .to_owned(),
+            stop_reason(e).unwrap_or("executor_failed").to_owned(),
         )),
     });
     // A restarted worker may finish work already dispatched before the stop,
@@ -152,7 +173,7 @@ pub(crate) fn schedule(
     }
     let cut = control.limit.lock().unwrap().take();
     if let Some(limit) = cut
-        && (stop.is_none() || limit.fail)
+        && (stop.as_ref().is_none_or(Stop::is_quota) || limit.fail)
     {
         stop = Some(Stop::Limit(limit));
     }
@@ -231,9 +252,7 @@ pub(crate) fn schedule(
                                 append(c, id, control, raised)?;
                                 if escalation.blocks {
                                     blocks = true;
-                                    if stop.is_none() {
-                                        stop = Some(Stop::Escalation(target));
-                                    }
+                                    Stop::set(&mut stop, Stop::Escalation(target));
                                 }
                             }
                             if !blocks {
@@ -248,9 +267,7 @@ pub(crate) fn schedule(
                                 ) && !control.canceled.load(Ordering::Acquire)
                                 {
                                     record_error(c, id, control, &node, &error)?;
-                                    if stop.is_none() {
-                                        stop = Some(Stop::Error(error));
-                                    }
+                                    Stop::set(&mut stop, Stop::Error(error));
                                 }
                             }
                         }
@@ -286,9 +303,7 @@ pub(crate) fn schedule(
                 return Err(error);
             }
             record_error(c, id, control, "", &error)?;
-            if stop.is_none() {
-                stop = Some(Stop::Error(error));
-            }
+            Stop::set(&mut stop, Stop::Error(error));
             wake_rx.recv().map_err(io::Error::other)?;
             continue;
         }
@@ -365,9 +380,7 @@ pub(crate) fn schedule(
                 crate::run_gate::GateAction::Failed(node, error) => {
                     drain_gates.remove(&node);
                     record_error(c, id, control, &node, &error)?;
-                    if stop.is_none() {
-                        stop = Some(Stop::Error(error));
-                    }
+                    Stop::set(&mut stop, Stop::Error(error));
                     continue;
                 }
                 crate::run_gate::GateAction::None => {}
@@ -478,6 +491,7 @@ fn failed(
         if let Some(limit) = crate::run_limit::pick_or_stop(c, id, control, relay, reached)? {
             let outranks = match stop {
                 None => true,
+                Some(old) if old.is_quota() => true,
                 Some(Stop::Limit(old)) => limit.fail && !old.fail,
                 Some(_) => limit.fail,
             };
@@ -488,9 +502,7 @@ fn failed(
         return Ok(());
     }
     record_error(c, id, control, node, &error)?;
-    if stop.is_none() {
-        *stop = Some(Stop::Error(error));
-    }
+    Stop::set(stop, Stop::Error(error));
     Ok(())
 }
 

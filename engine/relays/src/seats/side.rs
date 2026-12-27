@@ -48,6 +48,12 @@ pub trait SeatSide: Send + Sync + 'static {
     fn tokens(&self, _id: &str) -> Result<Option<i64>, crate::Error> {
         Ok(None)
     }
+    /// Whether a dispatch's seat asks something, so that [`Self::notify`]
+    /// would paste nothing. One that begins to ask meanwhile refuses it
+    /// still.
+    fn asks(&self, _id: &str) -> bool {
+        false
+    }
     /// Paste a line, such as a time limit's warning, into a dispatch's seat.
     fn notify(&self, _id: &str, _text: &str) -> SeatFuture<'_, ()> {
         Box::pin(async {

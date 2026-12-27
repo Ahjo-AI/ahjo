@@ -306,15 +306,15 @@ fn execute_seats(
                 write_error = Some(err);
                 continue;
             }
-            if evt.kind == "limit_warning" {
-                let mut warning = event(
+            if ["limit_warning", crate::seats::telling::SEAT_NOTE].contains(&evt.kind.as_str()) {
+                let mut note = event(
                     &evt.kind,
                     step_id,
                     attempt,
                     serde_json::Value::Object(evt.data),
                 );
-                warning.seat_id = evt.seat_id;
-                let _ = pending.ack.send(claim(c, id, control, warning));
+                note.seat_id = evt.seat_id;
+                let _ = pending.ack.send(claim(c, id, control, note));
                 continue;
             }
             let kind = evt.kind.clone();
@@ -404,8 +404,8 @@ pub(crate) fn attempt_limits(
 
 /// Record what a seat is told unless the ledger refuses it: a lost worker is
 /// told of once, each seat of an attempt is warned by a card once, and the
-/// relay's card warns only the attempts working when it first fired. A
-/// refused note is not pasted.
+/// relay's card warns only the attempts working when it first fired. Each is
+/// pasted once ([`crate::seats::telling`]).
 pub(crate) fn claim(
     c: &Coordinator,
     id: &str,
@@ -420,16 +420,7 @@ pub(crate) fn claim(
         .ledger(id)
         .and_then(|ledger| {
             ledger.append_checked(note.clone(), |events| {
-                let refused = match note.kind.as_str() {
-                    "limit_warning" => crate::limits::warning_refused(events, &note),
-                    _ => events.iter().any(|event| {
-                        (&event.kind, &event.card_id, &event.seat_id)
-                            == (&note.kind, &note.card_id, &note.seat_id)
-                            && event.attempt == note.attempt
-                            && event.data.get("outcome") == note.data.get("outcome")
-                    }),
-                };
-                if refused {
+                if refused(events, &note) {
                     Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
                         "this seat was already told",
@@ -442,6 +433,20 @@ pub(crate) fn claim(
         .map_err(|e| e.to_string())?;
     c.changed(id, appended.seq);
     Ok(())
+}
+
+/// Whether the ledger refuses what [`claim`] would record.
+pub(crate) fn refused(events: &[crate::RunEvent], note: &crate::RunEvent) -> bool {
+    match note.kind.as_str() {
+        "limit_warning" => crate::limits::warning_refused(events, note),
+        crate::seats::telling::SEAT_NOTE => crate::seats::telling::paste_refused(events, note),
+        _ => events.iter().any(|event| {
+            (&event.kind, &event.card_id, &event.seat_id)
+                == (&note.kind, &note.card_id, &note.seat_id)
+                && event.attempt == note.attempt
+                && event.data.get("outcome") == note.data.get("outcome")
+        }),
+    }
 }
 
 /// The limit that cut a working attempt short: its unresolved dispatches are
