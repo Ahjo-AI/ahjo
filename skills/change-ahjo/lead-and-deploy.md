@@ -260,7 +260,9 @@ over them or close their windows to deploy. Their settings are in `%APPDATA%\Ahj
 (Swarm, naming the node `http://127.0.0.1:7310`) and `desk.json` (Desk) and `brain.json` (Brain, which kept them in
 `%APPDATA%\ahjo-brain\settings.json` until ahjo-ctz: its first start, or
 the install script, carries that file over and removes it once the new one is
-written; `AHJO_BRAIN_CONFIG` names the file). Each app keeps its log
+written; `AHJO_BRAIN_CONFIG` names the file). A second Desk or Brain, started with
+`--profile <name>`, keeps its own in `desk-profiles\<name>\` or
+`brain-profiles\<name>\` there. Each app keeps its log
 beside its settings (`app.log`, `desk.log`, `brain.log`), with every panic's message,
 place and backtrace; the `.pdb` files in `C:\Users\pertt\ahjo-build\target\release` name the frames. A node whose protocol changed (`protocol` in
 `/api/health`) needs the app built from the same commit.

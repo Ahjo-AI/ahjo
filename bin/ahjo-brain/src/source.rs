@@ -15,7 +15,10 @@
 //!   `AHJO_BRAIN_CONFIG` names the file. The first start after the move
 //!   carries over the old `ahjo-brain/settings.json`. Until a theme is
 //!   chosen here, the one chosen in Ahjo Swarm is drawn.
-//! - `--profile <name>` is a second Brain beside the main one ([`Launch`]).
+//! - `--profile <name>` is a second Brain beside the main one: its settings
+//!   and log are in `brain-profiles/<name>/` beside `brain.json`, its cache
+//!   in `profiles/<name>/` in the main one's. A pin of it carries only its
+//!   name, so another machine's brain goes in its settings, as `from`.
 
 use crate::brain::Remote;
 use ahjo_app_kit::Error;
@@ -43,43 +46,70 @@ pub struct Launch {
     pub settings: Option<PathBuf>,
     /// A profile's is a folder of its own in the main one's.
     pub cache: Option<PathBuf>,
+    /// The command line names no profile it can open; `notice` says why.
+    pub refused: bool,
     pub notice: Option<Error>,
 }
 
 impl Launch {
-    /// The command line `args`, with the main Brain's settings and what was
-    /// said of finding them in `main`, and its cache at `cache`. A
-    /// `--profile` that names none keeps nothing and says so, so that it
-    /// never writes to the main Brain's files.
-    pub fn read_in(
+    pub fn read(args: &[String]) -> Self {
+        // Only the main Brain has settings from before the move.
+        let settings = |profile: &Profile| match profile {
+            Profile::Main => settings_path_moved(),
+            Profile::Named(_) => (settings_path(), None),
+        };
+        Self::read_in(args, settings, cache())
+    }
+
+    /// The command line `args`, with the main Brain's settings file from
+    /// `main` and its cache at `cache`. A `--profile` that names none, is
+    /// mistyped or comes twice keeps nothing and says so: it would
+    /// otherwise open on the main Brain's files.
+    fn read_in(
         args: &[String],
-        main: (Option<PathBuf>, Option<Error>),
+        main: impl FnOnce(&Profile) -> (Option<PathBuf>, Option<Error>),
         cache: Option<PathBuf>,
     ) -> Self {
-        let asked = args.iter().any(|a| a == "--profile");
-        let given = arg(args, "--profile").filter(|name| !name.starts_with("--"));
-        let name = asked.then(|| given.unwrap_or_default());
-        let (settings, notice) = main;
-        match name.map(|n| Profile::named(&n)).transpose() {
-            Ok(named) => {
-                let profile = named.unwrap_or(Profile::Main);
-                Launch {
-                    settings: settings.map(|main| profile.settings(&APP, &main)),
-                    cache: cache.map(|main| match &profile {
-                        Profile::Main => main,
-                        Profile::Named(name) => main.join("profiles").join(name),
-                    }),
-                    profile,
-                    notice,
-                }
+        let profile = match profile_asked(args) {
+            Ok(profile) => profile,
+            Err(e) => {
+                return Launch {
+                    profile: Profile::Main,
+                    settings: None,
+                    cache: None,
+                    refused: true,
+                    notice: Some(e),
+                };
             }
-            Err(e) => Launch {
-                profile: Profile::Main,
-                settings: None,
-                cache: None,
-                notice: Some(e),
-            },
+        };
+        let (settings, notice) = main(&profile);
+        Launch {
+            settings: settings.map(|main| profile.settings(&APP, &main)),
+            cache: cache.map(|main| match &profile {
+                Profile::Main => main,
+                Profile::Named(name) => main.join("profiles").join(name),
+            }),
+            profile,
+            refused: false,
+            notice,
         }
+    }
+}
+
+/// The profile `args` name. No other flag of Brain's starts with `--p`, so
+/// one that does and is not `--profile` is it mistyped.
+fn profile_asked(args: &[String]) -> Result<Profile, Error> {
+    let asked: Vec<_> = args.iter().filter(|a| a.starts_with("--p")).collect();
+    match asked[..] {
+        [] => Ok(Profile::Main),
+        [flag] if flag == "--profile" => {
+            let name = arg(args, flag).filter(|name| !name.starts_with("--"));
+            Profile::named(&name.unwrap_or_default())
+        }
+        _ => Err(Error::new(
+            "argument_unread",
+            "Brain takes --profile <name> once. Nothing is kept until it is started with that",
+        )),
     }
 }
 
@@ -279,7 +309,7 @@ mod tests {
     fn a_profile_keeps_its_own_settings_and_cache() {
         let read = |words: &[&str]| {
             let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            let main = (Some(PathBuf::from("c/brain.json")), None);
+            let main = |_: &Profile| (Some(PathBuf::from("c/brain.json")), None);
             Launch::read_in(&args, main, Some("k".into()))
         };
         let main = read(&["ahjo-brain", "--search", "x"]);
@@ -297,14 +327,20 @@ mod tests {
         assert_eq!(side.profile.app_identity(&APP), "io.ahjo.brain.side");
         assert_eq!(side.profile.title(&APP), "Ahjo Brain · side");
 
-        for bad in [
-            &["--profile"][..],
+        let bad: [&[&str]; 6] = [
+            &["--profile"],
             &["--profile", "../x"],
             &["--profile", "--open"],
-        ] {
-            let refused = read(bad);
-            assert_eq!((refused.settings, refused.cache), (None, None), "{bad:?}");
-            assert_eq!(refused.notice.unwrap().code, "profile_unnamed");
+            &["--profile=side"],
+            &["--profil", "side"],
+            &["--profile", "a", "--profile", "b"],
+        ];
+        for bad in bad {
+            let args: Vec<String> = bad.iter().map(|w| w.to_string()).collect();
+            let main = |_: &Profile| panic!("{bad:?} looks for the main settings");
+            let launch = Launch::read_in(&args, main, Some("k".into()));
+            assert_eq!((launch.settings, launch.cache), (None, None), "{bad:?}");
+            assert!(launch.refused && launch.notice.is_some(), "{bad:?}");
         }
     }
 

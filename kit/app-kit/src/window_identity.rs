@@ -1,5 +1,5 @@
 //! A window's own identity, for an app that opens under another name than
-//! the one its program carries (Ahjo Desk's profiles). On Windows the
+//! the one its program carries (an app's profiles, [`crate::profile`]). On Windows the
 //! program's icon and name are the window's until this replaces them: its
 //! icon in the title bar, Alt+Tab and its taskbar button, and what a pin
 //! of that button starts again. Elsewhere the program's own stand, and

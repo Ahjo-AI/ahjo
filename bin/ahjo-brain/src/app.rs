@@ -3109,8 +3109,12 @@ pub fn open_window(start: Start, cx: &mut App) {
                     name: &title,
                     icon: None,
                 };
-                let unpinned = window_identity::set_relaunch(window, &relaunch).err();
-                start.settings.1 = start.settings.1.take().or(unpinned);
+                if let Err(mut unpinned) = window_identity::set_relaunch(window, &relaunch) {
+                    if let Some(notice) = start.settings.1.take() {
+                        unpinned.message = format!("{} · {}", notice.message, unpinned.message);
+                    }
+                    start.settings.1 = Some(unpinned);
+                }
             }
             cx.new(|cx| BrainApp::new(start, window, cx))
         },

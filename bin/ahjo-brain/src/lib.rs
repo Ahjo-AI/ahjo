@@ -41,14 +41,18 @@ pub fn run() {
         println!("{USAGE}");
         return;
     }
-    let main = source::settings_path_moved();
     let source::Launch {
         profile,
         settings: path,
         cache,
+        refused,
         notice: moved,
-    } = source::Launch::read_in(&args, main, source::cache());
+    } = source::Launch::read(&args);
     if args.iter().any(|a| a == "--where") {
+        if let Some(e) = moved.as_ref().filter(|_| refused) {
+            eprintln!("{}: {USAGE}", e.message);
+            std::process::exit(2);
+        }
         // Read only: a file that does not read is left where it is.
         let settings = path
             .as_deref()
