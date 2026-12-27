@@ -112,8 +112,7 @@ to the brain's copy on GitHub with the saved change.
   destroy, but on 2026-12-15 neither ChatGPT nor Grok asked the user before
   calling it (ahjo-kxfr), so a client's confirmation cannot be counted on.
   A chat that reads an injected page could make any change; the mark below
-  and the record are what show it afterwards. No
-  set reaches the `brain_*` commands: the sets that forward the brain
+  and the record are what show it afterwards. No set reaches the `brain_*` commands: the sets that forward the brain
   server's MCP tools list those instead, and `command_read` and
   `command_change` run those too, by that server's own word on what only
   reads. What they may do is decided by the server that serves the brain.
@@ -154,8 +153,8 @@ to the brain's copy on GitHub with the saved change.
   `[files] withheld_from_connectors` are neither read, listed, found,
   written, moved, deleted nor reported as changed for a call through the
   door, by their own path, through a link, in another letter case on a disk
-  that ignores it, or through the harness's file, hook and setting commands, and a folder above one cannot be moved or
-  deleted; a path in `served_to_connectors` inside them is served by its
+  that ignores it, or through the harness's file, hook and setting commands,
+  and a folder above one cannot be moved or deleted; a path in `served_to_connectors` inside them is served by its
   own path. A refusal says that the path is withheld; a listing leaves it
   out. The record of the chats' own calls, `connector-calls.jsonl`, is
   withheld on every node, whatever the config lists or serves, so that a
@@ -188,7 +187,8 @@ to the brain's copy on GitHub with the saved change.
   the summary get none. Codex works in a folder that has the
   user's login and nothing else of theirs, and which is its home folder too.
   It still offers its model a few tools of its own, which there find nothing
-  to read and nowhere to write. An answer is not used when its log shows any other tool, or a step that Ahjo does not know
+  to read and nowhere to write. An answer is not used when its
+  log shows any other tool, or a step that Ahjo does not know
   (`kit/node-kit/src/agent.rs`). Claude Code and Codex turn their own tools
   off when Ahjo asks, so a new version of either may bring a tool that Ahjo
   does not turn off yet.
@@ -269,5 +269,4 @@ What the door keeps is in `kit/node-kit/src/mcp/notice.rs`; its tests are in
 Anyone who reaches the node through the tailnet or Cloudflare Access acts as
 the user. The same holds for a Desk or Brain server that other machines may
 reach. Ahjo does not defend against a compromised machine on the tailnet,
-a stolen Access identity used from a client already seen, or an agent misusing
-the access it has on the machine.
+a stolen Access identity, or an agent misusing the access it has on the machine.
