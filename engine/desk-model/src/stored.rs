@@ -26,6 +26,7 @@ pub struct Stored {
 
 /// A stored answer as the user was shown it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StoredRef {
     /// The desk's key.
     pub desk: String,

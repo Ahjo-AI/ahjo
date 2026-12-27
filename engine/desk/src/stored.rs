@@ -153,7 +153,7 @@ impl Store {
                     });
                 };
                 if row.id != it.change {
-                    refuse("it was stored again elsewhere since you saw it".into());
+                    refuse(format!("{} was stored again since you saw it", it.id));
                     continue;
                 }
                 let held = row.held(&it.id)?;

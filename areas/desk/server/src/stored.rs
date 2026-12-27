@@ -135,8 +135,8 @@ fn message(it: &Discussed, user: &str, url: &str) -> String {
         "[from Ahjo Desk · {user}'s thinking on {}]\n\
              {user} wants to discuss these asks with you. The answers below are what {user} is \
              thinking, not decisions. Start nothing on them, change nothing because of them and \
-             pass them on to nobody: the asks are still open, and the sessions that asked have \
-             not been told. Reply to {user} here.",
+             pass them on to nobody: an ask is decided only once {user} sends its answer to the \
+             session that asked. Reply to {user} here.",
         ids.join(", ")
     )];
     if !it.note.is_empty() {

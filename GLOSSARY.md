@@ -101,8 +101,8 @@ issues, in one read: `attention_show` (`ahjo attention show`).
 **Stored answer**:
 An answer the user keeps on the desk without sending it. Until they send or
 discuss it no agent sees it, and to every agent the ask is open. Storing
-again overwrites it.
-_Avoid_: draft (what is typed on one device and not stored)
+again overwrites it. What is typed on one device and not stored is no stored
+answer.
 
 **Discuss**:
 To share stored answers with one session as the user's thinking. They stay

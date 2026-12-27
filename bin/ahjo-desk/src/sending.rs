@@ -89,8 +89,8 @@ struct Answer {
 
 /// What the desk has once it took his answer.
 enum Now {
-    Ask(Ask),
-    Stored(desk::Stored),
+    Ask(Box<Ask>),
+    Stored(Box<desk::Stored>),
 }
 
 enum Stage {
@@ -396,17 +396,23 @@ impl DeskApp {
             let sent = desk::off(async move {
                 if dropping {
                     let words = payload.as_str().unwrap_or_default().to_string();
-                    return desk::drop_ask(base, id, round, words).await.map(Now::Ask);
+                    return desk::drop_ask(base, id, round, words)
+                        .await
+                        .map(Box::new)
+                        .map(Now::Ask);
                 }
                 if storing {
                     let stored = desk::store_answer(base, id, payload, &marks).await;
-                    return stored.map(Now::Stored);
+                    return stored.map(Box::new).map(Now::Stored);
                 }
                 if changed {
                     let (base, id) = (base.clone(), id.clone());
                     desk::save_marks(base, id, round, &marks, revision).await?;
                 }
-                desk::answer(base, id, payload).await.map(Now::Ask)
+                desk::answer(base, id, payload)
+                    .await
+                    .map(Box::new)
+                    .map(Now::Ask)
             })
             .await;
             // A row comes back only once the list is still, and he may send
@@ -419,8 +425,8 @@ impl DeskApp {
             }
             let _ = this.update(cx, |app, cx| {
                 match sent {
-                    Ok(Now::Ask(now)) => app.answered_on_desk(&key, &draft, way, now, cx),
-                    Ok(Now::Stored(now)) => app.stored_on_desk(&key, &draft, now, cx),
+                    Ok(Now::Ask(now)) => app.answered_on_desk(&key, &draft, way, *now, cx),
+                    Ok(Now::Stored(now)) => app.stored_on_desk(&key, &draft, *now, cx),
                     Err(e) => app.refused_by_desk(&key, &draft, &way, e, cx),
                 }
                 // Its round may have ended meanwhile.

@@ -195,8 +195,9 @@ async function sendTicked() {
     const {sent, refused} = await onStored('stored_send', {asks, via: HERE});
     for (const {ask} of sent) forgetStored(ask.id);
     for (const it of refused) if (state.stored.has(it.id)) state.stored.get(it.id).refused = it.why;
+    state.ticked.clear();
     const went = sent.length === 1 ? '1 answer sent. ' : sent.length ? sent.length + ' answers sent. ' : '';
-    notify(went + refused.map(it => `${it.id} not sent: ${it.why}`).join(' '), refused.length > 0);
+    notify(went + refused.map(it => `Not sent: ${it.why.includes(it.id) ? '' : it.id + ': '}${it.why}.`).join(' '), refused.length > 0);
     const isGone = sent.some(it => it.ask.id === state.id);
     if (isGone) state.id = null;
     await refresh();
@@ -574,7 +575,7 @@ function renderDock() {
   state.written = written();
   // An option chosen takes the words with it.
   const just = state.written && !state.selected ? `<button id="just" class="ghost just">Send answer</button>` : '';
-  dock.innerHTML = storeButton(a) + just + secondary + primary;
+  dock.innerHTML = secondary + storeButton(a) + just + primary;
   bindStore();
   $('#just')?.addEventListener('click', () => answer('marks'));
   if (a.kind === 'hands') {

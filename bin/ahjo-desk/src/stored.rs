@@ -308,7 +308,12 @@ impl DeskApp {
         }
         let mut whys = vec![];
         for (url, id, why) in done.refused {
-            whys.push(format!("{id}: {why}"));
+            // Most whys name the ask themselves.
+            whys.push(if why.contains(&id) {
+                why.clone()
+            } else {
+                format!("{id}: {why}")
+            });
             let its = place(self, &url).map(|d| &mut self.desks[d].stored);
             if let Some(it) = its.into_iter().flatten().find(|it| it.id == id) {
                 it.refused = Some(why);
@@ -691,7 +696,12 @@ impl DeskApp {
                 )
                 .debug_selector(|| "send-ticked".into())
                 .tooltip(kit::tip("Each to the agent that asked"))
-                .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.send_ticked(cx))),
+                // A double click is one press: its second finds nothing ticked.
+                .on_click(cx.listener(|app, e: &ClickEvent, _, cx| {
+                    if e.click_count() < 2 {
+                        app.send_ticked(cx);
+                    }
+                })),
             )
             .child(
                 button(t, "discuss-with", "Discuss with…", Kind::Plain)

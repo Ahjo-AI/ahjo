@@ -316,7 +316,10 @@ fn a_backup_holds_what_is_stored_with_its_files() {
     let other = Home::new("");
     other.desk(&["restore", folder.to_str().unwrap()]);
     let _other = other.serve();
-    assert_eq!(listed(&other).stored[0].answer.attachments, [plan.clone()]);
+    assert_eq!(
+        listed(&other).stored[0].answer.attachments,
+        std::slice::from_ref(&plan)
+    );
     let file = format!("GET {ATTACHED_PATH}/{}?name=plan.txt", plan.hash);
     assert_eq!(http(&other, &file, b"").body, b"plan");
 }

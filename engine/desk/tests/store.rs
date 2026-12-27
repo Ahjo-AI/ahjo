@@ -674,7 +674,10 @@ fn a_stored_answer_is_overwritten_and_goes_when_its_ask_is_answered_at_once() {
     };
     let first = put("Oak");
     let second = put("Ash");
-    assert_eq!(store.stored("lamps").unwrap(), [second.clone()]);
+    assert_eq!(
+        store.stored("lamps").unwrap(),
+        std::slice::from_ref(&second)
+    );
     // Who had the first in front of them sends neither.
     let of = |it: &ahjo_desk_model::Stored| ahjo_desk_model::StoredRef {
         desk: it.desk.clone(),
