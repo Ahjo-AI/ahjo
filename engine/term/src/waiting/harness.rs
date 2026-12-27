@@ -12,11 +12,17 @@ pub enum Harness {
 }
 
 fn lines(screen: &Screen) -> Vec<String> {
+    lines_from(screen, 0)
+}
+
+/// The screen's text from column `left` on.
+fn lines_from(screen: &Screen, left: usize) -> Vec<String> {
     screen
         .rows
         .iter()
         .map(|row| {
             row.iter()
+                .skip(left)
                 .filter(|cell| cell.width != 0)
                 .map(|cell| {
                     if cell.text.is_empty() {
@@ -103,14 +109,16 @@ fn footer_busy(harness: Harness, rows: &[String], editor: usize) -> bool {
 
 /// Whether the harness is currently running a turn.
 pub fn working(harness: Harness, screen: &Screen) -> bool {
-    let rows = lines(screen);
-    if harness == Harness::Pi {
-        return pi_editor(&rows).unwrap_or(false);
-    }
     // The opt-in banner sits between Grok's spinner and its composer, so the
     // status is not the row above the editor.
     if harness == Harness::Grok {
-        return rows.iter().any(|line| working_line(Harness::Grok, line));
+        return grok_lines(screen)
+            .iter()
+            .any(|line| working_line(Harness::Grok, line));
+    }
+    let rows = lines(screen);
+    if harness == Harness::Pi {
+        return pi_editor(&rows).unwrap_or(false);
     }
     // Antigravity says so in its footer, under the composer's closing rule.
     // A narrow pane may put the footer's right-hand label on a row of its own.
@@ -204,6 +212,15 @@ fn pi_editor(lines: &[String]) -> Option<bool> {
         !plain_rule(&lines[top])
             || status_above(lines, top).is_some_and(|s| working_line(Harness::Pi, s)),
     )
+}
+
+/// Grok's screen without its sidebar: fullscreen lists past chats left of a
+/// `│` that runs from the top row to the bottom one, which no box's edge does.
+fn grok_lines(screen: &Screen) -> Vec<String> {
+    let columns = screen.rows.iter().map(Vec::len).min().unwrap_or(0);
+    let divider =
+        (1..columns).find(|&column| screen.rows.iter().all(|row| row[column].text == "│"));
+    lines_from(screen, divider.map_or(0, |column| column + 1))
 }
 
 /// Grok's composer. Fullscreen draws it as the last boxed `❯` row
@@ -366,10 +383,10 @@ fn antigravity_input(screen: &Screen, rows: &[String]) -> Option<String> {
 /// removed. `None` means the cursor is not known to be in an editor.
 /// Callers must also check `ready` before pasting or submitting text.
 pub fn input(harness: Harness, screen: &Screen) -> Option<String> {
-    let rows = lines(screen);
     if harness == Harness::Grok {
-        return grok_input(&rows);
+        return grok_input(&grok_lines(screen));
     }
+    let rows = lines(screen);
     if harness == Harness::Antigravity {
         return antigravity_input(screen, &rows);
     }
@@ -441,7 +458,7 @@ pub fn ready(harness: Harness, screen: &Screen) -> bool {
         return pi_editor(&rows).is_some_and(|busy| !busy);
     }
     if harness == Harness::Grok {
-        return grok_editor_row(&rows).is_some() && !working(harness, screen);
+        return grok_editor_row(&grok_lines(screen)).is_some() && !working(harness, screen);
     }
     if harness == Harness::Antigravity {
         return antigravity_editor(&rows).is_some() && !working(harness, screen);
@@ -508,7 +525,7 @@ pub fn trust_dialog(harness: Harness, screen: &Screen) -> bool {
                 || text.contains("Trust this folder?") && text.contains("1. Trust and continue")
         }
         Harness::Grok => {
-            grok_editor_row(&rows).is_none()
+            grok_editor_row(&grok_lines(screen)).is_none()
                 && text.contains("Do you trust the contents of this directory?")
                 && text.contains("Yes, proceed")
         }
@@ -847,6 +864,58 @@ mod tests {
             "❯ old prompt\nDo you trust the contents of this directory?\nYes, proceed\nNo, quit",
         );
         assert!(!ready(Harness::Grok, &over_history));
+    }
+
+    /// Screens from Grok 2.0.25 in fullscreen, narrowed, with made-up past
+    /// chats in the sidebar.
+    #[test]
+    fn grok_is_read_beside_its_sidebar() {
+        let beside = |side: [&str; 6], rows: [&str; 6]| {
+            let rows = side.iter().zip(rows);
+            let rows = rows.map(|(side, row)| format!("{side}\x1b[15G│{row}"));
+            rendered_rows(&rows.collect::<Vec<_>>().join("\n"))
+        };
+        let top = "  ╭──────────────────────────────────────────╮";
+        let foot = "  ╰──────── Grok 4.7 (low) · always-approve ─╯";
+        let idle = [
+            "     ❯ old prompt                    10:26 PM",
+            top,
+            "  │ ❯                                        │",
+            foot,
+            "",
+            "  Shift+Tab:mode  │  Ctrl+x:shortcuts",
+        ];
+        let chats = ["  More", " ◇ 漢字 chat 2d", "", " ◇ ❯ a chat", "", ""];
+        for side in [[""; 6], chats] {
+            let screen = beside(side, idle);
+            assert_eq!(input(Harness::Grok, &screen).as_deref(), Some(""));
+            assert!(ready(Harness::Grok, &screen));
+            assert!(input_clear(Harness::Grok, &screen));
+        }
+        // A past chat's title stands beside the composer.
+        let title = ["", "", " ◇ a chat  2d", " ◇ more", "", ""];
+        let typed = [
+            top,
+            "  │ ❯ word word                              │",
+            "  │   again                                  │",
+            foot,
+            "",
+            "  restart ▾  Local ▾",
+        ];
+        assert_eq!(
+            input(Harness::Grok, &beside(title, typed)).as_deref(),
+            Some("wordwordagain")
+        );
+        let busy = [
+            "   ⠙ Waiting for response… 1.9s",
+            top,
+            "  │ ❯                                        │",
+            foot,
+            "",
+            "  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts",
+        ];
+        assert!(working(Harness::Grok, &beside(title, busy)));
+        assert!(!ready(Harness::Grok, &beside(title, busy)));
     }
 
     /// Screens from Grok 2.0.21 with `[ui] screen_mode = "minimal"` (ahjo-1x2k).
