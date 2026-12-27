@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the holder on Windows from WSL in a private workspace under %TEMP%.
+# Checks the holder on Windows from WSL in a folder of its own under %TEMP%.
 # Arguments go to `cargo test` (for example `-- --nocapture`).
 # AHJO_HOLDER_SCRATCH supplies the scratch directory's prefix.
 set -euo pipefail

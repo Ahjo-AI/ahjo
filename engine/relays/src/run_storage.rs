@@ -1,4 +1,4 @@
-//! Admission-time snapshots and private workspaces.
+//! Admission-time snapshots and each run's own workspace.
 use crate::{AdmissionFailure, BindingsSnapshot, Coordinator, RunEvent, resolve_run_inputs};
 use ahjo_relay_model::{Relay, RunStart};
 const RUN_RECORD_MAX_BYTES: usize = 1 << 20;

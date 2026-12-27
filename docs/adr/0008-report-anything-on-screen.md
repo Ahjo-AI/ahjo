@@ -102,5 +102,6 @@ becomes a bug as before.
 - A report can carry a private workspace's words into a project's store, which
   may be pushed and is read by that project's agents. That is the user's
   choice, made as he files.
-- A node still says which sessions are private: an app from before this
-  decision asks, and leaves the picture out by the answer until it is updated.
+- Until 2026-12-27 a node still said which sessions were private, for apps
+  from before this decision. Since then Ahjo knows no private workspaces
+  (ahjo-88tt.27).

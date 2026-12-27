@@ -56,8 +56,7 @@ These boundaries hold across them:
   Brain's server are separate Rust programs on one node kit, so a command, an
   error and a tool behave the same in each. None needs another to run, and
   stopping one stops nothing in the others. One server serves one workspace, on one
-  machine, its home; a private workspace runs its own, with its own data and
-  address.
+  machine, its home, with its own data and address.
 - **A brain's index is never the truth.** The pages are the user's files and
   Git history. The index and the vectors are worked out from them and can be
   deleted at any time.
