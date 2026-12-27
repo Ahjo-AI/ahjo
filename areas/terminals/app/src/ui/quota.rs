@@ -480,10 +480,10 @@ mod tests {
                 week,
                 accounts: vec![
                     Account {
-                        name: "tavern".into(),
+                        name: "garden".into(),
                         week,
                         read_at: Some(1_000 - 7_200),
-                        kept_for: Some("tavern".into()),
+                        kept_for: Some("garden".into()),
                         error: None,
                     },
                     Account {
@@ -507,7 +507,7 @@ mod tests {
                 "agy",
                 "Failed just now: offline",
                 "week, all  50% left",
-                "tavern     50% left 2 h ago, kept for tavern",
+                "garden     50% left 2 h ago, kept for garden",
                 "two       timed out",
             ]
         );

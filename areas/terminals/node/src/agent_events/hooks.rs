@@ -350,8 +350,8 @@ impl Hooks {
     }
 }
 
-/// What is kept of a question to know it again: its hash, not its words,
-/// which may be from a private session. Another build of the node may hash
+/// What is kept of a question to know it again: its hash, not its words.
+/// Another build of the node may hash
 /// it otherwise, and then reports it once more.
 fn question_mark(question: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};

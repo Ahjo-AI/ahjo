@@ -58,7 +58,7 @@ pub enum Ask {
     /// that go with the report, and `project` the project it most likely
     /// belongs to, by a name its window would show (`landmass-host`), on
     /// `node` when the thing is one node's, for the flow to choose when it
-    /// is one it files in. `about` never holds a private workspace's lines.
+    /// is one it files in.
     Report {
         about: String,
         project: Option<String>,

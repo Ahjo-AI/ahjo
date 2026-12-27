@@ -20,8 +20,7 @@ use crate::agent_events::hooks::Hooks;
 use crate::agent_events::{Answer, Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
-use crate::place::{Found, Place, Places};
-use crate::private::{self, PrivateWorkspaces};
+use crate::place::{Place, Places};
 use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
@@ -128,9 +127,6 @@ pub struct Hub {
     /// Where text too long to paste goes; a hub built without (a test's)
     /// pastes all of it.
     long_sends: Option<LongSends>,
-    /// Which sessions are in a private workspace; a hub built without (a
-    /// test's) has none.
-    private: Option<PrivateWorkspaces>,
     /// Which project each session belongs to; a hub built without (a
     /// test's) knows none.
     places: Option<Arc<Places>>,
@@ -177,7 +173,6 @@ impl Hub {
             hooks: Err("this node was started without completion hooks".into()),
             home: None,
             long_sends: None,
-            private: None,
             places: None,
         })
     }
@@ -200,12 +195,6 @@ impl Hub {
         self
     }
 
-    /// Sessions in these private workspaces are listed as private.
-    pub fn with_private(mut self, private: PrivateWorkspaces) -> Hub {
-        self.private = Some(private);
-        self
-    }
-
     /// Sessions are listed with the project they belong to, and again when
     /// that may have changed.
     pub fn with_projects(mut self, projects: Arc<Projects>) -> Hub {
@@ -220,69 +209,17 @@ impl Hub {
         self
     }
 
-    /// Where a session stands. It is private when the folder it was started
-    /// in, any that one stands for ([`ahjo_node_kit::copied::origins`]), its
-    /// active pane's or its project's is in a private workspace, or while any
-    /// of them is not known and there are some.
+    /// Where a session stands.
     pub fn place(&self, session: &SessionInfo) -> Place {
         let launch_folder = launch_folder(session);
-        let facts = session.facts.as_ref();
-        let now = facts.map(|f| f.path.as_str()).filter(|f| !f.is_empty());
-        let found = match (&self.places, &launch_folder) {
-            (Some(places), Some(folder)) => places.of(&session.id, folder),
-            _ => Some(Found {
-                ways: Some(Vec::new()),
-                project: None,
-            }),
+        let project = match (&self.places, &launch_folder) {
+            (Some(places), Some(folder)) => places.project(&session.id, folder),
+            _ => None,
         };
-        let private = self.private.as_ref().is_some_and(|private| {
-            let roots = private.now();
-            let holds = |folder: Option<&str>| private::holds(&roots, folder);
-            holds(launch_folder.as_deref())
-                || holds(now)
-                || match &found {
-                    None => holds(None),
-                    Some(Found { ways, project }) => {
-                        (ways.as_ref()).map_or_else(
-                            || holds(None),
-                            |ways| ways.iter().any(|way| roots.holds(way)),
-                        ) || (project.as_ref()).is_some_and(|p| roots.holds(p.folder.as_ref()))
-                    }
-                }
-        });
         Place {
-            private,
             launch_folder,
-            project: found.and_then(|found| found.project),
+            project,
         }
-    }
-
-    /// Whether a session is in a private workspace as asked: by its
-    /// [`Self::place`], or because any of its panes is in one now, which the
-    /// session list says only once it has read the pane's folder again. When
-    /// the list of private workspaces changed since this was last asked,
-    /// every client is sent its sessions again.
-    pub async fn is_private_now(&self, session: &str) -> Result<bool> {
-        let Some(private) = &self.private else {
-            return Ok(false);
-        };
-        let known = (self.sessions().into_iter())
-            .find(|s| s.id == session)
-            .context("session no longer exists")?;
-        let (server, id) = self.session(session)?;
-        self.read_places(std::slice::from_ref(&known)).await;
-        let folders = server
-            .backend()
-            .command(&["list-panes", "-s", "-t", id, "-F", "#{pane_current_path}"])
-            .await?;
-        let mut folders = folders.lines().map(|f| Some(f).filter(|f| !f.is_empty()));
-        let roots = private.now();
-        let is_private =
-            self.place(&known).private || folders.any(|folder| private::holds(&roots, folder));
-        if private.has_changed() {
-            self.generation.send_modify(|n| *n += 1);
-        }
-        Ok(is_private)
     }
 
     /// Reads where `sessions` were started, so [`Self::place`] knows it.
@@ -534,15 +471,6 @@ impl Hub {
             }
         }
         Ok(())
-    }
-
-    /// Refuses when a server's last listing failed: its sessions here are
-    /// then not known to be those it holds now ([`Engine::unlisted`]).
-    pub fn all_listed(&self) -> Result<()> {
-        match self.servers.iter().find_map(|s| s.engine.unlisted()) {
-            Some(failed) => bail!("the sessions could not be listed: {}", failed.why),
-            None => Ok(()),
-        }
     }
 
     /// The servers whose last listing failed: what is said of their sessions

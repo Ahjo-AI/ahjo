@@ -250,13 +250,10 @@ fn session_list_windows(ctx: &Arc<Ctx>) -> Command {
         async move {
             let session = find(&ctx, &args.session)
                 .map_err(|error| Error::new(COMMAND_FAILED, format!("{error:#}")))?;
-            let listed = async {
-                let windows = ctx.hub.windows(&session.id).await?;
-                anyhow::Ok((windows, ctx.hub.is_private_now(&session.id).await?))
-            };
-            listed
+            ctx.hub
+                .windows(&session.id)
                 .await
-                .map(|(windows, private)| {
+                .map(|windows| {
                     let windows = windows
                         .into_iter()
                         .map(|w| TerminalWindow {
@@ -266,10 +263,7 @@ fn session_list_windows(ctx: &Arc<Ctx>) -> Command {
                             cwd: w.cwd,
                         })
                         .collect::<Vec<_>>();
-                    SessionWindowsListed {
-                        windows,
-                        private: Some(private),
-                    }
+                    SessionWindowsListed { windows }
                 })
                 .map_err(|error| Error::new(COMMAND_FAILED, format!("{error:#}")))
         }
@@ -328,7 +322,7 @@ async fn list_sessions(ctx: Arc<Ctx>, args: SessionList) -> Result<SessionsListe
         let project = agent::project(&ctx, project).await?;
         listed.retain(|info| {
             let place = ctx.hub.place(info);
-            !place.private && place.project.is_some_and(|p| p.folder == project)
+            place.project.is_some_and(|p| p.folder == project)
         });
     }
     let limit = match args.limit {
@@ -451,13 +445,10 @@ async fn session_summary(
     report: Option<crate::agent_events::Event>,
 ) -> SessionSummary {
     let (harness, state) = agent::session_state(ctx, &info).await;
-    let place = Some(ctx.hub.place(&info)).filter(|place| !place.private);
-    let facts = info.facts.as_ref().filter(|_| place.is_some());
-    let (issue, dedicated) = facts.map_or((None, false), |facts| {
+    let place = ctx.hub.place(&info);
+    let (issue, dedicated) = info.facts.as_ref().map_or((None, false), |facts| {
         (facts.issue.clone(), facts.dedicated)
     });
-    let (launch_folder, project) =
-        place.map_or((None, None), |place| (place.launch_folder, place.project));
     let panes = info
         .panes
         .iter()
@@ -491,8 +482,8 @@ async fn session_summary(
             report: agent::report_summary(&event),
             seen: event.seen,
         }),
-        launch_folder,
-        project,
+        launch_folder: place.launch_folder,
+        project: place.project,
         issue,
         dedicated,
     }

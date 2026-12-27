@@ -590,7 +590,8 @@ impl Mcp {
         let (Some(_), Some(args)) = (&self.door, args) else {
             return;
         };
-        // The shared connector record must not keep private workspaces' payloads.
+        // The shared connector record keeps no payload of a set with files of
+        // its own.
         if self
             .sets
             .iter()

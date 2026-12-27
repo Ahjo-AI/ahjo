@@ -745,7 +745,7 @@ mod tests {
         let quota = agy_accounts(
             r#"{"accounts":[
               {"name":"main","left":51,"reset":"2026-12-08T11:36:24Z","at":100.5},
-              {"name":"tavern","left":50,"reset":"2026-12-08T12:42:51Z","at":90,"for":"tavern"},
+              {"name":"garden","left":50,"reset":"2026-12-08T12:42:51Z","at":90,"for":"garden"},
               {"name":"three","left":3,"reset":"2026-12-08T11:54:43Z","at":120},
               {"name":"spent","left":0,"reset":"2099-12-08T11:54:43Z","at":10},
               {"name":"two","left":null,"error":"timed out","at":120}]}"#,
@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(week.resets_at, rfc3339("2026-12-08T11:36:24Z"));
         assert_eq!(quota.read_at, Some(100));
         assert_eq!(quota.accounts.len(), 5);
-        assert_eq!(quota.accounts[1].kept_for.as_deref(), Some("tavern"));
+        assert_eq!(quota.accounts[1].kept_for.as_deref(), Some("garden"));
         assert_eq!(quota.accounts[2].read_at, Some(120));
         assert_eq!(quota.accounts[4].error.as_deref(), Some("timed out"));
     }

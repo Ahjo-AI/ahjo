@@ -114,12 +114,6 @@ pub struct Session {
     /// It was started for that issue alone.
     #[serde(default)]
     pub dedicated: bool,
-    /// Either folder is in a private workspace, as the node's shared list
-    /// names them (`[terminals] private_workspaces`). A report does not ask
-    /// (ADR 0008); an app from before that still does. `None` from a node
-    /// too old to say, which a reader takes as private.
-    #[serde(default)]
-    pub private: Option<bool>,
     /// Its tmux server does not answer: the rest is as it last was. Said
     /// only while it is so; an older reader passes over it.
     #[serde(default)]
@@ -323,9 +317,6 @@ pub fn sessions(sessions: &[Session]) -> Vec<u8> {
         }
         if let Some(created) = session.created {
             json.push_str(&format!(",\"created\":{created}"));
-        }
-        if let Some(private) = session.private {
-            json.push_str(&format!(",\"private\":{private}"));
         }
         if session.silent {
             json.push_str(",\"silent\":true");

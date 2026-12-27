@@ -29,19 +29,13 @@ fn fresh_node_with(label: &str, more: &str) -> Option<(Server, Node)> {
 }
 
 /// A node on `tmux`, its scratch folder the one files root and the place of
-/// `launch.conf` and of `private.json`, the private workspaces, if the test
-/// writes them, with `more` config after its own.
+/// `launch.conf`, if the test writes it, with `more` config after its own.
 fn node_on(tmux: Server, more: &str) -> (Server, Node) {
     let config = tmux.dir().join("config.toml");
-    let list = tmux.dir().join("private.json");
-    let private = match list.exists() {
-        true => format!("private_workspaces = {list:?}\n"),
-        false => String::new(),
-    };
     std::fs::write(
         &config,
         format!(
-            "[terminals]\nsocket = {:?}\nlaunch = \"launch.conf\"\n{private}\
+            "[terminals]\nsocket = {:?}\nlaunch = \"launch.conf\"\n\
              [files]\nroots = [{:?}]\n{more}",
             tmux.socket_path(),
             tmux.dir()
@@ -1250,9 +1244,9 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         return;
     };
     let dir = tmux.dir().to_path_buf();
-    let tavern = dir.join("tavern");
+    let garden = dir.join("garden");
     // Not a dot-folder, as the real one is, so every walk enters it.
-    let secrets = tavern.join("secrets");
+    let secrets = garden.join("secrets");
     std::fs::create_dir_all(&secrets).unwrap();
     let placeholder = |p: &std::path::Path| std::fs::write(p, "placeholder\n").unwrap();
     placeholder(&secrets.join("voice.env"));
@@ -1264,7 +1258,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     std::fs::create_dir_all(&chest).unwrap();
     placeholder(&chest.join("shut.env"));
     std::fs::write(secrets.join("badge.png"), b"\x89PNG\r\n\x1a\n").unwrap();
-    std::fs::write(tavern.join("notes.md"), "open\n").unwrap();
+    std::fs::write(garden.join("notes.md"), "open\n").unwrap();
     use std::os::unix::fs::symlink as link;
     link(&secrets, dir.join("keys")).unwrap();
     link(secrets.join("voice.env"), dir.join("voice.env")).unwrap();
@@ -1353,11 +1347,11 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     )
     .unwrap();
     link(&hidden, workshop.join(".claude/skills/hidden")).unwrap();
-    // Git's account of the tavern: a file renamed out of the folder.
+    // Git's account of the garden: a file renamed out of the folder.
     let git = |args: &[&str]| {
         let done = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
-            .arg(&tavern)
+            .arg(&garden)
             .args(args)
             .output()
             .unwrap();
@@ -1473,13 +1467,13 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         ("file_delete", json!({ "path": voice })),
         (
             "file_move",
-            json!({ "path": path(&tavern), "to": path(&dir.join("tavern2")) }),
+            json!({ "path": path(&garden), "to": path(&dir.join("garden2")) }),
         ),
         (
             "file_move",
             json!({ "path": path(&dir.join("keys")), "to": path(&dir.join("k2")) }),
         ),
-        ("file_delete", json!({ "path": path(&tavern) })),
+        ("file_delete", json!({ "path": path(&garden) })),
         // Neither lists a withheld folder nor reads the harness in one
         // (ahjo-2vrb).
         relay("session_list_folders", json!({ "path": path(&secrets) })),
@@ -1498,7 +1492,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     }
     assert!(secrets.join("voice.env").exists(), "the delete was refused");
     assert!(!secrets.join("new.env").exists(), "the write was refused");
-    assert!(tavern.join("notes.md").exists(), "the move was refused");
+    assert!(garden.join("notes.md").exists(), "the move was refused");
 
     // Nor does a copy take it out: named itself, inside a folder that may be
     // copied, or as a copy this machine began and the chat goes on with. The
@@ -1521,7 +1515,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     }
     assert!(!holds(&out, "placeholder\n"), "nothing withheld got out");
     assert!(!back.join("voice.env").exists(), "the resume was refused");
-    let open = json!({ "path": path(&tavern.join("notes.md")), "to": path(&out) });
+    let open = json!({ "path": path(&garden.join("notes.md")), "to": path(&out) });
     let copied = change(door, "/mcp/assistant", "file_copy", open).await;
     assert_eq!(copied["isError"], false, "{copied}");
     assert!(holds(&out, "open\n"));
@@ -1535,7 +1529,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         ),
         relay(
             "harness_read",
-            json!({ "path": path(&tavern.join("notes.md")) }),
+            json!({ "path": path(&garden.join("notes.md")) }),
         ),
     ] {
         let served = call(door, "/mcp/assistant", tool, args.clone()).await;
@@ -1543,7 +1537,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     }
 
     // No listing shows what is withheld: a folder's, a find's, an images
-    // list's, what changed, or git's account of the tavern.
+    // list's, what changed, or git's account of the garden.
     let listed = |path: &std::path::Path| {
         let path = path.to_string_lossy().into_owned();
         async move { names(&call(door, "/mcp/assistant", "file_list", json!({ "path": path })).await) }
@@ -1557,13 +1551,13 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     )
     .await;
     let folders = folders["structuredContent"]["folders"].clone();
-    assert!(folders.to_string().contains("tavern"), "{folders}");
+    assert!(folders.to_string().contains("garden"), "{folders}");
     assert!(!folders.to_string().contains("keys"), "{folders}");
     let shape = call(
         door,
         "/mcp/assistant",
         "command_read",
-        json!({ "command": "harness_show_shape", "arguments": { "dir": path(&tavern) } }),
+        json!({ "command": "harness_show_shape", "arguments": { "dir": path(&garden) } }),
     )
     .await;
     assert_eq!(shape["isError"], false, "{shape}");
@@ -1745,11 +1739,11 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     assert_eq!(code(&kept), "harness_not_found", "{kept}");
     std::fs::remove_dir_all(&hidden).unwrap();
     let top = listed(&dir).await;
-    assert!(top.contains(&"tavern".to_owned()), "{top:?}");
+    assert!(top.contains(&"garden".to_owned()), "{top:?}");
     for hidden in ["keys", "voice.env", "creds.json"] {
         assert!(!top.contains(&hidden.to_owned()), "{hidden} in {top:?}");
     }
-    assert_eq!(listed(&tavern).await, [".git", "moved.env", "notes.md"]);
+    assert_eq!(listed(&garden).await, [".git", "moved.env", "notes.md"]);
     let shown = |result: &Value| {
         let text = result.to_string();
         // Only names the test gave: no file's contents are printed. The
@@ -1768,7 +1762,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         ),
         (
             "file_search_paths",
-            json!({ "query": "env", "under": path(&tavern) }),
+            json!({ "query": "env", "under": path(&garden) }),
         ),
         (
             "file_search",
@@ -1776,7 +1770,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         ),
         ("file_list_images", json!({ "folder": path(&dir) })),
         relay("file_list_recent", json!({})),
-        relay("file_list_changes", json!({ "path": path(&tavern) })),
+        relay("file_list_changes", json!({ "path": path(&garden) })),
     ] {
         let result = call(door, "/mcp/assistant", tool, args.clone()).await;
         eprintln!("checked {tool} {args}");
@@ -1787,7 +1781,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         door,
         "/mcp/assistant",
         "command_read",
-        json!({ "command": "file_list_changes", "arguments": { "path": path(&tavern) } }),
+        json!({ "command": "file_list_changes", "arguments": { "path": path(&garden) } }),
     )
     .await;
     let files = changes["structuredContent"]["files"].as_array().unwrap();
@@ -2067,8 +2061,7 @@ files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
 /// A configured set with a `base` serves the compiled set's whole surface
 /// (its tools, `command_*` reach, media and marks) while its files stay in its
 /// own roots, through its own tools and its relays alike, and it reaches no
-/// brain command (Perttu, 2026-12-21: the Retreat connector has broad Swarm
-/// access; retreat-23v).
+/// brain command (Perttu, 2026-12-21).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_configured_set_on_a_base_takes_its_tools_and_keeps_its_roots() {
     let (bridge, _serving, _taken) = fake_bridge().await;
@@ -2891,18 +2884,15 @@ fn finish(node: std::net::SocketAddr, session: &str, answer: &str, stdin: bool) 
 
 /// Of an agent on the alternate screen, as Codex is, the terminal keeps one
 /// screen: a chat gets its whole answer from the agent's own notice, until
-/// the next turn (ahjo-xc4x), and never that of a session in a private
-/// workspace.
+/// the next turn (ahjo-xc4x).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_reads_a_whole_answer_that_the_terminal_does_not_keep() {
     let Some(tmux) = Server::start_in("ahjo-kept-answer") else {
         return;
     };
     let dir = tmux.dir().canonicalize().unwrap();
-    std::fs::create_dir(dir.join("secret")).unwrap();
     std::fs::create_dir(dir.join("open")).unwrap();
-    let private = json!({ "roots": [{ "path": dir.join("secret") }] });
-    std::fs::write(dir.join("private.json"), private.to_string()).unwrap();
+    std::fs::create_dir(dir.join("second")).unwrap();
     let agent = dir.join("codex");
     ahjo_testkit::tmux::compile_program(
         &agent,
@@ -2948,7 +2938,7 @@ fn main() {
 }
 "#,
     );
-    for name in ["open", "secret"] {
+    for name in ["open", "second"] {
         let folder = dir.join(name);
         let folder = folder.to_str().unwrap();
         let new = ["new-session", "-d", "-x", "100", "-y", "30"];
@@ -3018,16 +3008,6 @@ fn main() {
         assert_eq!(whole(&shown).await, *answer);
     }
 
-    // A chat gets none of a private session, though the node keeps it.
-    let secret = show("secret", "idle").await;
-    finish(address, secret["session"].as_str().unwrap(), &short, false);
-    let secret = show("secret", "finished").await;
-    assert!(
-        !secret["report"].is_null() && secret.get("answer").is_none(),
-        "{secret}"
-    );
-    let above = secret["above"].as_str().unwrap();
-    assert!(above.contains("gives a chat no whole answer"), "{above}");
     let read = async |name: &str, cursor: &str| {
         let arguments = json!({ "session": name, "cursor": cursor });
         let read = json!({ "command": "session_read", "arguments": arguments });
@@ -3037,16 +3017,14 @@ fn main() {
         let error = error_of(&read(name, cursor).await);
         error["message"].as_str().unwrap().to_owned()
     };
-    let refused = failed("secret", "answer").await;
-    assert!(
-        refused.contains("gives a chat no whole answer"),
-        "{refused}"
-    );
     let agent_read = async |name: &str| {
         let arguments = json!({ "session": name, "cursor": "answer" });
         call(address, "/mcp", "session_read", arguments).await
     };
-    let given = agent_read("secret").await;
+    let second = show("second", "idle").await;
+    finish(address, second["session"].as_str().unwrap(), &short, false);
+    show("second", "finished").await;
+    let given = agent_read("second").await;
     assert_eq!(
         given["structuredContent"]["text"], short,
         "an agent here gets it"
@@ -3115,7 +3093,7 @@ fn main() {
         "split-window",
         "-d",
         "-t",
-        "secret",
+        "second",
         "-P",
         "-F",
         "#{pane_id}",
@@ -3123,19 +3101,19 @@ fn main() {
     let pane = tmux.run(&[&beside[..], &["cat"]].concat());
     let pane: u32 = pane.trim().trim_start_matches('%').parse().unwrap();
     ahjo_testkit::tmux::eventually_async("the pane beside takes text", async || {
-        let send = json!({ "session": "secret", "pane": pane, "text": "hello" });
+        let send = json!({ "session": "second", "pane": pane, "text": "hello" });
         let sent = call(address, "/mcp", "session_send", send).await;
         (sent["isError"] == false).then_some(())
     })
     .await;
-    let kept = agent_read("secret").await;
+    let kept = agent_read("second").await;
     assert_eq!(kept["structuredContent"]["text"], short, "{kept}");
 
     // The next turn drops it, whether Ahjo sent it or it was seen to begin.
-    let send = json!({ "session": "secret", "text": "hello" });
+    let send = json!({ "session": "second", "text": "hello" });
     let sent = call(address, "/mcp", "session_send", send).await;
     assert_eq!(sent["isError"], false, "{sent}");
-    let gone = error_of(&agent_read("secret").await);
+    let gone = error_of(&agent_read("second").await);
     assert!(
         gone.to_string().contains("no whole answer of it is kept"),
         "{gone}"

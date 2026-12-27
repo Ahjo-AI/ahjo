@@ -3,8 +3,7 @@
 //! freezes in the pin layer (ADR 0008). He drops a pin, types a title and
 //! files; the issue names the pin, the page, the panel and the sessions
 //! shown, never what a session says, and points to the window's picture on the node,
-//! and the frozen window goes away. Removed, nothing goes with it. A session
-//! in a private workspace is named and pictured as any other: the user
+//! and the frozen window goes away. Removed, nothing goes with it. The user
 //! decides what he files, and an area he marks goes alone (ADR 0008). Linux and macOS
 //! only; skips without tmux unless AHJO_REQUIRE_TMUX is set.
 #![cfg(unix)]
@@ -81,17 +80,13 @@ struct Fixture {
     store: PathBuf,
 }
 
-/// What the private session printed: as of any session, no report carries
-/// its text.
-const PRIVATE_WORDS: &str = "the-private-words";
-/// The private session's name.
-const PRIVATE_SESSION: &str = "quiet-one";
+/// What the session [`QUIET`] printed: no report carries a session's text.
+const WORDS: &str = "the-quiet-words";
+const QUIET: &str = "quiet-one";
 
-/// A node with a session `alpha` that printed a line, a session
-/// [`PRIVATE_SESSION`] in a private workspace that printed
-/// [`PRIVATE_WORDS`], files for drops, and a project whose bd is a fake
-/// writing each issue into its store. The private workspaces are named in
-/// a list of the shape Context Citadel shares.
+/// A node with a session `alpha` that printed a line, a session [`QUIET`]
+/// that printed [`WORDS`], files for drops, and a project whose bd is a fake
+/// writing each issue into its store.
 fn start() -> Option<Served<Fixture>> {
     let tmux = Server::start_in("issue-report-evidence")?;
     Some(serve(move || async move {
@@ -111,32 +106,20 @@ fn start() -> Option<Served<Fixture>> {
             "echo the-panel-will-not-close",
             "Enter",
         ]);
-        let retreat = tmux.dir().join("retreat");
-        std::fs::create_dir_all(retreat.join("work")).unwrap();
-        let list = tmux.dir().join("private-workspaces.json");
-        std::fs::write(
-            &list,
-            serde_json::json!({"roots": [{"path": retreat, "why": "private"}]}).to_string(),
-        )
-        .unwrap();
-        let folder = retreat.join("work").display().to_string();
         tmux.run(&[
             "new-session",
             "-d",
             "-s",
-            PRIVATE_SESSION,
-            "-c",
-            &folder,
+            QUIET,
             "-x",
             "80",
             "-y",
             "24",
-            &format!("echo {PRIVATE_WORDS}; exec sh"),
+            &format!("echo {WORDS}; exec sh"),
         ]);
         let config = format!(
-            "[terminals]\nsocket = {:?}\nprivate_workspaces = {:?}\n[files]\nroots = [{:?}]\ndrops = {:?}\n[issue]\nprojects = [{:?}]\n",
+            "[terminals]\nsocket = {:?}\n[files]\nroots = [{:?}]\ndrops = {:?}\n[issue]\nprojects = [{:?}]\n",
             tmux.socket_path(),
-            list,
             tmux.dir(),
             tmux.dir().join("drops"),
             format!("beads {}", store.display()),
@@ -149,9 +132,9 @@ fn start() -> Option<Served<Fixture>> {
                 .then_some(())
         })
         .await;
-        eventually("the private session's words", || {
-            session_text(sessions.as_ref(), PRIVATE_SESSION)?
-                .contains(PRIVATE_WORDS)
+        eventually("the quiet session's words", || {
+            session_text(sessions.as_ref(), QUIET)?
+                .contains(WORDS)
                 .then_some(())
         })
         .await;
@@ -382,7 +365,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     // Alpha is focused on the Sessions page; then the toy page shows, with
     // its notes in the panel.
     let host = shell.read_with(cx, |s, _| Host::new(s.hub()));
-    focus(cx, &host, &running.id, "alpha", false);
+    focus(cx, &host, &running.id, "alpha");
     show_toy(cx, &host);
     until(cx, "the panel", |cx| {
         cx.debug_bounds("panel-right").is_some()
@@ -532,9 +515,9 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     }
     gone(cx);
 
-    // A session in a private workspace focused, on a page that is not
+    // A session focused, on a page that is not
     // shown: focus names nothing.
-    focus(cx, &host, &running.id, PRIVATE_SESSION, true);
+    focus(cx, &host, &running.id, QUIET);
     show_toy(cx, &host);
     cx.simulate_keystrokes("ctrl-shift-f12");
     let mut frozen = layer(cx);
@@ -546,11 +529,11 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert!(text.contains("screen.png"), "the picture goes:\n{text}");
     assert!(text.contains("Sessions in the window: none"), "{text}");
 
-    // The window shows a session, in a private workspace or not: the
+    // The window shows a session: the
     // picture and its name go, and nothing is said of leaving anything out
     // (ahjo-qcuw).
-    for (name, private) in [(PRIVATE_SESSION, true), ("alpha", false)] {
-        focus(cx, &host, &running.id, name, private);
+    for name in [QUIET, "alpha"] {
+        focus(cx, &host, &running.id, name);
         cx.simulate_keystrokes("ctrl-shift-f12");
         let mut frozen = layer(cx);
         pin(&mut frozen);
@@ -561,7 +544,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         let shown = format!("Sessions in the window: {name} on node {}", running.id);
         assert!(text.contains(&shown), "{text}");
         assert!(!text.contains("left out"), "{text}");
-        assert!(!text.contains(PRIVATE_WORDS), "{text}");
+        assert!(!text.contains(WORDS), "{text}");
         let picture = (text.lines())
             .find_map(|l| l.strip_prefix("Screenshot: "))
             .and_then(|l| l.split(" (").next())
@@ -936,10 +919,8 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
 }
 
 /// Focuses `name` on the Sessions page as a reveal does, once its node lists
-/// it with its folder known and `private` as expected: with private
-/// workspaces named, the node lists a session as private until it has read
-/// the folder it was started in, then lists it again.
-fn focus(cx: &mut gpui::VisualTestContext, host: &Host, node: &str, name: &str, private: bool) {
+/// it with its folder known.
+fn focus(cx: &mut gpui::VisualTestContext, host: &Host, node: &str, name: &str) {
     let sessions = cx
         .update(|_, cx| host.model::<ahjo_terminals_contract::SessionList>(cx))
         .unwrap();
@@ -951,9 +932,9 @@ fn focus(cx: &mut gpui::VisualTestContext, host: &Host, node: &str, name: &str, 
                 .cloned()
         })
     };
-    let as_expected = format!("{name} listed with its folder and private: {private}");
+    let as_expected = format!("{name} listed with its folder");
     until(cx, &as_expected, |cx| {
-        listed(cx).is_some_and(|s| s.cwd.is_some() && s.private == Some(private))
+        listed(cx).is_some_and(|s| s.cwd.is_some())
     });
     cx.update(|_, cx| {
         host.for_page("toy", &[])
