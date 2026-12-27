@@ -17,9 +17,18 @@ fn quota_spent(row: &Value) -> Option<TurnState> {
     })
 }
 
+/// Codex tells a time to the minute and drops its seconds, so the quota is
+/// back for certain only once that minute is over.
+const MINUTE: i64 = 60;
+/// How long after that minute the same words still mean it, and not the next
+/// day's: a try goes out ten seconds after the minute, and its seat has to
+/// take the prompt and be refused, which takes a few minutes at the most.
+const JUST_PAST: i64 = 5 * MINUTE;
+
 /// When Codex's words, `… or try again at 4:45 PM.` or `… at Dec 18th, 2026
-/// 2:38 AM.`, say the quota is back, in the local time it writes: the next
-/// such time after it said so.
+/// 2:38 AM.`, say the quota is back, in the local time it writes: the end of
+/// the next such minute after it said so. Of one just past, it is back now:
+/// at the end of the minute Codex said so in, so tries stay a minute apart.
 fn back_at(
     words: &str,
     said_at: time::OffsetDateTime,
@@ -28,23 +37,33 @@ fn back_at(
     use jiff::civil::{DateTime, Time};
     let (_, told) = words.split_once("try again at ")?;
     let told = told.trim_end().trim_end_matches('.');
-    let at = if let Ok(time) = Time::strptime("%I:%M %p", told) {
-        let said = jiff::Timestamp::from_second(said_at.unix_timestamp()).ok()?;
-        let said = said.to_zoned(zone.clone()).datetime();
-        let day = if time > said.time() {
-            said.date()
-        } else {
-            said.date().tomorrow().ok()?
-        };
-        day.to_datetime(time)
+    let said_at = said_at.unix_timestamp();
+    let end_of = |minute: DateTime| -> Option<i64> {
+        let start = minute.to_zoned(zone.clone()).ok()?.timestamp();
+        Some(start.as_second() + MINUTE)
+    };
+    let end = if let Ok(time) = Time::strptime("%I:%M %p", told) {
+        // The first whose minute is not long past; just after midnight that
+        // may be yesterday's.
+        let said = jiff::Timestamp::from_second(said_at).ok()?;
+        let today = said.to_zoned(zone.clone()).date();
+        [today.yesterday(), Ok(today), today.tomorrow()]
+            .into_iter()
+            .filter_map(|day| end_of(day.ok()?.to_datetime(time)))
+            .find(|end| end + JUST_PAST > said_at)?
     } else {
         // `18th` is no day a date format knows.
         let (day, rest) = told.split_once(',')?;
         let day = day.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-        DateTime::strptime("%b %d, %Y %I:%M %p", format!("{day},{rest}")).ok()?
+        end_of(DateTime::strptime("%b %d, %Y %I:%M %p", format!("{day},{rest}")).ok()?)?
     };
-    let at = at.to_zoned(zone.clone()).ok()?.timestamp().as_second();
-    time::OffsetDateTime::from_unix_timestamp(at).ok()
+    let just_past = end <= said_at && end + JUST_PAST > said_at;
+    let back = if just_past {
+        said_at - said_at.rem_euclid(MINUTE) + MINUTE
+    } else {
+        end
+    };
+    time::OffsetDateTime::from_unix_timestamp(back).ok()
 }
 
 pub(super) fn read_codex(rows: &[Value], pointer: &Pointer, sentinel: &str) -> io::Result<Turn> {
@@ -165,12 +184,33 @@ mod tests {
             let words = format!("Your plan is used up. Upgrade or try again at {told}.");
             back_at(&words, at("2026-12-01T14:00:00Z"), &zone)
         };
-        assert_eq!(back("4:45 PM"), Some(at("2026-12-01T14:45:00Z")));
-        assert_eq!(back("3:10 AM"), Some(at("2026-12-02T01:10:00Z")));
+        assert_eq!(back("4:45 PM"), Some(at("2026-12-01T14:46:00Z")));
+        assert_eq!(back("3:10 AM"), Some(at("2026-12-02T01:11:00Z")));
         assert_eq!(
             back("Dec 18th, 2026 2:38 AM"),
-            Some(at("2026-12-18T00:38:00Z"))
+            Some(at("2026-12-18T00:39:00Z"))
         );
         assert_eq!(back("some time"), None);
+    }
+
+    /// Codex writes 02:38:51 as 2:38 AM, and may say so again when asked in
+    /// that minute or soon after it.
+    #[test]
+    fn a_minute_codex_tells_again_is_not_tomorrows() {
+        let zone = jiff::tz::TimeZone::UTC;
+        let at = |text: &str| time::OffsetDateTime::parse(text, &Rfc3339).unwrap();
+        for told in ["2:38 AM", "Dec 18th, 2026 2:38 AM"] {
+            let words = format!("Your plan is used up. Upgrade or try again at {told}.");
+            for (said, back) in [
+                ("02:37:59", "02:39:00"),
+                ("02:38:10", "02:39:00"),
+                ("02:39:00", "02:40:00"),
+                ("02:42:30", "02:43:00"),
+            ] {
+                let day = |time: &str| at(&format!("2026-12-18T{time}Z"));
+                let told = back_at(&words, day(said), &zone);
+                assert_eq!(told, Some(day(back)), "{words} said at {said}");
+            }
+        }
     }
 }

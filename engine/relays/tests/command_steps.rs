@@ -503,6 +503,84 @@ fn every_command_a_crash_cut_short_is_killed_before_any_runs_again() {
         .unwrap();
 }
 
+/// Has the crash fall as the output of a step beside the command was being
+/// kept: its work is there to keep, and nothing after says that it was.
+fn while_keeping_an_output(ledger: &Path) {
+    let text = std::fs::read_to_string(ledger).unwrap();
+    let mut events: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut kept = events.last().unwrap().clone();
+    kept["seq"] = (events.len() + 1).into();
+    kept["type"] = "output_capture_pending".into();
+    kept["card_id"] = "stp_two".into();
+    kept["attempt"] = 1.into();
+    kept["data"] = serde_json::json!({"status":"done","text":"made","outputs":{}});
+    events.push(kept);
+    let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
+    std::fs::write(ledger, lines).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_is_killed_also_where_the_crash_fell_as_an_output_was_kept() {
+    let node = Node::new(&relay(LEAVES_A_CHILD, "", &format!("{DONE}{BESIDE}")));
+    let c = node.open(&node.root.0);
+    let marker = node.folder.parent().unwrap().join("child");
+    let id = node.start(&c, marker.to_str().unwrap());
+    let child = children(&marker, 1)[0];
+    children(&marker.with_extension("two"), 1);
+    let crashed = crashed(&node);
+    while_keeping_an_output(&crashed.join(format!("runs/{id}.ndjson")));
+    let recovered = node.open(&crashed);
+    dies(child);
+    let events = node.events(&crashed, &id);
+    let block = events.iter().find(|e| e.kind == "run_blocked").unwrap();
+    assert_eq!(block.data["command_group_killed"], true);
+    assert_eq!(block.data["pending_output"]["step_id"], "stp_two");
+    drop(recovered);
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
+/// Takes from the ledger what tells whose a command's group is.
+fn forget_the_leaders(ledger: &Path) {
+    let mut lines = String::new();
+    for line in std::fs::read_to_string(ledger).unwrap().lines() {
+        let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+        if let Some(data) = event["data"].as_object_mut() {
+            data.remove("leader_started");
+            data.remove("boot_id");
+        }
+        lines += &format!("{event}\n");
+    }
+    std::fs::write(ledger, lines).unwrap();
+}
+
+#[test]
+fn a_kept_output_starts_no_command_whose_leftovers_cannot_be_found() {
+    let node = Node::new(&relay(LEAVES_A_CHILD, "", &format!("{DONE}{BESIDE}")));
+    let c = node.open(&node.root.0);
+    let marker = node.folder.parent().unwrap().join("child");
+    let id = node.start(&c, marker.to_str().unwrap());
+    children(&marker, 1);
+    children(&marker.with_extension("two"), 1);
+    let crashed = crashed(&node);
+    let ledger = crashed.join(format!("runs/{id}.ndjson"));
+    forget_the_leaders(&ledger);
+    while_keeping_an_output(&ledger);
+    let recovered = node.open(&crashed);
+    assert!(recovered.run(&id).unwrap().needs_you());
+    let block = node.events(&crashed, &id).pop().unwrap();
+    assert_eq!(block.kind, "run_blocked");
+    let reason = block.data["reason"].as_str().unwrap();
+    assert!(reason.contains("may still be running"), "{reason}");
+    assert_eq!(block.data["pending_output"]["step_id"], "stp_two");
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
 /// Where a node cannot tell whose a process group is, it records only the
 /// group's id, as on macOS.
 #[test]
@@ -513,17 +591,7 @@ fn a_command_whose_leftovers_cannot_be_found_waits_for_a_person_after_a_crash() 
     let id = node.start(&c, marker.to_str().unwrap());
     let child = children(&marker, 1)[0];
     let crashed = crashed(&node);
-    let ledger = crashed.join(format!("runs/{id}.ndjson"));
-    let mut lines = String::new();
-    for line in std::fs::read_to_string(&ledger).unwrap().lines() {
-        let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
-        if let Some(data) = event["data"].as_object_mut() {
-            data.remove("leader_started");
-            data.remove("boot_id");
-        }
-        lines += &format!("{event}\n");
-    }
-    std::fs::write(&ledger, lines).unwrap();
+    forget_the_leaders(&crashed.join(format!("runs/{id}.ndjson")));
 
     let recovered = node.open(&crashed);
     let run = recovered.run(&id).unwrap();

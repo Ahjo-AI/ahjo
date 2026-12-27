@@ -49,6 +49,20 @@ impl Coordinator {
         if projection.r#final {
             return Ok(false);
         }
+        // First of all, before anything lets the run go on: what its
+        // commands started outlived a crash, and no next attempt may run
+        // beside it. A blocked run had its commands stopped as it blocked,
+        // and one whose relay cannot be read goes nowhere.
+        let mut left = crate::command_step::LeftRunning::default();
+        if projection.status != "blocked"
+            && let Ok(relay) = frozen(runs, id, "snapshot.toml", ahjo_relay_model::Relay::parse)
+        {
+            let events = self.ledger(id)?.read().map_err(crate::error::to_io)?;
+            left = crate::command_step::stop_left_running(&relay, &events);
+            // One the restarts keep cutting short waits for a person too.
+            left.held = (left.held).or_else(|| crate::command_step::cut_too_often(&relay, &events));
+        }
+        let killed = left.killed;
         let finishing = crate::run_worker::pending_finalization(self, id);
         if (finishing.map_err(|error| NotTaken::fault(&error.to_string()))?).is_some() {
             if projection.status != "blocked" {
@@ -128,12 +142,17 @@ impl Coordinator {
                     })
             })
         {
+            let goes_on = left.held.is_none();
+            let reason = match left.held {
+                Some((_, why)) => why,
+                None => "Ahjo stopped while keeping the step's outputs; resume to keep them".into(),
+            };
             self.append(id, crate::RunEvent {
                     kind: "run_blocked".into(), card_id: pending.card_id.clone(), actor: "archond".into(), timestamp: crate::run_storage::now(),
-                    data: serde_json::json!({"code":"coordinator_shutdown","reason":"Ahjo stopped while keeping the step's outputs; resume to keep them","blocked_card_id":pending.card_id,"resume_allowed":true,"resume_policy":"explicit","pending_output":{"step_id":pending.card_id,"attempt":pending.attempt,"output":pending.data}}).as_object().unwrap().clone(),
+                    data: serde_json::json!({"code":"coordinator_shutdown","reason":reason,"command_group_killed":killed,"blocked_card_id":pending.card_id,"resume_allowed":true,"resume_policy":"explicit","pending_output":{"step_id":pending.card_id,"attempt":pending.attempt,"output":pending.data}}).as_object().unwrap().clone(),
                     ..Default::default()
                 })?;
-            return Ok(true);
+            return Ok(goes_on);
         }
         let relay = frozen(runs, id, "snapshot.toml", ahjo_relay_model::Relay::parse)?;
         // Only looked at: a run whose agents cannot be read is set aside too.
@@ -199,21 +218,7 @@ impl Coordinator {
             .collect();
         let pending = pending_capture(&events);
         let working = !finalizing && recovery_error.is_none();
-        // What the commands started outlived the crash: stop it, so no next
-        // attempt runs beside it.
-        let left = if working {
-            crate::command_step::stop_left_running(&relay, &events)
-        } else {
-            Default::default()
-        };
-        let killed = left.killed;
-        // One of which that cannot be told, or that the restarts keep
-        // cutting short, waits for a person.
-        let command = (left.unknown).or_else(|| {
-            working
-                .then(|| crate::command_step::cut_too_often(&relay, &events))
-                .flatten()
-        });
+        let command = left.held.filter(|_| working);
         let refused = refused.filter(|_| !finalizing);
         let restarted = recovery_error.is_none() && command.is_none();
         if let Some(refused) = &refused {

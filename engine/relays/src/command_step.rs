@@ -632,8 +632,9 @@ pub(crate) fn cut_too_often(relay: &Relay, events: &[RunEvent]) -> Option<Held> 
 pub(crate) struct LeftRunning {
     /// Whether there was any, which is killed now.
     pub killed: bool,
-    /// A command of which it cannot be told.
-    pub unknown: Option<Held>,
+    /// A command that waits for a person: here, one of which that cannot be
+    /// told.
+    pub held: Option<Held>,
 }
 
 /// Kills what is left of the process group of every command a crash cut
@@ -661,7 +662,7 @@ pub(crate) fn stop_left_running(relay: &Relay, events: &[RunEvent]) -> LeftRunni
                 "Ahjo crashed while step {:?} ran its command. What the command started may still be running, and Ahjo cannot find it on this computer, so the command was not started again. Stop what is left of it, then resume to run it again from the start",
                 relay.card_name(step)
             );
-            left.unknown.get_or_insert((step.clone(), reason));
+            left.held.get_or_insert((step.clone(), reason));
             continue;
         };
         if Some(boot) == boot_id().as_deref() {
