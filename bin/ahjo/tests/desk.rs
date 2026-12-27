@@ -510,69 +510,30 @@ async fn a_chat_changes_no_answer_and_answers_nothing_that_is_over() {
     }
 }
 
-/// A document is answered by who was given its text: the revision comes
-/// with that alone, and no other answer names it.
+/// A chat that was not given a document's text is told that there is one.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_document_is_read_before_it_is_answered() {
+async fn a_document_left_out_is_named() {
     let Some(desk) = Desk::start("ahjo-desk-doc", "").await else {
         return;
     };
     let ask = json!({ "title": "Move on?", "doc": { "name": "plan.md", "text": "The hinge\n" } });
-    desk.post("lamps", None, ask.clone()).await;
+    desk.post("lamps", None, ask).await;
     let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
     let brief = desk.read("ask_read", json!({ "id": "L1" })).await.unwrap();
     for said in [&shown, &brief] {
-        assert!(said.get("document_read").is_none(), "{said}");
         let left_out = said["left_out"].as_str().unwrap();
         assert!(left_out.contains("plan.md"), "{left_out}");
     }
     let read = desk.read("ask_read", json!({ "id": "L1", "full": true }));
     let read = read.await.unwrap();
     assert!(read["text"].as_str().unwrap().contains("The hinge"));
-    let mark = read["document_read"].as_str().unwrap();
-    // Nothing else the chat was given stands for it.
-    let mut answer = json!({ "id": "L1", "round": 1, "revision": shown["revision"],
+    assert!(read.get("left_out").is_none(), "{read}");
+    let answer = json!({ "id": "L1", "round": 1, "revision": shown["revision"],
         "verdict": "accept" });
-    let revision = shown["revision"].to_string();
-    for guess in [None, Some(&*revision), Some("plan.md"), Some("")] {
-        answer["document_read"] = guess.into();
-        let [code, why] = desk.change("ask_answer", answer.clone()).await.unwrap_err();
-        assert_eq!(code, "document_unread", "{guess:?}");
-        assert!(why.contains("ask_read with full"), "{why}");
-        assert!(!why.contains(mark), "{why}");
-    }
-    // Nor does what a file with the same text, another ask or another round
-    // is known by.
-    let copy = desk.tmux.dir().join("plan.md");
-    std::fs::write(&copy, "The hinge\n").unwrap();
-    let copy = desk.call(CHATGPT, "file_read", json!({ "path": copy, "lines": 1 }));
-    let version = copy.await.unwrap()["version"].as_str().unwrap().to_owned();
-    desk.post("lamps", None, ask.clone()).await;
-    let mark_of = async |id: &str| {
-        let read = desk.read("ask_read", json!({ "id": id, "full": true }));
-        read.await.unwrap()["document_read"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let other = mark_of("L2").await;
-    for guess in [&*version, &version[..16.min(version.len())], &other] {
-        answer["document_read"] = guess.into();
-        let [code, _] = desk.change("ask_answer", answer.clone()).await.unwrap_err();
-        assert_eq!(code, "document_unread", "{guess:?}");
-    }
-    answer["document_read"] = mark.into();
-    desk.change("ask_answer", answer.clone()).await.unwrap();
-    desk.post("lamps", Some("L1"), ask).await;
-    let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
-    answer["round"] = 2.into();
-    answer["revision"] = shown["revision"].clone();
-    let [code, _] = desk.change("ask_answer", answer.clone()).await.unwrap_err();
-    assert_eq!(code, "document_unread");
-    answer["document_read"] = mark_of("L1").await.into();
     desk.change("ask_answer", answer).await.unwrap();
 
     // A later round says that there were others, and what gives them.
+    desk.post("lamps", Some("L1"), gate()).await;
     desk.post("lamps", Some("L1"), gate()).await;
     let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
     let left_out = shown["left_out"].as_str().unwrap();
@@ -613,10 +574,8 @@ async fn an_ask_whose_words_show_pictures_is_answered_in_the_app_alone() {
         desk.post("lamps", None, ask.clone()).await;
         let shown = desk.read("ask_show", json!({ "id": id })).await.unwrap();
         assert_eq!(shown.get("verdicts").is_none(), is_drawn, "{ask}: {shown}");
-        let read = desk.read("ask_read", json!({ "id": id, "full": true }));
         let answer = json!({ "id": id, "round": 1, "verdict": "marks", "comment": "Yes",
-            "revision": shown["revision"],
-            "document_read": read.await.unwrap()["document_read"] });
+            "revision": shown["revision"] });
         let answered = desk.change("ask_answer", answer).await;
         let code = answered.err().map(|[code, _]| code);
         assert_eq!(

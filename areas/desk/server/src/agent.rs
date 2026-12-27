@@ -16,7 +16,6 @@ use ahjo_desk_engine::{DraftAnswer, DraftComment, Seen, Store, check_is_open, ve
 use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::settings::Settings;
 use crate::{Desk, pictures, round_of, status};
@@ -89,7 +88,7 @@ struct Show {
 }
 
 /// Read one round of an ask in words: what was asked, the user's answer, marks and captions, and
-/// the comments. full adds the whole document, and the document_read that answering it needs.
+/// the comments. full adds the whole document.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Read {
@@ -133,9 +132,6 @@ struct Give {
     round: i64,
     /// As ask_show gave it: refused if the ask changed since.
     revision: i64,
-    /// Of an ask with a document: as ask_read with full gave it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    document_read: Option<String>,
     /// One that ask_show names, such as pick, accept or send back. marks is an answer in words
     /// alone, in comment.
     #[schemars(with = "String")]
@@ -257,9 +253,6 @@ struct Asked {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 struct Words {
     text: String,
-    /// Given with the whole document: ask_answer takes it as the sign that it was read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    document_read: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     left_out: Option<String>,
 }
@@ -474,17 +467,6 @@ fn tells_of_pictures(posted: &Posted) -> bool {
     texts.any(|text| pictures::are_in(text))
 }
 
-/// What the document of `round` of the ask `id` is known by once it was
-/// read there. A hash of the text alone is told elsewhere, as the version of
-/// a file with the same text, so whose it is goes in too.
-fn mark_of(desk: &str, id: &str, round: i64, text: &str) -> String {
-    let whose = format!("{desk}\0{id}\0{round}\0");
-    let hash = Sha256::new().chain_update(whose).chain_update(text);
-    let hash = hash.finalize();
-    let start = hash.iter().take(8);
-    start.map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// Cuts texts short unless all is asked for, and keeps what it cut.
 struct Cut {
     full: bool,
@@ -578,8 +560,7 @@ fn show(store: &Store, settings: &Settings, asked: Show) -> Result<Shown, Error>
     let mut more = Vec::new();
     if let Some(doc) = &posted.doc {
         more.push(format!(
-            "The text of the document {} is not shown: ask_read with full gives it, and the \
-             document_read that answering needs",
+            "The text of the document {} is not shown: ask_read with full gives it",
             doc.name
         ));
     }
@@ -645,7 +626,7 @@ fn answered(round: &Round) -> Option<String> {
 }
 
 fn read(store: &Store, settings: &Settings, asked: Read) -> Result<Words, Error> {
-    let (desk, _, ask) = found(store, settings, &asked.id, asked.desk.as_deref())?;
+    let (_, _, ask) = found(store, settings, &asked.id, asked.desk.as_deref())?;
     let round = round_of(&ask, asked.round)?;
     let mut text = ask.text(round, ReadBy::Chat);
     if asked.full {
@@ -654,8 +635,6 @@ fn read(store: &Store, settings: &Settings, asked: Read) -> Result<Words, Error>
         }
         return Ok(Words {
             text,
-            document_read: (round.posted.doc.as_ref())
-                .map(|doc| mark_of(&desk, &ask.id, round.round, &doc.text)),
             left_out: None,
         });
     }
@@ -666,7 +645,6 @@ fn read(store: &Store, settings: &Settings, asked: Read) -> Result<Words, Error>
     let left_out: Vec<String> = more.into_iter().chain(doc).collect();
     Ok(Words {
         text: short(&text, WORDS),
-        document_read: None,
         left_out: (!left_out.is_empty()).then(|| left_out.join(". ")),
     })
 }
@@ -720,31 +698,12 @@ fn check_recommended(ask: &Ask, answers: &BTreeMap<String, GrillAnswer>) -> Resu
     Ok(())
 }
 
-/// Refuses an answer to an open ask whose document was not read as it
-/// stands. One that is over is refused by the store, which says so.
-fn check_document(desk: &str, ask: &Ask, read: Option<&str>) -> Result<(), Error> {
-    let Some(doc) = ask.now.posted.doc.as_ref() else {
-        return Ok(());
-    };
-    let mark = mark_of(desk, &ask.id, ask.now.round, &doc.text);
-    if check_is_open(ask).is_err() || read == Some(&mark) {
-        return Ok(());
-    }
-    let why = format!(
-        "{} has a document, {}, to read before it is answered: ask_read with full gives its text, \
-         and the document_read to send with the answer",
-        ask.id, doc.name
-    );
-    Err(Error::new("document_unread", why))
-}
-
 fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Error> {
     let via = chat()?;
     let (desk, name, ask) = found(store, settings, &asked.id, asked.desk.as_deref())?;
     if let Some(why) = only_in_the_app(&ask) {
         return Err(Error::new("only_in_the_app", why));
     }
-    check_document(&desk, &ask, asked.document_read.as_deref())?;
     check_recommended(&ask, &asked.answers)?;
     let answer = DraftAnswer {
         by: settings.user.clone(),
@@ -783,22 +742,4 @@ fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Err
         status: ask.now.status,
         id: ask.id,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::mark_of;
-
-    #[test]
-    fn a_documents_mark_serves_one_round_of_one_ask() {
-        let mark = mark_of("lamps", "L1", 1, "The hinge");
-        for other in [
-            mark_of("gates", "L1", 1, "The hinge"),
-            mark_of("lamps", "L2", 1, "The hinge"),
-            mark_of("lamps", "L1", 2, "The hinge"),
-            mark_of("lamps", "L1", 1, "The hinges"),
-        ] {
-            assert_ne!(mark, other);
-        }
-    }
 }
