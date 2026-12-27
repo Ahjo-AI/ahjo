@@ -11,9 +11,10 @@ call = async (command, asked) => {
   if (command === 'ask_list') return {asks: Object.values(asks), change: 1};
   if (command === 'ask_show') return structuredClone(asks[asked.id]);
   if (command === 'stored_list') return {stored: structuredClone(stored), change};
+  const was = stored.find(it => it.id === asked.id);
+  if (['stored_save', 'ask_answer'].includes(command) && was && was.change !== asked.stored) throw Object.assign(Error('stored elsewhere since'), {code: 'stored_changed'});
+  if (command === 'ask_answer') { stored = stored.filter(it => it !== was); change++; }
   if (command === 'stored_save') {
-    const was = stored.find(it => it.id === asked.id);
-    if (was && was.change !== asked.stored) throw Object.assign(Error('stored elsewhere since'), {code: 'stored_changed'});
     const it = {desk: 'lamps', id: asked.id, round: asked.round, change: ++change, marks: asked.marks, answer: {verdict: asked.verdict, options: asked.options, comment: asked.comment, answers: asked.answers, attachments: []}};
     stored = [...stored.filter(was => was.id !== it.id), it];
     return structuredClone(it);
@@ -57,21 +58,52 @@ assert.equal(nodes['#reply'].value, 'It bends well, and is light');
 state.ticked = new Set(['L1']);
 await sendTicked();
 assert.equal(did('stored_send').length, 0);
-// It is shown beside it, and either can be chosen.
-assert.match(storedHTML(state.ask), /Stored elsewhere.*use-stored.*Something else/);
+// It is shown beside it, and either can be chosen. Read here before the press, it is no more overwritten than one that was not, however often it is pressed.
+assert.match(storedHTML(state.ask), /Stored elsewhere.*use-stored.*keep-mine.*Something else/);
+const both = async () => { for (const press of [store, store, () => answer('marks'), () => answer('marks')]) { await press(); await turns(); } };
+await both();
+assert.equal(stored[0].answer.comment, 'Something else');
 elsewhere('Yet another');
-await store();
+await both();
 assert.equal(stored[0].answer.comment, 'Yet another');
 assert.same([state.id, nodes['#reply'].value], ['L1', 'It bends well, and is light']);
-await turns();
 assert.match(storedHTML(state.ask), /Yet another/);
 useStored(state.ask);
 assert.equal(nodes['#reply'].value, 'Yet another');
 assert.ok(!storedHTML(state.ask).includes('use-stored'));
 undo();
 assert.equal(nodes['#reply'].value, 'It bends well, and is light');
+// Only the choice of one's own puts it in the other's place, and only of the one that was shown.
+keepMine(state.ask);
+assert.equal(nodes['#reply'].value, 'It bends well, and is light');
+assert.ok(!storedHTML(state.ask).includes('keep-mine'));
+elsewhere('One more');
+await both();
+assert.equal(stored[0].answer.comment, 'One more');
+// The choice outlives a look at another ask.
+keepMine(state.ask);
+await openAsk('L2');
+await openAsk('L1');
 await store();
 assert.equal(stored[0].answer.comment, 'It bends well, and is light');
+
+// Sent instead, it goes the same way, its marks with it: refused, nothing of it is on the ask.
+await openAsk('L1');
+state.marks = [...state.marks, pin('b')];
+changed();
+elsewhere('The last one');
+await readStored();
+log.length = 0;
+await answer('marks');
+await turns();
+assert.same([did('ask_mark').length, did('ask_answer')[0].marks.length, state.dirty, state.marks.length], [0, 2, true, 2]);
+assert.equal(stored[0].answer.comment, 'The last one');
+keepMine(state.ask);
+const before = structuredClone(stored);
+await answer('marks');
+assert.same([did('ask_mark').length, stored.length], [0, 0]);
+stored = before;
+await readStored();
 
 // Several go at once: one the desk refuses stays, with why.
 await openAsk('L2');

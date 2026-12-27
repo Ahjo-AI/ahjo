@@ -281,12 +281,13 @@ impl Area for Desk {
             self.record_again(),
             self.command(Effect::Writes, {
                 let (user, media) = (self.settings.user.clone(), self.media.clone());
-                move |store, desk, asked: AskAnswer| {
+                move |store, desk, mut asked: AskAnswer| {
+                    let marks = asked.marks.take();
                     let id = asked.id.clone();
                     let (seen, answer) = wire::answer(asked, &user);
                     let files = answer.attachments.iter();
                     media::came(&media.copies, files, "attach it again")?;
-                    store.answer(desk, &id, seen, answer)
+                    store.answer(desk, &id, seen, answer, marks)
                 }
             }),
             self.command(Effect::Writes, |store, desk, asked: AskMark| {

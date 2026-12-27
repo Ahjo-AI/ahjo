@@ -1263,37 +1263,29 @@ pub async fn tie(base: String, id: String, session: String) -> Result<Ask, Error
     }
 }
 
-/// Puts his marks on an ask's round (the whole list), refused when the ask
-/// moved on since `revision`.
-pub async fn save_marks(
-    base: String,
-    id: String,
-    round: u32,
-    marks: &[crate::model::Mark],
-    revision: u64,
-) -> Result<Ask, Error> {
-    match At::of(&base) {
-        Some(at) => at.save_marks(id, round, marks, revision).await,
-        None => before::save_marks(base, id, marks, revision).await,
-    }
-}
-
 /// The desk's code for an answer that would take the place of a stored one he
 /// was not shown.
 pub const STORED_CHANGED: &str = "stored_changed";
 
 /// Answers an ask, in place of the stored answer he has `seen`, by its change;
-/// the desk answers with the ask as it now is.
+/// the desk answers with the ask as it now is. `marks` go with it when he
+/// changed them: the whole list, refused with the answer when the ask moved on
+/// since the revision beside them.
 pub async fn answer(
     base: String,
     id: String,
     payload: serde_json::Value,
     seen: i64,
+    marks: Option<(&[crate::model::Mark], u64)>,
 ) -> Result<Ask, Error> {
-    match At::of(&base) {
-        Some(at) => at.answer(id, payload, seen).await,
-        None => before::answer(base, id, payload).await,
+    if let Some(at) = At::of(&base) {
+        return at.answer(id, payload, seen, marks).await;
     }
+    // That program takes them apart.
+    if let Some((marks, revision)) = marks {
+        before::save_marks(base.clone(), id.clone(), marks, revision).await?;
+    }
+    before::answer(base, id, payload).await
 }
 
 /// An answer he stored on a desk and has not sent. No agent hears of it.

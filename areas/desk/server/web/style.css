@@ -93,6 +93,8 @@ main{overflow:auto;min-height:0;position:relative}
 #discuss select,#discuss input{font:inherit;font-size:16px;height:42px;min-width:0;flex:1 1 130px;padding:0 10px;background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:var(--radius)}
 .stored-on{margin:0 0 18px;padding:10px 15px;border-radius:var(--radius);background:var(--card);border:var(--card-border)}
 .stored-on p{margin:4px 0 0;white-space:pre-wrap}
+.stored-on b{display:block}
+.stored-on .link{display:inline-block;margin-right:18px}
 @media(max-width:899px){#stored-pane{max-height:none}}
 
 .kind{font-family:var(--display);font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}

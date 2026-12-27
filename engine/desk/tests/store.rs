@@ -5,7 +5,7 @@ use std::path::Path;
 
 use ahjo_desk_engine::{About, Desk, DraftAnswer, DraftComment, End, Seen, Store, page};
 use ahjo_desk_model::{
-    Ask, Draft, DraftChoice, DraftQuestion, GrillAnswer, ReadBy, Status, Target, Verdict,
+    Ask, Draft, DraftChoice, DraftDoc, DraftQuestion, GrillAnswer, ReadBy, Status, Target, Verdict,
 };
 
 fn desk(key: &str, prefix: &str) -> Desk {
@@ -81,7 +81,7 @@ fn an_ask_reads_the_same_after_the_store_is_opened_again() {
     let first = store.post("lamps", draft("Which wood?"), None).unwrap();
     assert_eq!((first.id.as_str(), first.revision), ("L1", 1));
     let answered = store
-        .answer("lamps", "L1", saw(&first), pick("Oak"))
+        .answer("lamps", "L1", saw(&first), pick("Oak"), None)
         .unwrap();
     assert_eq!(answered.now.status, Status::Answered);
 
@@ -95,7 +95,7 @@ fn an_ask_reads_the_same_after_the_store_is_opened_again() {
 
     // An answer to the round before says which one stands, and records nothing.
     let late = store
-        .answer("lamps", "L1", saw(&first), pick("Ash"))
+        .answer("lamps", "L1", saw(&first), pick("Ash"), None)
         .unwrap_err();
     assert_eq!(late.code, "old_round");
     assert!(late.message.contains("round 2"), "{late}");
@@ -103,10 +103,10 @@ fn an_ask_reads_the_same_after_the_store_is_opened_again() {
 
     // A changed answer is a new record, and the newest one stands.
     store
-        .answer("lamps", "L1", saw(&second), pick("Oak"))
+        .answer("lamps", "L1", saw(&second), pick("Oak"), None)
         .unwrap();
     store
-        .answer("lamps", "L1", saw(&second), pick("Ash"))
+        .answer("lamps", "L1", saw(&second), pick("Ash"), None)
         .unwrap();
     let closed = store.end("lamps", "L1", ANY, End::Close).unwrap();
     assert_eq!(closed.now.status, Status::Closed);
@@ -153,11 +153,15 @@ fn a_refused_write_leaves_nothing() {
     let mut wrong = pick("Elm");
     assert!(
         store
-            .answer("lamps", "L1", saw(&before), wrong.clone())
+            .answer("lamps", "L1", saw(&before), wrong.clone(), None)
             .is_err()
     );
     wrong.options.clear();
-    assert!(store.answer("lamps", "L1", saw(&before), wrong).is_err());
+    assert!(
+        store
+            .answer("lamps", "L1", saw(&before), wrong, None)
+            .is_err()
+    );
     assert_eq!(store.list("lamps").unwrap().0, [before]);
     assert_eq!(store.post("lamps", draft("Next"), None).unwrap().id, "L2");
     store.end("lamps", "L2", ANY, End::Withdraw).unwrap();
@@ -175,7 +179,9 @@ fn the_database_refuses_to_change_or_delete_a_record() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let ask = store.post("lamps", draft("Which wood?"), None).unwrap();
-    let kept = store.answer("lamps", "L1", saw(&ask), pick("Oak")).unwrap();
+    let kept = store
+        .answer("lamps", "L1", saw(&ask), pick("Oak"), None)
+        .unwrap();
     let other = rusqlite::Connection::open(dir.path().join("desk.sqlite")).unwrap();
     for change in [
         "UPDATE record SET content = '{}'",
@@ -227,7 +233,7 @@ fn what_is_said_under_a_round_stays_with_it() {
         .unwrap();
     assert!(
         store
-            .answer("lamps", "L1", saw(&first), marks.clone())
+            .answer("lamps", "L1", saw(&first), marks.clone(), None)
             .is_err()
     );
     let said = store
@@ -236,7 +242,9 @@ fn what_is_said_under_a_round_stays_with_it() {
     assert_eq!(said.now.status, Status::Open);
     let texts: Vec<&str> = said.now.comments.iter().map(|c| c.text.as_str()).collect();
     assert_eq!(texts, ["Any news?", "Soon."]);
-    store.answer("lamps", "L1", saw(&first), marks).unwrap();
+    store
+        .answer("lamps", "L1", saw(&first), marks, None)
+        .unwrap();
 
     let next = store
         .post("lamps", draft("Which ash?"), Some("L1"))
@@ -406,7 +414,7 @@ fn an_ask_waits_for_the_user_on_its_bead_until_every_one_there_is_answered() {
     store.post("lamps", draft("One"), None).unwrap();
     store.post("boats", draft("Two"), None).unwrap();
     let is_waited_for = || store.is_waited_for("lamps-1").unwrap();
-    store.answer("lamps", "L1", ANY, pick("Oak")).unwrap();
+    store.answer("lamps", "L1", ANY, pick("Oak"), None).unwrap();
     assert!(is_waited_for());
     let last = store.last_answer().unwrap();
     store.end("boats", "B1", ANY, End::Withdraw).unwrap();
@@ -431,7 +439,7 @@ fn a_page_asked_for_again_while_one_is_written_is_still_to_be_written() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     store.post("lamps", draft("One"), None).unwrap();
-    store.answer("lamps", "L1", ANY, pick("Oak")).unwrap();
+    store.answer("lamps", "L1", ANY, pick("Oak"), None).unwrap();
     let going = store.due(Target::Brain, 1, all).unwrap().unwrap();
     assert_eq!(store.record_again("lamps", &[]).unwrap(), ["L1"]);
     store.delivered(&going).unwrap();
@@ -465,7 +473,7 @@ fn options_go_with_pick_alone() {
     ] {
         let mut answer = pick("Oak");
         (answer.verdict, answer.comment) = (verdict, "Because".into());
-        let refused = store.answer("lamps", "L1", saw(&ask), answer);
+        let refused = store.answer("lamps", "L1", saw(&ask), answer, None);
         assert!(
             refused.unwrap_err().message.contains("option"),
             "{verdict:?}"
@@ -477,7 +485,7 @@ fn options_go_with_pick_alone() {
     let ask = store.post("lamps", grill, None).unwrap();
     let mut answer = pick("Oak");
     (answer.verdict, answer.comment) = (Verdict::Grill, "Neither".into());
-    let refused = store.answer("lamps", "L2", saw(&ask), answer);
+    let refused = store.answer("lamps", "L2", saw(&ask), answer, None);
     refused.unwrap_err();
 }
 
@@ -523,7 +531,9 @@ fn what_was_said_in_a_chat_is_never_told_without_it() {
         answers: BTreeMap::from([(id, given)]),
         ..pick("")
     };
-    let answered = store.answer("lamps", "L1", saw(&ask), answer).unwrap();
+    let answered = store
+        .answer("lamps", "L1", saw(&ask), answer, None)
+        .unwrap();
     let line = answered.line().says;
     assert!(line.ends_with("(on ChatGPT)"), "{line}");
     let next = Draft {
@@ -558,7 +568,9 @@ fn others_comments_are_no_part_of_the_answer() {
     let mut words = pick("Oak");
     (words.verdict, words.options) = (Verdict::Marks, Vec::new());
     words.comment = "Neither".into();
-    let answered = store.answer("lamps", "L1", saw(&first), words).unwrap();
+    let answered = store
+        .answer("lamps", "L1", saw(&first), words, None)
+        .unwrap();
     let after = "Robin's own words and comments are the answer";
     let others = "what others said is no part of it";
     let told = |ask: &Ask| {
@@ -606,7 +618,7 @@ fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
     let mut waits = Vec::new();
     for (session, via, is_told) in cases {
         let ask = store.post("lamps", asked(session), None).unwrap();
-        (store.answer("lamps", &ask.id, saw(&ask), on(via))).unwrap();
+        (store.answer("lamps", &ask.id, saw(&ask), on(via), None)).unwrap();
         waits.extend(is_told.then_some(ask.id));
     }
     let untold = |store: &Store| -> Vec<String> {
@@ -634,7 +646,9 @@ fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
         comment: "Ash after all".into(),
         ..on(Some("ChatGPT"))
     };
-    store.answer("lamps", "L1", saw(&first), other).unwrap();
+    store
+        .answer("lamps", "L1", saw(&first), other, None)
+        .unwrap();
     let taken = take(1).expect("to be told");
     assert_eq!(taken.now.answer.unwrap().comment, "Ash after all");
     assert!(take(1).is_none(), "once");
@@ -664,6 +678,68 @@ fn records_of_the_first_version_are_kept_and_take_stored_answers() {
     assert_eq!(stored.unwrap().answer.options, ["Oak"]);
 }
 
+/// A mark on the ask is for its agent to see, so none is there of an answer
+/// that is not.
+#[test]
+fn an_answer_and_its_marks_are_recorded_together_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let mut asked = draft("Which wood?");
+    asked.doc = Some(DraftDoc {
+        name: Some("wood.md".into()),
+        text: Some("The gate is oak.".into()),
+        ..DraftDoc::default()
+    });
+    let ask = store.post("lamps", asked, None).unwrap();
+    let marks = || {
+        let mark = serde_json::json!({"id": "a", "kind": "note", "start": 4, "end": 8,
+            "quote": "gate", "text": "Too dark"});
+        vec![serde_json::from_value(mark).unwrap()]
+    };
+    let words = |comment: &str| DraftAnswer {
+        verdict: Verdict::SendBack,
+        options: Vec::new(),
+        comment: comment.into(),
+        ..pick("Oak")
+    };
+    let seen = |stored| Seen {
+        stored,
+        ..saw(&ask)
+    };
+    // Stored, nothing is on the ask.
+    let second = "Lighter still";
+    let first = store.store_answer("lamps", "L1", seen(0), words("Lighter"), marks());
+    let first = first.unwrap().change;
+    let held = store.store_answer("lamps", "L1", seen(first), words(second), marks());
+    let held = held.unwrap().change;
+    assert_eq!(store.ask("lamps", "L1").unwrap(), ask);
+
+    let refused = store.answer("lamps", "L1", seen(first), words("Mine"), Some(marks()));
+    assert_eq!(refused.unwrap_err().code, "stored_changed");
+    let picks = store.answer("lamps", "L1", seen(held), pick("Tin"), Some(marks()));
+    assert_eq!(picks.unwrap_err().code, "bad_ask");
+    assert_eq!(store.ask("lamps", "L1").unwrap(), ask);
+
+    // So with the stored ones: L2's has a new round.
+    let two = store.post("lamps", draft("Which wick?"), None).unwrap();
+    let wick = store.store_answer("lamps", "L2", saw(&two), pick("Oak"), Vec::new());
+    let next = store
+        .post("lamps", draft("Which ash?"), Some("L2"))
+        .unwrap();
+    let of = |id: &str, change| ahjo_desk_model::StoredRef {
+        desk: "lamps".into(),
+        id: id.into(),
+        change,
+    };
+    let both = [of("L1", held), of("L2", wick.unwrap().change)];
+    let done = store.send_stored(&both, None, false).unwrap();
+    assert_eq!((done.sent.len(), done.refused.len()), (1, 1));
+    assert_eq!(store.ask("lamps", "L2").unwrap(), next);
+    let now = store.ask("lamps", "L1").unwrap().now;
+    assert_eq!(now.marks.len(), 1);
+    assert_eq!(now.answer.unwrap().comment, second);
+}
+
 #[test]
 fn a_stored_answer_is_overwritten_and_goes_when_its_ask_is_answered_at_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -688,7 +764,9 @@ fn a_stored_answer_is_overwritten_and_goes_when_its_ask_is_answered_at_once() {
             stored: seen,
             ..saw(&ask)
         };
-        let refused = store.answer("lamps", "L1", seen, pick("Oak")).unwrap_err();
+        let refused = store
+            .answer("lamps", "L1", seen, pick("Oak"), None)
+            .unwrap_err();
         assert_eq!(refused.code, "stored_changed");
     }
     assert_eq!(
@@ -709,7 +787,9 @@ fn a_stored_answer_is_overwritten_and_goes_when_its_ask_is_answered_at_once() {
         stored: second.change,
         ..saw(&ask)
     };
-    store.answer("lamps", "L1", seen, pick("Oak")).unwrap();
+    store
+        .answer("lamps", "L1", seen, pick("Oak"), None)
+        .unwrap();
     assert!(store.stored("lamps").unwrap().is_empty());
     let done = store.send_stored(&[of(&second)], None, false).unwrap();
     assert_eq!((done.sent.len(), done.refused.len()), (0, 0));

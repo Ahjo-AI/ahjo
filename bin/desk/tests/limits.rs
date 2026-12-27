@@ -123,7 +123,7 @@ fn fill(data: &Path, desks: usize, asks: usize) {
                     answers: BTreeMap::new(),
                     attachments: Vec::new(),
                 };
-                (store.answer(&key, &ask.id, Seen::default(), answer)).unwrap();
+                (store.answer(&key, &ask.id, Seen::default(), answer, None)).unwrap();
             }
         }
     }
@@ -168,6 +168,7 @@ fn answer(desk: &str, id: &str, n: usize, comment: &str) -> AskAnswer {
         comment: comment.into(),
         answers: BTreeMap::new(),
         attachments: Vec::new(),
+        marks: None,
         via: None,
     }
 }

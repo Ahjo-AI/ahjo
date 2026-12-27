@@ -740,6 +740,7 @@ async fn answer(args: Args) -> Result<(), Failed> {
             comment: args.value("--comment").unwrap_or_default().to_owned(),
             answers: std::collections::BTreeMap::new(),
             attachments: Vec::new(),
+            marks: None,
             via: Some(COMMAND_LINE.into()),
         })
         .await?;

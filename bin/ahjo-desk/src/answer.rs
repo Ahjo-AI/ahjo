@@ -51,7 +51,8 @@ pub struct Draft {
     /// Which of them stand in a compared picture's place until it is sent,
     /// by the media id of that picture.
     pub stand_ins: BTreeMap<String, String>,
-    /// The stored answer it was begun on, by its change; 0 for none.
+    /// The stored answer it was begun on or chosen over, by its change; 0 for
+    /// none.
     pub on: i64,
 }
 

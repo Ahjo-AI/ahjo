@@ -232,6 +232,23 @@ impl DeskApp {
         ask.is_open() && draft.is_some_and(|draft| draft.on != stored.change)
     }
 
+    /// What he is writing is to take the place of the stored answer to `key`,
+    /// which he is shown.
+    fn keep_mine(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let (Some(ask), Some(stored)) = (self.ask(key), self.stored(key)) else {
+            return;
+        };
+        let (round, change) = (ask.round(), stored.change);
+        let (url, id) = self.at(key);
+        let at = (url, id, round);
+        if let Some(mine) = self.drafts.get_mut(&at) {
+            mine.on = change;
+            self.settle_refusal(&at);
+            self.drafts_changed = true;
+            cx.notify();
+        }
+    }
+
     /// Takes the stored answer to `key` in place of what he was writing.
     fn use_stored(&mut self, key: &Key, cx: &mut Context<Self>) {
         let Some(round) = self.ask(key).map(Ask::round) else {
@@ -242,6 +259,7 @@ impl DeskApp {
         let Some(mine) = self.drafts.remove(&at) else {
             return;
         };
+        self.settle_refusal(&at);
         self.drafts_changed = true;
         self.point_words(cx);
         let me = cx.weak_entity();
@@ -835,7 +853,7 @@ impl DeskApp {
         };
         let words = stored.words(ask);
         let files = self.sent_pictures(t, key.0, &said, cx);
-        let key = key.clone();
+        let (key, mine) = (key.clone(), key.clone());
         Some(
             div()
                 .debug_selector(|| "stored-beside".into())
@@ -870,7 +888,14 @@ impl DeskApp {
                                 .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
                                     app.unstore(&key, cx)
                                 }))
-                        }),
+                        })
+                        .children(is_open.then(|| {
+                            button(t, "keep-mine", "Keep mine", Kind::Quiet)
+                                .debug_selector(|| "keep-mine".into())
+                                .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+                                    app.keep_mine(&mine, cx)
+                                }))
+                        })),
                 )
                 .child(self.said_turn(t, &said, files, cx))
                 .into_any_element(),

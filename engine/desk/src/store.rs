@@ -220,15 +220,17 @@ impl Store {
         })
     }
 
-    /// Records the user's answer to an ask's current round. One given before
-    /// stays recorded, and this one stands. It takes the place of the stored
-    /// one they were shown.
+    /// Records the user's answer to an ask's current round, with `marks` in
+    /// place of those there when it brings its own. One given before stays
+    /// recorded, and this one stands. It takes the place of the stored one
+    /// they were shown.
     pub fn answer(
         &self,
         desk: &str,
         id: &str,
         seen: Seen,
         draft: DraftAnswer,
+        marks: Option<Vec<Mark>>,
     ) -> Result<Ask, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         // An answer that an agent records for the user is not what they
@@ -237,7 +239,7 @@ impl Store {
         let (ask, was_stored) = self.write(|tx| {
             let (key, ask) = read(tx, *desk_id, desk, id)?;
             seen.check(&ask)?;
-            let ask = send(tx, *desk_id, desk, key, ask, draft, None)?;
+            let ask = send(tx, *desk_id, desk, key, ask, draft, marks)?;
             if is_the_users {
                 stored::check_seen(tx, key, id, seen)?;
             }

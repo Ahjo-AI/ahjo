@@ -183,42 +183,28 @@ impl<'a> At<'a> {
         Ok(self.now(ask))
     }
 
-    pub async fn save_marks(
-        self,
-        id: String,
-        round: u32,
-        marks: &[model::Mark],
-        revision: u64,
-    ) -> Result<Ask, Error> {
-        let marks = wire_marks(marks)?;
-        let asked = wire::AskMark {
-            desk: self.desk(),
-            id,
-            round: round.into(),
-            revision: i64::try_from(revision).ok(),
-            marks,
-        };
-        Ok(self.now(self.call(&asked).await?))
-    }
-
     pub async fn answer(
         self,
         id: String,
         payload: serde_json::Value,
         stored: i64,
+        marks: Option<(&[model::Mark], u64)>,
     ) -> Result<Ask, Error> {
+        let revision = marks.and_then(|(_, revision)| i64::try_from(revision).ok());
+        let marks = marks.map(|(marks, _)| wire_marks(marks)).transpose()?;
         let (said, attachments) = said(payload)?;
         let asked = wire::AskAnswer {
             desk: self.desk(),
             id,
             round: said.round,
-            revision: None,
+            revision,
             stored,
             verdict: said.verdict,
             options: said.options,
             comment: said.comment,
             answers: said.answers,
             attachments,
+            marks,
             via: None,
         };
         Ok(self.now(self.call(&asked).await?))

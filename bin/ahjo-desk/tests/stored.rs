@@ -7,8 +7,8 @@ mod support;
 
 use ahjo_app_desk::app::DeskApp;
 use ahjo_desk_contract::{
-    AskEnd, Draft, End, Status, StoredDiscuss, StoredList, StoredRef, StoredSave, StoredSend,
-    Verdict,
+    AskEnd, Draft, DraftDoc, End, Status, StoredDiscuss, StoredList, StoredRef, StoredSave,
+    StoredSend, Verdict,
 };
 use gpui::{Entity, VisualTestContext};
 use home::{Server, open, show, titled};
@@ -324,11 +324,118 @@ fn what_was_stored_elsewhere_since_is_shown_before_it_is_replaced(cx: &mut gpui:
     until_the_others(&one, cx);
     assert_eq!(server.ask("lamps", "L1").now.status, Status::Open);
     assert_eq!(words(&one, cx), "Oak, or ash, or elm");
-    // He has seen it now, and sends his own all the same.
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The other's was read before he pressed, and he presses twice: it still
+/// takes his choice of his own to put it in the other's place.
+#[gpui::test]
+fn only_keeping_his_own_puts_it_in_place_of_what_was_stored_elsewhere(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = scratch("stored-keep");
+    let server = asked(&dir, &["Which wood?", "Which wick?"]);
+    let (one, cx) = open(&server, None, &dir, cx);
+    store(&one, cx, "L1", "Oak");
+    open_stored(&one, cx, "L1");
+    cx.simulate_input(", or ash");
+    let elsewhere = |cx: &mut VisualTestContext, words: &str| {
+        store_elsewhere(&server, words, stored_change(&server));
+        let change = stored_change(&server);
+        one.update(cx, |a, cx| a.refresh_all(cx));
+        until(cx, "the other's to be read", |cx| {
+            one.read_with(cx, |a, _| {
+                let key = a.stored_asks().into_iter().find(|key| key.1 == "L1");
+                key.is_some_and(|key| a.stored(&key).unwrap().change == change)
+            })
+        });
+        assert!(cx.debug_bounds("keep-mine").is_some());
+    };
+    let refused_twice = |cx: &mut VisualTestContext, key: &'static str, theirs: &str| {
+        for _ in 0..2 {
+            press(cx, key);
+            until_the_others(&one, cx);
+            assert_eq!(on_the_desk(&server), [("L1".into(), theirs.into())]);
+            assert_eq!(server.ask("lamps", "L1").now.status, Status::Open);
+            assert_eq!(words(&one, cx), "Oak, or ash");
+        }
+    };
+    elsewhere(cx, "Elm");
+    refused_twice(cx, "ctrl-s", "Elm");
+    refused_twice(cx, "ctrl-enter", "Elm");
+
+    click(cx, "keep-mine");
+    assert!(cx.debug_bounds("keep-mine").is_none());
+    one.read_with(cx, |a, _| {
+        let key = a.current.clone().unwrap();
+        assert_eq!(a.refusal(key.0, a.ask(&key).unwrap()), None);
+    });
+    // Yet another was not the one he chose his own over.
+    elsewhere(cx, "Beech");
+    refused_twice(cx, "ctrl-s", "Beech");
+    click(cx, "keep-mine");
+    press(cx, "ctrl-s");
+    until(cx, "his", |_| {
+        on_the_desk(&server) == [("L1".into(), "Oak, or ash".into())]
+    });
+
+    until(cx, "it to be stored", |cx| stored(&one, cx) == ["L1"]);
+    open_stored(&one, cx, "L1");
+    cx.simulate_input(", or elm");
+    elsewhere(cx, "Birch");
+    click(cx, "keep-mine");
     press(cx, "ctrl-enter");
+    undo_runs_out(cx);
     until(cx, "it to go", |_| on_the_desk(&server).is_empty());
     let said = server.ask("lamps", "L1").now.answer.unwrap().comment;
     assert_eq!(said, "Oak, or ash, or elm");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A mark on the ask is for its agent to see: one the desk refuses to take
+/// with its answer is not there.
+#[gpui::test]
+fn marks_go_with_their_answer_or_stay_with_him(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-marks");
+    let server = asked(&dir, &[]);
+    let text = "The gate is oak.";
+    let paper = Draft {
+        kind: Some("look".into()),
+        doc: Some(DraftDoc {
+            name: Some("gate.md".into()),
+            text: Some(text.into()),
+            ..DraftDoc::default()
+        }),
+        ..by_the_maker("Which wood?")
+    };
+    server.post("lamps", None, paper);
+    let (one, cx) = open(&server, None, &dir, cx);
+    until(cx, "the ask", |cx| {
+        one.read_with(cx, |a, _| a.queue().len() == 1)
+    });
+    show(&one, cx, "L1");
+    one.update(cx, |a, cx| {
+        a.press_text(6, cx);
+        a.release_text(cx);
+    });
+    cx.simulate_keystrokes("n");
+    cx.run_until_parked();
+    cx.simulate_input("Say which oak");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    store_elsewhere(&server, "Elm", 0);
+    click(cx, "again");
+    until_the_others(&one, cx);
+    let now = server.ask("lamps", "L1").now;
+    assert_eq!((now.status, now.marks.len()), (Status::Open, 0));
+    one.read_with(cx, |a, _| assert_eq!(a.marks().len(), 1, "it is still his"));
+
+    click(cx, "keep-mine");
+    click(cx, "again");
+    undo_runs_out(cx);
+    until(cx, "it to go", |_| on_the_desk(&server).is_empty());
+    let now = server.ask("lamps", "L1").now;
+    assert_eq!((now.status, now.marks.len()), (Status::Answered, 1));
     let _ = std::fs::remove_dir_all(dir);
 }
 

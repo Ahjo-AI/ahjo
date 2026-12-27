@@ -8,16 +8,16 @@ const draft = id => JSON.parse(kept.get(draftKey(id, 1)));
 // The desk as it is, and calls that wait until they are let on.
 const desk = {L1: ask('L1', 1, [pin('a'), pin('b')]), L2: ask('L2', 1)};
 const log = [], held = [];
-let isHeld = false;
+let isHeld = false, isRefused = false;
 call = async (command, asked) => {
   log.push(command);
   if (isHeld && command === 'ask_mark') await new Promise((on, off) => held.push({on, off}));
   if (command === 'ask_list') return {asks: [], change: 0};
-  if (command === 'ask_answer') return {};
   const now = desk[asked.id];
   if (command === 'ask_show') return structuredClone(now);
-  if (asked.revision !== now.revision) throw Object.assign(Error('changed'), {code: 'ask_changed'});
-  return structuredClone(desk[asked.id] = {...now, revision: now.revision + 1, marks: structuredClone(asked.marks)});
+  if (asked.marks && asked.revision !== now.revision) throw Object.assign(Error('changed'), {code: 'ask_changed'});
+  if (command === 'ask_answer' && isRefused) throw Error('refused');
+  return structuredClone(desk[asked.id] = {...now, revision: now.revision + 1, marks: structuredClone(asked.marks || now.marks), isAnswered: command === 'ask_answer'});
 };
 const mark = marks => { state.marks = marks; state.dirty = true; saveDraft(); };
 await openAsk('L1');
@@ -30,19 +30,20 @@ assert.same(texts(desk.L1.marks), ['a there', 'c', 'd']);
 assert.same(texts(state.marks), ['a there', 'c', 'd']);
 assert.equal(state.dirty, false);
 
-// A mark made while others are being saved is saved before the answer goes.
-isHeld = true;
+// The answer takes its marks with it in one request, beside those made elsewhere meanwhile. Refused, neither is on the ask, and the marks are still here to send.
+desk.L1 = ask('L1', desk.L1.revision + 1, [...desk.L1.marks, pin('x')]);
 mark([...state.marks, pin('e')]);
 nodes['#reply'] = {...node(), value: ''};
 log.length = 0;
-const answering = answer('accept');
-await turns();
-mark([...state.marks, pin('f')]);
-isHeld = false;
-held.shift().on();
-await answering;
-assert.same(log.filter(c => c !== 'ask_list'), ['ask_mark', 'ask_mark', 'ask_answer']);
-assert.same(texts(desk.L1.marks).slice(-2), ['e', 'f']);
+const had = desk.L1;
+isRefused = true;
+await answer('accept');
+assert.same([desk.L1 === had, state.dirty, texts(state.marks).includes('e')], [true, true, true]);
+isRefused = false;
+await answer('accept');
+assert.equal(log.includes('ask_mark'), false);
+assert.same(texts(desk.L1.marks), ['a there', 'c', 'd', 'x', 'e']);
+assert.equal(desk.L1.isAnswered, true);
 
 // Saved or not once another ask is open, it is the first one's draft that says so.
 for (const isSaved of [true, false]) {

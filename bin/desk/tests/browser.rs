@@ -35,6 +35,7 @@ fn answer(attachments: Vec<Copied>) -> AskAnswer {
         comment: String::new(),
         answers: Default::default(),
         attachments,
+        marks: None,
         via: None,
     }
 }

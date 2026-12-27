@@ -249,6 +249,14 @@ function useStored(a) {
   state.files.delete(key);
   showAsk(a, false);
 }
+// What is being written is to take the place of the stored answer that is shown.
+function keepMine(a) {
+  state.from = state.stored.get(a.id)?.change || 0;
+  // It is no longer what the ask opened with, so it is a draft whatever it says.
+  state.clean = null;
+  saveDraft();
+  renderStoredOn(a);
+}
 function closeDiscuss() { $('#discuss').hidden = true; }
 // The page cannot see what runs, so it offers the sessions that asked here; a Desk app tells the one chosen.
 async function openDiscuss() {
@@ -549,7 +557,7 @@ function storedHTML(a) {
   const isElsewhere = a.status === 'open' && a.id === state.id && it.change !== state.from;
   const picks = [...(it.answer.options || []), ...Object.values(it.answer.answers || {}).map(g => g.pick)].filter(Boolean).join(', ');
   const says = a.status === 'open' && !isElsewhere ? '' : [picks, storedWords(it)].filter(Boolean).map(words => `<p>${esc(words)}</p>`).join('');
-  return `<div class="stored-on"><b>${isElsewhere ? 'Stored elsewhere since you began yours' : 'Stored, not sent'}</b> ${isElsewhere ? '<button id="use-stored" class="link">Use this one</button>' : '<button id="drop-stored" class="link">Drop</button>'}${it.refused ? `<p class="why-not">${esc(it.refused)}</p>` : ''}${says}</div>`;
+  return `<div class="stored-on"><b>${isElsewhere ? 'Stored elsewhere since you began yours' : 'Stored, not sent'}</b>${isElsewhere ? '<button id="use-stored" class="link">Use this one</button><button id="keep-mine" class="link">Keep mine</button>' : '<button id="drop-stored" class="link">Drop</button>'}${it.refused ? `<p class="why-not">${esc(it.refused)}</p>` : ''}${says}</div>`;
 }
 
 // Without drawing what is being written again.
@@ -557,6 +565,7 @@ function renderStoredOn(a) {
   $('#stored-on').innerHTML = storedHTML(a);
   $('#drop-stored')?.addEventListener('click', () => dropStored(a.id));
   $('#use-stored')?.addEventListener('click', () => useStored(a));
+  $('#keep-mine')?.addEventListener('click', () => keepMine(a));
 }
 
 function renderEmpty() {
@@ -948,7 +957,7 @@ function roundHistory(a) {
 // ---- Answering ----
 // Says that an answer is saved once the desk has said so, and keeps every word when it has not.
 async function answer(verdict, isStored = false) {
-  const round = state.round, id = state.id, key = draftKey(), comment = $('#reply').value.trim(), a = current();
+  const round = state.round, id = state.id, from = state.from, key = draftKey(), comment = $('#reply').value.trim(), a = current();
   if (verdict === 'send back' && !comment && !(a?.doc && textMarks().length) && !(a?.kind === 'completion' && state.marks.length)) {
     const r = $('#reply');
     r.focus();
@@ -967,12 +976,14 @@ async function answer(verdict, isStored = false) {
   $('.ask').inert = true;
   $$('#dock button, #files button, #files input').forEach(b => b.disabled = true);
   try {
-    // Marks saved on the ask are for its agent to see: stored ones stay with the answer.
-    if (!isStored) await persistMarks();
-    const attachments = await sendFiles(list), said = {id, round, verdict, options, comment, answers, attachments, stored: state.stored.get(id)?.change || 0};
-    if (isStored) state.stored.set(id, await call('stored_save', {...said, marks: sentMarks(state.marks, a)}));
+    // Those a comment is taking with it are settled first.
+    while (markPromise) await markPromise.catch(() => {});
+    const {marks, base, dirty} = structuredClone(isShown(key) ? {marks: state.marks, base: state.base, dirty: state.dirty} : readDraft(key) || {marks: a.marks});
+    const attachments = await sendFiles(list), said = {id, round, verdict, options, comment, answers, attachments, stored: from};
+    // Marks on the ask are for its agent to see: stored ones stay with the answer, and those sent go in its one request.
+    if (isStored) state.stored.set(id, await call('stored_save', {...said, marks: sentMarks(marks, a)}));
     else {
-      await call('ask_answer', {...said, via: HERE});
+      await sendAnswer(a, said, dirty ? marks : null, base);
       state.stored.delete(id);
     }
   } catch (e) {
@@ -1000,17 +1011,21 @@ async function answer(verdict, isStored = false) {
   if (state.archive) await openAsk(id);
   else await openNext(next);
 }
+// The marks go with the answer when they are not those the ask has.
+function sendAnswer(a, said, marks, base) {
+  const given = {...said, via: HERE};
+  return marks ? markAsk(a, marks, JSON.parse(base), 'ask_answer', given) : call('ask_answer', given);
+}
 // Closes the work a notice tells of once that can no longer be undone. One the desk refuses waits again, with all that was written on it.
 async function closeWork(a, comment) {
-  const id = a.id, round = state.round, key = draftKey(), list = files(), base = JSON.parse(state.base);
+  const id = a.id, round = state.round, key = draftKey(), list = files(), base = state.base;
   const marks = state.dirty ? structuredClone(state.marks) : null;
   const order = visible().map(a => a.id);
   const back = () => { state.closing.delete(id); renderInbox(); };
   offerUndo('Work closed.', async () => {
     try {
-      if (marks) await markAsk(a, marks, base);
       const attachments = await sendFiles(list);
-      await call('ask_answer', {id, round, verdict: 'close work', options: [], comment, answers: {}, attachments, via: HERE});
+      await sendAnswer(a, {id, round, verdict: 'close work', options: [], comment, answers: {}, attachments}, marks, base);
       dropDrafts(id, round);
       state.files.delete(key);
       await refresh().catch(() => { state.asks = state.asks.map(a => a.id === id ? {...a, status: 'answered'} : a); });
@@ -1124,12 +1139,12 @@ function merged(base, there, here) {
   return [...there.filter(m => own.has(m.id) || !was.has(m.id)).map(m => own.has(m.id) && isMine(m) ? here.find(x => x.id === m.id) : m),
     ...here.filter(m => !now.has(m.id) && isMine(m))];
 }
-// Saves the marks of the round that is shown. Until an answer or a comment goes with them they are only in its draft, as its words are: on the ask its agent would see them.
-async function markAsk(a, marks, base) {
+// Puts marks on the round of `a`, with the answer or alone. Until an answer or a comment goes with them they are only in its draft, as its words are: on the ask its agent would see them.
+async function markAsk(a, marks, base, command = 'ask_mark', answer = {}) {
   const id = a.id, round = a.round || 1;
   for (let revision = a.revision, tries = 0; ; tries++) {
     try {
-      return askOf(await call('ask_mark', {id, round, revision, marks: sentMarks(marks, a)}));
+      return askOf(await call(command, {...answer, id, round, revision, marks: sentMarks(marks, a)}));
     } catch (e) {
       if (e.code !== 'ask_changed' || tries === 3) throw e;
       const now = await read(id);

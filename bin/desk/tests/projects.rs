@@ -470,6 +470,7 @@ fn a_hands_job_is_in_the_work_folder_and_only_done_answers_it() {
         comment: "no licence".into(),
         answers: std::collections::BTreeMap::new(),
         attachments: Vec::new(),
+        marks: None,
         via: None,
     };
     let refused = home.call(&answer("Q1", Verdict::Accept)).unwrap_err();

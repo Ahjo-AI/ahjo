@@ -763,6 +763,7 @@ fn a_grilling_round_is_answered_question_by_question() {
             comment: String::new(),
             answers: serde_json::from_value(answers).unwrap(),
             attachments: Vec::new(),
+            marks: None,
             via: None,
         })
     };

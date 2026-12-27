@@ -84,9 +84,10 @@ struct Answer {
     draft: DraftKey,
     revision: u64,
     marks: Vec<model::Mark>,
-    /// The stored answer he was shown, by its change; 0 for none.
+    /// The stored answer it began on or he chose it over, by its change; 0
+    /// for none.
     stored: i64,
-    /// His marks differ from the desk's, so they go first.
+    /// His marks differ from the desk's, so they go with it.
     changed: bool,
     payload: serde_json::Value,
     way: Way,
@@ -218,7 +219,7 @@ impl DeskApp {
         };
         let answer = Answer {
             changed: draft.marks.as_ref().is_some_and(|m| *m != ask.marks),
-            stored: self.stored(&key).map_or(0, |it| it.change),
+            stored: draft.on,
             key,
             draft: at,
             revision: ask.revision,
@@ -461,11 +462,8 @@ impl DeskApp {
                     let now = desk::store_answer(base, id, payload, &marks, stored).await;
                     return now.map(Box::new).map(Now::Stored);
                 }
-                if changed {
-                    let (base, id) = (base.clone(), id.clone());
-                    desk::save_marks(base, id, round, &marks, revision).await?;
-                }
-                desk::answer(base, id, payload, stored)
+                let marks = changed.then_some((&*marks, revision));
+                desk::answer(base, id, payload, stored, marks)
                     .await
                     .map(Box::new)
                     .map(Now::Ask)
@@ -769,6 +767,11 @@ impl DeskApp {
     pub fn refusal(&self, d: usize, ask: &Ask) -> Option<&str> {
         let at: DraftKey = (self.desks[d].place.url.clone(), ask.id.clone(), ask.round());
         self.outgoing.refused.get(&at).map(String::as_str)
+    }
+
+    /// He settled what the desk refused his answer for.
+    pub(crate) fn settle_refusal(&mut self, at: &DraftKey) {
+        self.outgoing.refused.remove(at);
     }
 
     /// Opens his last answer as the desk keeps it.

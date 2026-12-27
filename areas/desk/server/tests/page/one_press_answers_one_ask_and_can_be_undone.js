@@ -30,12 +30,15 @@ assert.same([state.id, nodes['#reply'].value, isUnsafe()], ['L1', 'Well lit', fa
 
 // The next one closed lets the first go; one the desk refuses waits again.
 await answer('close work');
+Object.assign(state, {marks: [{id: 'a', kind: 'pin', media: 'm1', points: [[0, 0]]}], dirty: true});
 await answer('close work');
 await turns();
 assert.same(did('ask_answer').map(it => [it.id, it.verdict, it.comment]), [['L1', 'close work', 'Well lit']]);
 refuses = 'the desk is away';
 await letGo();
 assert.match(said.pop(), /L2 is not closed: the desk is away/);
+// Its marks were in the one request that was refused.
+assert.same([did('ask_mark').length, did('ask_answer').pop().marks.length], [0, 1]);
 assert.same(visible().map(a => a.id), ['L3', 'L2']);
 refuses = null;
 

@@ -583,6 +583,7 @@ fn answered(id: &str, via: &str) -> AskAnswer {
         comment: "Oak".into(),
         answers: BTreeMap::new(),
         attachments: vec![],
+        marks: None,
         via: Some(via.into()),
     }
 }

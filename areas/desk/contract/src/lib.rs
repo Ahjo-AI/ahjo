@@ -419,6 +419,9 @@ pub struct AskAnswer {
     /// Files sent to [`ATTACHED_PATH`] first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Copied>,
+    /// What the user marked, all of it, in place of the marks there: recorded with the answer, or refused with it. Left out, those there stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<Vec<Mark>>,
     /// What the user answers in, such as `the browser page`. It is shown with the answer, and a Desk app then tells the session that asked. Only the Desk app leaves it out, and tells the session itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
