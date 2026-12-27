@@ -125,7 +125,7 @@ fn coordinator_stopped(event: &RunEvent) -> bool {
 /// Whether the step started at `index` never produced its output because the
 /// coordinator stopped, so the run started it again: a run reaches the same
 /// limits wherever a restart falls.
-fn cut_short_by_restart(events: &[RunEvent], index: usize) -> bool {
+pub(crate) fn cut_short_by_restart(events: &[RunEvent], index: usize) -> bool {
     let node = &events[index].card_id;
     let mut interrupted = false;
     for event in &events[index + 1..] {

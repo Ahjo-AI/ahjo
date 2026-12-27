@@ -190,19 +190,19 @@ impl Coordinator {
             .filter(|dispatch| !crate::run_open_dispatch::failed_completion(&events, dispatch))
             .collect();
         let pending = pending_capture(&events);
-        // A command the crash cut short may have done half its work:
-        // running it again is a person's call, so no resume follows.
-        let command = (!finalizing && recovery_error.is_none())
-            .then(|| crate::command_step::cut_short(&relay, &events))
+        let working = !finalizing && recovery_error.is_none();
+        // What a command started outlived the crash: stop it, so the next
+        // attempt never runs beside it.
+        let killed = working && crate::command_step::stop_left_running(&relay, &events);
+        // One the restarts keep cutting short waits for a person.
+        let command = working
+            .then(|| crate::command_step::cut_too_often(&relay, &events))
             .flatten();
-        // What the command started outlived the crash: stop it, so a
-        // resumed attempt never runs beside it.
-        let killed = command.is_some() && crate::command_step::stop_left_running(&relay, &events);
         let refused = refused.filter(|_| !finalizing);
         let restarted = recovery_error.is_none() && command.is_none();
         if let Some(refused) = &refused {
             let mut data = serde_json::json!({"open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>(),"pending_output":pending}).as_object().unwrap().clone();
-            if let Some(step) = command {
+            if let Some((step, _)) = command {
                 data.insert("blocked_card_id".into(), step.into());
             }
             if killed {
@@ -226,17 +226,12 @@ impl Coordinator {
             publication_error_code(error)
         } else if finalizing {
             "run_finalization_interrupted"
-        } else if command.is_some() {
-            "command_interrupted"
         } else {
             "coordinator_interrupted"
         };
         let reason = match (&recovery_error, &command) {
             (Some(error), _) => error.clone(),
-            (None, Some(step)) => format!(
-                "Ahjo stopped before it kept the result of step {:?}'s command, which may have done some or all of its work. Check what it did before you resume: that runs it again from the start",
-                relay.card_name(step)
-            ),
+            (None, Some((_, why))) => why.clone(),
             (None, None) if open.is_empty() => {
                 "Ahjo restarted between steps; resume to continue".into()
             }
@@ -246,7 +241,7 @@ impl Coordinator {
             self.append(id, interrupted_error(&open))?;
         }
         let mut data = serde_json::json!({"code":code,"reason":reason,"resume_allowed":true,"resume_policy":"explicit","open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>(),"pending_output":pending}).as_object().unwrap().clone();
-        if let Some(step) = command {
+        if let Some((step, _)) = command {
             data.insert("blocked_card_id".into(), step.into());
         }
         if killed {

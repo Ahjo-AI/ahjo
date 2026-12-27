@@ -8,6 +8,14 @@ use std::{
     sync::{Arc, MutexGuard},
 };
 
+/// Who resumes a run whose quota is back.
+pub(crate) const QUOTA_BACK: &str = "ahjo:quota";
+
+/// Whether Ahjo itself resumed the run, rather than a person or an agent.
+pub(crate) fn by_ahjo(actor: &str) -> bool {
+    [crate::run_recovery::RESTART, QUOTA_BACK].contains(&actor)
+}
+
 impl Coordinator {
     /// Waits for the worker of a run that is recorded as blocked, which has
     /// only its own end left to do: whoever read the block may resume at once.

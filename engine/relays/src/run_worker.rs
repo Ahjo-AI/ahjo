@@ -68,12 +68,11 @@ pub fn execute(
         // The next node takes the run up again by itself (policy
         // `restart`) only when this block names every seat left working.
         // An abort the shutdown overtook stays the user's to finish.
-        // A command the shutdown stopped may have done half its work, so
-        // running it again is a person's call.
+        // So does a command the shutdowns keep cutting short.
         let command = events
             .as_deref()
             .ok()
-            .and_then(|events| crate::command_step::cut_short(&relay, events));
+            .and_then(|events| crate::command_step::cut_too_often(&relay, events));
         let (policy, reason) = if !aborted_by.is_empty() {
             (
                 "explicit",
@@ -84,14 +83,8 @@ pub fn execute(
                 "explicit",
                 "Ahjo shut down while the run was going and could not read which seats were working; resume to continue".to_owned(),
             )
-        } else if let Some(step) = &command {
-            (
-                "explicit",
-                format!(
-                    "Ahjo shut down while step {:?} ran its command, and stopped it; it may have done part of its work. Check what it did before you resume: that runs it again from the start",
-                    relay.card_name(step)
-                ),
-            )
+        } else if let Some((_, why)) = &command {
+            ("explicit", why.clone())
         } else {
             (
                 "restart",
@@ -102,7 +95,7 @@ pub fn execute(
         if !aborted_by.is_empty() {
             data.insert("aborted_by".into(), aborted_by.clone().into());
         }
-        if let Some(step) = command {
+        if let Some((step, _)) = command {
             data.insert("blocked_card_id".into(), step.into());
         }
         if let Err(e) = c.append(

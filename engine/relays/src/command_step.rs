@@ -23,13 +23,13 @@
 //! what it started lives on: `command_started` records the group and when
 //! its leader started, before the command runs its first word ([`held`]),
 //! and the next node kills what is left of that group
-//! before it blocks the run ([`stop_left_running`]), so a resumed attempt
-//! never overlaps the one cut short. Elsewhere than Linux the next node
-//! cannot tell the group is still the command's, and leaves it. A command a
-//! stop or crash cut short does not run again by itself, for it may have
-//! done half of something, such as posting: the run blocks until a person
-//! resumes it, which runs the command again as a new attempt
-//! ([`cut_short`]).
+//! before it takes the run up again ([`stop_left_running`]), so a new
+//! attempt never overlaps the one cut short. Elsewhere than Linux the next
+//! node cannot tell the group is still the command's, and leaves it. A
+//! command a stop or crash cut short runs again from the start, as a new
+//! attempt, once the node is back; one cut short [`CUTS`] times in a row
+//! waits for a person, for its run may never outlast the next restart
+//! ([`cut_too_often`]).
 
 use crate::coordinator::Control;
 use crate::run_worker::{append_live, event};
@@ -586,9 +586,32 @@ fn cut_short_start<'a>(relay: &Relay, events: &'a [RunEvent]) -> Option<&'a RunE
     })
 }
 
-/// The id of the command step a stop or crash of the node cut short.
-pub(crate) fn cut_short(relay: &Relay, events: &[RunEvent]) -> Option<String> {
-    cut_short_start(relay, events).map(|started| started.card_id.clone())
+/// How many times in a row a restart may cut a command short before its run
+/// waits for a person.
+const CUTS: usize = 3;
+
+/// The command step a stop or crash of the node cut short, once that has
+/// happened [`CUTS`] times in a row since a person last resumed the run: its
+/// id, and why the run waits.
+pub(crate) fn cut_too_often(relay: &Relay, events: &[RunEvent]) -> Option<(String, String)> {
+    let step = &cut_short_start(relay, events)?.card_id;
+    let resumed = events
+        .iter()
+        .rposition(|e| e.kind == "run_resumed" && !crate::run_resume::by_ahjo(&e.actor));
+    let starts = (resumed.unwrap_or(0)..events.len())
+        .rev()
+        .filter(|&at| events[at].kind == "card_started" && &events[at].card_id == step);
+    // The latest is the one cut short now.
+    let earlier = starts
+        .skip(1)
+        .take_while(|&at| crate::limits::cut_short_by_restart(events, at));
+    (1 + earlier.count() >= CUTS).then(|| {
+        let reason = format!(
+            "Ahjo stopped {CUTS} times in a row while step {:?} ran its command, so it was not started again. Resume to run it again from the start",
+            relay.card_name(step)
+        );
+        (step.clone(), reason)
+    })
 }
 
 /// Kills what is left of the process group of the command a crash cut

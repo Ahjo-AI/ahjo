@@ -1,8 +1,8 @@
 //! A command step's command as the coordinator runs it: in the step's
 //! folder with the inputs in its environment, within its timeout and Limit
-//! cards, its output capped, and cut short by a stop or a crash of the node
-//! without running again until a person says so. The executor refuses
-//! every seat: only the coordinator runs a command.
+//! cards, its output capped, and run again from the start by the next node
+//! when a stop or a crash cut it short. The executor refuses every seat:
+//! only the coordinator runs a command.
 #[allow(dead_code)]
 mod run_support;
 
@@ -328,43 +328,67 @@ fn resume(c: &Coordinator, id: &str) {
     .unwrap();
 }
 
+/// Stops the node while the run's command works, and gives the block it left.
+fn stopped(node: &Node, c: Coordinator, id: &str, starts: usize) -> RunProjection {
+    node.until(&node.root.0, id, "the command to start", |e| {
+        started(e).len() == starts
+    });
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+    c.run(id).unwrap()
+}
+
 #[test]
-fn a_command_the_node_stopped_runs_again_only_when_a_person_resumes() {
+fn a_command_the_node_stopped_runs_again_when_the_node_is_back() {
     let node = Node::new(&relay(WAITS, "", DONE));
     let c = node.open(&node.root.0);
     let go = node.folder.parent().unwrap().join("go");
     let id = node.start(&c, go.to_str().unwrap());
-    node.until(&node.root.0, &id, "the command to start", |e| {
-        !started(e).is_empty()
-    });
-    c.shutdown(Instant::now() + Duration::from_secs(10))
-        .unwrap();
-    let run = c.run(&id).unwrap();
-    assert_eq!(run.status, "blocked");
+    let run = stopped(&node, c, &id, 1);
     assert_eq!(run.block_code, "coordinator_shutdown");
-    assert_eq!(
-        run.resume_policy, "explicit",
-        "it may have done half its work"
-    );
+    assert_eq!(run.resume_policy, "restart");
     assert_eq!(
         ended(&node.events(&node.root.0, &id))[0].data["stopped"],
         "shutdown"
     );
-    drop(c);
 
-    // The next node leaves it to the user.
     std::fs::write(&go, "").unwrap();
     let c = node.open(&node.root.0);
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(c.run(&id).unwrap().status, "blocked");
-    assert_eq!(started(&node.events(&node.root.0, &id)).len(), 1);
-
-    resume(&c, &id);
     let run = node.settle(&c, &id);
     assert_eq!(run.status, "succeeded");
     let events = node.events(&node.root.0, &id);
     assert_eq!(started(&events).len(), 2);
     assert_eq!(started(&events)[1].attempt, 2);
+}
+
+#[test]
+fn a_command_cut_short_three_times_in_a_row_waits_for_a_person() {
+    let node = Node::new(&relay(WAITS, "", DONE));
+    let go = node.folder.parent().unwrap().join("go");
+    let c = node.open(&node.root.0);
+    let id = node.start(&c, go.to_str().unwrap());
+    let run = stopped(&node, c, &id, 1);
+    assert_eq!(run.resume_policy, "restart");
+    let run = stopped(&node, node.open(&node.root.0), &id, 2);
+    assert_eq!(run.resume_policy, "restart");
+    let run = stopped(&node, node.open(&node.root.0), &id, 3);
+    assert_eq!(run.resume_policy, "explicit");
+    let events = node.events(&node.root.0, &id);
+    let block = events.iter().rfind(|e| e.kind == "run_blocked").unwrap();
+    let reason = block.data["reason"].as_str().unwrap();
+    assert!(reason.contains("3 times in a row"), "{reason}");
+    assert_eq!(block.data["blocked_card_id"], "stp_run");
+
+    // The next node leaves it to the person, whose resume counts afresh.
+    let c = node.open(&node.root.0);
+    assert_eq!(c.run(&id).unwrap().status, "blocked");
+    assert_eq!(started(&node.events(&node.root.0, &id)).len(), 3);
+    resume(&c, &id);
+    let run = stopped(&node, c, &id, 4);
+    assert_eq!(run.resume_policy, "restart");
+    std::fs::write(&go, "").unwrap();
+    let c = node.open(&node.root.0);
+    assert_eq!(node.settle(&c, &id).status, "succeeded");
 }
 
 /// The first attempt leaves a child running in its group and names it in
@@ -373,7 +397,7 @@ const LEAVES_A_CHILD: &str = r#"if [ -e "$brief" ]; then echo went; exit 0; fi
 sleep 300 & echo $! > "$brief.new"; mv "$brief.new" "$brief"; wait"#;
 
 #[test]
-fn a_command_a_crash_cut_short_is_killed_and_waits_for_a_person() {
+fn a_command_a_crash_cut_short_is_killed_before_it_runs_again() {
     let node = Node::new(&relay(LEAVES_A_CHILD, "", DONE));
     let c = node.open(&node.root.0);
     let marker = node.folder.parent().unwrap().join("child");
@@ -407,14 +431,13 @@ fn a_command_a_crash_cut_short_is_killed_and_waits_for_a_person() {
     assert!(copied.success());
 
     let recovered = node.open(&crashed);
-    let run = recovered.run(&id).unwrap();
-    assert_eq!(run.status, "blocked");
-    assert_eq!(run.block_code, "command_interrupted");
-    assert_eq!(run.resume_policy, "explicit");
     let events = node.events(&crashed, &id);
     let blocked = events.iter().rfind(|e| e.kind == "run_blocked").unwrap();
+    assert_eq!(blocked.data["code"], "coordinator_interrupted");
     assert_eq!(blocked.data["command_group_killed"], true);
-    // What the command left running is gone before anyone can resume.
+    let run = node.settle(&recovered, &id);
+    assert_eq!(run.status, "succeeded");
+    // What the first attempt left running did not outlive the crash.
     let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(10));
     while alive(child) {
         assert!(
@@ -425,14 +448,6 @@ fn a_command_a_crash_cut_short_is_killed_and_waits_for_a_person() {
     }
     node.settle(&c, &id);
     drop(c);
-    std::thread::sleep(Duration::from_millis(200));
-    let events = node.events(&crashed, &id);
-    assert!(!events.iter().any(|e| e.kind == "run_resumed"));
-    assert_eq!(started(&events).len(), 1);
-
-    resume(&recovered, &id);
-    let run = node.settle(&recovered, &id);
-    assert_eq!(run.status, "succeeded");
     let attempts = recovered.attempts(&id, None).unwrap();
     let tries = &attempts.steps[0].attempts;
     assert_eq!(tries.len(), 2);
