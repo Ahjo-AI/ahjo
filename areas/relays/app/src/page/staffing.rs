@@ -213,11 +213,17 @@ impl RelaysPage {
     /// Every write's end calls this once `writing` is false: the picks made
     /// for a seat while it was in flight go on that seat, then what else was
     /// done meanwhile is written, then a card being left saves the rest of
-    /// its edits and closes.
+    /// its edits and closes, and what a link asked for meanwhile opens.
     pub(super) fn staff_picked_meanwhile(&mut self, cx: &mut Context<Self>) {
         self.write_staff_picked(cx);
         self.write_waiting(cx);
         self.go_on_leaving(cx);
+        // What a link asked for during the save opens now: the node may
+        // have told of the save before it answered, and tell no more.
+        let is_free = !self.writing && !self.editor.as_ref().is_some_and(|e| e.busy);
+        if self.wanted.is_some() && is_free && self.unsaved(cx).is_none() {
+            self.resolve_wanted(cx);
+        }
     }
     /// The next pick made for a seat goes on it as the last write left it.
     /// With no relay to write them on, the user is told they were not saved.

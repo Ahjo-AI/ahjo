@@ -497,6 +497,8 @@ struct Slow {
     is_held: AtomicBool,
     holds_edits: AtomicBool,
     refuses_places: AtomicBool,
+    /// An edit is answered only once the pages have long heard of it.
+    answers_late: AtomicBool,
     holds_from: AtomicUsize,
     waiting: AtomicUsize,
     /// The relay's own file, once the node has it.
@@ -527,7 +529,11 @@ impl Area for SlowArea {
                         if is_places && slow.refuses_places.load(Ordering::SeqCst) {
                             return Err(ahjo_core::Error::new("io", "The disk is full."));
                         }
-                        original(args).await
+                        let answer = original(args).await;
+                        if slow.answers_late.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                        answer
                     })
                 });
             }
@@ -1088,7 +1094,18 @@ fn refuse_move_before_wire(slow: &Arc<Slow>, cx: &mut VisualTestContext) {
 /// was refused is still said, with the relay it was on (ahjo-zmo5).
 #[gpui::test]
 fn a_refusal_stays_said_when_a_linked_relay_opens_by_itself(cx: &mut TestAppContext) {
+    linked_relay_opens(false, cx);
+}
+
+/// The node may tell the pages of a save before it answers it.
+#[gpui::test]
+fn a_linked_relay_opens_also_when_the_save_is_answered_late(cx: &mut TestAppContext) {
+    linked_relay_opens(true, cx);
+}
+
+fn linked_relay_opens(answers_late: bool, cx: &mut TestAppContext) {
     let slow = Arc::new(Slow::default());
+    slow.answers_late.store(answers_late, Ordering::SeqCst);
     let running = start_slow(&slow);
     add_other(&slow);
     let (shell, cx) = open_held_in(&slow, &running, cx);
