@@ -1263,3 +1263,38 @@ fn a_server_killed_while_it_commits_is_settled_by_the_next_or_by_repair() {
         holds(&home.git(&["log", "--format=%s"]), &["a change\nfirst\n"]);
     }
 }
+
+#[test]
+fn a_miss_keeps_every_lead_and_says_how_to_read_the_details() {
+    let (home, _serving) = filled(&[
+        ("self/one.md", "# Mast"),
+        ("self/two.md", "# Mast"),
+        ("self/three.md", "# Mast"),
+        ("self/four.md", "# Mast"),
+    ]);
+    let query = "mast qqqqqqqq zzzzzzzz";
+    let (out, err, code) = home.run(&["search", query, "--brief"]);
+    assert_eq!(code, 0);
+    assert_eq!(out.lines().count(), 4, "{out} {err}");
+    holds(&err, &["Nothing matches", "--limit 4"]);
+    let (all, warnings, code) = home.run(&["search", query, "--brief", "--limit", "4"]);
+    assert_eq!(code, 0);
+    holds(&warnings, &["Nothing matches"]);
+    assert_eq!(all.lines().count(), 4);
+    assert_eq!(
+        all.lines().take(3).collect::<Vec<_>>(),
+        out.lines().take(3).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        home.brain(&["search", query])
+            .matches("Weak match,")
+            .count(),
+        3
+    );
+    let json = home.json(&["search", query]);
+    assert_eq!(json["found"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        home.brain(&["search", "mast", "--brief"]).lines().count(),
+        4
+    );
+}

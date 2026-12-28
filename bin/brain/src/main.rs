@@ -32,6 +32,8 @@ usage:
   brain search WORDS [--COLLECTION|--expired] [--kind KIND] [--facet FACET] [--limit N] [--brief]
                                           the pages that hold the words, best first; in one
                                           folder at the top, such as --notes, or in the archive;
+                                          Among hits, exact page names follow numbered records.
+                                          With only weak leads, text shortens entries after the third.
                                           --brief: a line each, and what else is said on error output
   brain show PAGE [--section NAME]        a page, what it names and what names it; or only the section
                                           that brain search named, and how much of the page that is
@@ -493,7 +495,15 @@ async fn search(words: &[String]) -> Result<ExitCode, Failed> {
         "top": top,
     });
     used::tell(&brain, what);
-    let notes = show::of_search(&asked, &found);
+    let mut notes = show::of_search(&asked, &found);
+    let shorten =
+        !found.has_match && limit.is_none() && !args.has("--json") && found.found.len() > 3;
+    if shorten {
+        notes.push(format!(
+            "After the first 3 weak leads, only titles. Use --limit {} for details.",
+            found.found.len()
+        ));
+    }
     let is_brief = args.has("--brief");
     let mut lines = Vec::new();
     if is_brief && !args.has("--json") {
@@ -501,7 +511,13 @@ async fn search(words: &[String]) -> Result<ExitCode, Failed> {
     } else {
         lines.extend(notes);
     }
-    lines.extend((found.found.iter()).map(|one| show::found(one, is_brief)));
+    lines.extend(
+        found
+            .found
+            .iter()
+            .enumerate()
+            .map(|(at, one)| show::found(one, is_brief, shorten && at >= 3)),
+    );
     if args.has("--json") || !lines.is_empty() {
         print(&args, &found, lines.join("\n"))?;
     }

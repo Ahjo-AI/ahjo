@@ -218,7 +218,7 @@ pub fn of_search(asked: &str, found: &PagesFound) -> Vec<String> {
     notes
 }
 
-pub fn found(one: &FoundPage, is_brief: bool) -> String {
+pub fn found(one: &FoundPage, is_brief: bool, title_only: bool) -> String {
     let page = &one.page;
     let kind = match page.kind.as_str() {
         "" => &page.collection,
@@ -233,7 +233,12 @@ pub fn found(one: &FoundPage, is_brief: bool) -> String {
     };
     let (slug, path, said, until) = (&page.slug, &page.path, said(page), until(page));
     let changed = one.changed_on.as_ref();
-    if is_brief {
+    if is_brief || title_only {
+        let said = if title_only && !page.title.is_empty() {
+            &page.title
+        } else {
+            said
+        };
         let weak = if one.is_weak { "(weak) " } else { "" };
         let replaced = replaced.map_or_else(String::new, |replaced| format!(" ({replaced})"));
         let changed = changed.map_or_else(String::new, |day| format!(" (changed {day})"));

@@ -217,6 +217,13 @@ impl View {
             best.truncate(POOL);
             best = self.with_near(best, near, is_asked)?;
         }
+        // A page named in full comes before pages that mention it more often.
+        // Keep even short words here: "a" and "the" can be part of a name.
+        let slug = tokens(&asked.words).join("-");
+        if !is_named && let Some(at) = best.iter().position(|hit| hit.page.slug == slug) {
+            best[at].is_weak = false;
+            best[..=at].rotate_right(1);
+        }
         best.truncate(asked.limit.unwrap_or(LIMIT));
 
         let replaced_by = |page: &Page| {

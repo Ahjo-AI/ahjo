@@ -587,3 +587,26 @@ fn a_closed_brain_holds_its_index_open_no_more() {
         assert!(open.is_empty(), "{open:?} after {turn}");
     }
 }
+
+#[test]
+fn the_page_named_in_full_precedes_more_frequent_mentions_even_with_a_limit() {
+    let home = Home::new(&[
+        ("projects/project-raft.md", "# Plans\n\nProject raft.\n"),
+        (
+            "notes/other.md",
+            "# Project raft\n\nProject raft, project raft.\n",
+        ),
+    ]);
+    let brain = home.open();
+    for words in ["Project Raft", "project-raft"] {
+        let asked = Search {
+            words: words.into(),
+            limit: Some(1),
+            ..Search::default()
+        };
+        assert_eq!(
+            brain.search(&asked).unwrap().found[0].page.slug,
+            "project-raft"
+        );
+    }
+}
