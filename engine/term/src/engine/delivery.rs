@@ -1232,8 +1232,7 @@ impl Deliveries {
                 }
             }
             Step::Escaped if ok => {
-                let reads = lines.first().is_some_and(|pid| shell_reads(pid));
-                if reads && current.shell.is_some() {
+                if self.shell_reads() {
                     // It left since the last look; its shell has the Escape still.
                     let current = self.current.take().expect("a delivery in flight");
                     self.escaped.insert(current.pane);
@@ -1242,6 +1241,8 @@ impl Deliveries {
                     self.start_next(session, out, pending);
                     return None;
                 }
+                let reads = lines.first().is_some_and(|pid| shell_reads(pid));
+                let current = self.current.as_mut().expect("a delivery in flight");
                 current.put_in(session, self.has_pane_modes, reads, out, pending);
                 return None;
             }

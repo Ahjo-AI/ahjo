@@ -1454,8 +1454,8 @@ fn an_agent_that_quits_before_the_enter_is_offered_for(cx: &mut gpui::TestAppCon
     sends(&app, cx, "L1");
     let words = offered(&app, cx);
     assert!(words.contains("lamp-maker runs no agent now"), "{words}");
-    let stands = "The note may stand in lamp-maker: the text is in the pane, unsent";
-    assert!(words.contains(stands), "{words}");
+    let unsure = "The note may have reached lamp-maker: the text is in the pane, unsent";
+    assert!(words.contains(unsure), "{words}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

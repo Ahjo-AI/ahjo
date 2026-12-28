@@ -125,7 +125,7 @@ enum Tried {
     Unlisted,
     /// The node did not say.
     Away(Error),
-    /// It is gone, or its agent is; and why its note may stand there all the
+    /// It is gone, or its agent is; and why its note may have come there all the
     /// same, if it may.
     Gone(Whereto, Option<Error>),
     /// The note failed, and why the node did not say whether the session is
@@ -3504,7 +3504,7 @@ impl DeskApp {
     /// quit: the failure offers to send his answer to the live session that
     /// works on the ask's project's asks, or else to start one in the
     /// project's folder. One session per project: a live owner is offered first.
-    /// `unsure`: why the note may stand in `ask`'s session all the same.
+    /// `unsure`: why the note may have reached `ask`'s session all the same.
     fn offer(
         &mut self,
         d: usize,
@@ -3516,7 +3516,7 @@ impl DeskApp {
         let mut status = self.offered(d, ask, live, projects, agents, cx);
         if let Some(e) = unsure {
             let session = &ask.session;
-            let words = format!(". The note may stand in {session}: {}", e.message);
+            let words = format!(". The note may have reached {session}: {}", e.message);
             status.text.push_str(&words);
         }
         let at: DraftKey = (self.desks[d].place.url.clone(), ask.id.clone(), ask.round);
