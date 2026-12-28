@@ -114,6 +114,9 @@ pub enum Meets {
     /// As `Open`, and with Enter nothing goes in where the user has something
     /// half written. For what an agent or Ahjo itself sends.
     Composer,
+    /// As `Composer`, for an agent alone: nothing goes in where none runs, nor
+    /// into the shell it leaves.
+    Agent,
     /// One that may still be starting: the text waits until it is ready.
     Starting,
     /// The question that the text answers, always with Enter.
@@ -895,8 +898,10 @@ impl Hub {
             false => None,
         };
         // An empty text is a press of Enter, meant for what is there.
-        let spares = match meets {
-            Meets::Composer if enter && !text.is_empty() => kind_of(&self.foreground(pane).await?),
+        let sends_draft = enter && !text.is_empty();
+        let harness = match meets {
+            Meets::Composer if !sends_draft => None,
+            Meets::Composer | Meets::Agent => kind_of(&self.foreground(pane).await?),
             _ => None,
         };
         let delivering = match meets {
@@ -905,7 +910,15 @@ impl Hub {
                     .deliver_when_ready(own, text, enter, ahjo_term::engine::READY_WAIT)
                     .await
             }
-            Meets::Open | Meets::Composer => match spares {
+            Meets::Agent => {
+                let harness = harness.ok_or(ahjo_term::engine::HarnessGone)?;
+                let spares = sends_draft.then_some(harness);
+                server
+                    .engine
+                    .deliver_to_agent(own, text, enter, spares)
+                    .await
+            }
+            Meets::Open | Meets::Composer => match harness {
                 Some(harness) => {
                     (server.engine)
                         .deliver_sparing_draft(own, text, harness)

@@ -385,8 +385,9 @@ impl std::fmt::Display for Drafted {
 
 impl std::error::Error for Drafted {}
 
-/// The error of a brief whose harness exited before it went in: its shell
-/// is at its prompt again. Nothing was pasted.
+/// The error of a brief whose harness exited before it went in, or of a send
+/// for an agent alone that found none: the pane's shell is at its prompt.
+/// Nothing was pasted.
 #[derive(Debug)]
 pub struct HarnessGone;
 
@@ -430,6 +431,7 @@ pub(super) struct Delivery {
     /// Let nothing in either where this harness's composer holds a draft.
     pub spares: Option<Harness>,
     /// For a harness's text, the pane's first process: the shell it runs in.
+    /// With `looks` the harness runs already.
     pub shell: Option<String>,
     pub pace: Pace,
     pub done: oneshot::Sender<Heard>,
@@ -1007,7 +1009,9 @@ impl Deliveries {
         (current.shell.as_deref()).is_some_and(|shell| {
             // Where the shell is known its harness may have come up all the
             // same: tmux took the Enter and its answer was lost.
-            shell_reads(shell) || reader.map_or(start.failed, |reader| reader.reads(shell))
+            // An agent someone started since a failed launch counts as one.
+            let failed = start.failed && !current.looks;
+            shell_reads(shell) || reader.map_or(failed, |reader| reader.reads(shell))
         })
     }
 
@@ -1332,7 +1336,8 @@ impl Deliveries {
                 looks,
                 spares,
                 shell,
-                harness_seen: false,
+                // An agent that runs already is not waited for.
+                harness_seen: looks,
                 pace,
                 done,
                 by: pasted_by,

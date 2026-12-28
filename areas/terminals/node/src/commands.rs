@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 use ahjo_core::{Error, NodeId, TypedCommand};
 use ahjo_node_kit::{Command, Effect};
 use ahjo_terminals_contract::{
-    COMMAND_FAILED, MAX_SEND, NOT_SUBMITTED, PANE_INPUT_BLOCKED, commands::*,
+    COMMAND_FAILED, MAX_SEND, NO_AGENT, NOT_SUBMITTED, PANE_INPUT_BLOCKED, commands::*,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, stream};
@@ -19,7 +19,7 @@ use schemars::JsonSchema;
 
 use crate::launch::Launch;
 use crate::launcher::Launcher;
-use crate::{agent, hub::Hub};
+use crate::{agent, hub::Hub, hub::Meets};
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::SessionInfo;
 use ahjo_term::search::{self, Target};
@@ -72,6 +72,8 @@ fn failed(error: anyhow::Error) -> Error {
         PANE_INPUT_BLOCKED
     } else if error.is::<ahjo_term::engine::NotSubmitted>() {
         NOT_SUBMITTED
+    } else if error.is::<ahjo_term::engine::HarnessGone>() {
+        NO_AGENT
     } else {
         COMMAND_FAILED
     };
@@ -694,13 +696,19 @@ fn part(lines: &[&str], end: Place, count: usize, most: usize) -> (Place, String
 async fn send_text(ctx: Arc<Ctx>, args: SessionSend) -> Result<SessionSent> {
     let (session, pane) = target(&ctx, &args.session, args.pane).await?;
     let enter = args.enter.unwrap_or(true);
+    let agent_only = args.agent_only.unwrap_or(false);
     // Text left unsubmitted is a draft for whoever finishes it, unnamed.
     let to_agent = enter && agent::runs_agent(&ctx, pane).await?;
     let text = agent::said(args.text, args.issue.as_deref(), to_agent)?;
     if to_agent {
         agent::draft_gone(&ctx, pane).await?;
     }
-    ctx.hub.deliver(pane, text, enter).await?.await?;
+    let meets = match agent_only {
+        true => Meets::Agent,
+        false => Meets::Composer,
+    };
+    let sent = ctx.hub.deliver_as(pane, text, enter, meets, None).await?;
+    sent.await?;
     Ok(SessionSent {
         node: ctx.node.clone(),
         session: session.id,

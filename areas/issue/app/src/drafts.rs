@@ -680,6 +680,7 @@ impl Drafts {
             text: message.clone(),
             pane: None,
             enter: None,
+            agent_only: None,
             issue: None,
         };
         let answer = host.call(NodeId(target.node.clone()), send, cx);

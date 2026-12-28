@@ -1478,10 +1478,12 @@ async fn a_send_leaves_the_users_draft_and_goes_in_once_it_is_sent() {
     .await;
 
     // Ahjo's own notice, as from Desk, is refused at once, to be sent again.
-    let note = json!({ "session": "busy", "text": "An answer." });
-    let refused = h.node.call("session_send", note).await.unwrap_err();
-    assert_eq!(refused.code, "pane_input_blocked", "{refused:?}");
-    assert!(refused.message.contains("half-written"), "{refused:?}");
+    for agent_only in [false, true] {
+        let note = json!({ "session": "busy", "text": "An answer.", "agent_only": agent_only });
+        let refused = h.node.call("session_send", note).await.unwrap_err();
+        assert_eq!(refused.code, "pane_input_blocked", "{refused:?}");
+        assert!(refused.message.contains("half-written"), "{refused:?}");
+    }
 
     // An agent's waits, and the user writes on and sends.
     let meta = json!({ META: { "name": "lead", "id": "$1", "harness": "claude-code" } });

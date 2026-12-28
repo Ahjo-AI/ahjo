@@ -46,6 +46,8 @@ pub const COMMAND_FAILED: &str = "session_failed";
 pub const PANE_INPUT_BLOCKED: &str = "pane_input_blocked";
 /// Text may be in the pane, but submission was withheld or unconfirmed.
 pub const NOT_SUBMITTED: &str = "not_submitted";
+/// A send for an agent alone found none in the pane; nothing was sent.
+pub const NO_AGENT: &str = "no_agent";
 
 /// A flag catalogue request named an unconfigured harness.
 pub const UNKNOWN_HARNESS: &str = "unknown_harness";
