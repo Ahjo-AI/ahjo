@@ -125,8 +125,9 @@ enum Tried {
     Unlisted,
     /// The node did not say.
     Away(Error),
-    /// It is gone, or its agent is.
-    Gone(Whereto),
+    /// It is gone, or its agent is; and why its note may stand there all the
+    /// same, if it may.
+    Gone(Whereto, Option<Error>),
     /// The note failed, and why the node did not say whether the session is
     /// there, if it did not.
     Failed(Error, Option<Error>),
@@ -3100,7 +3101,7 @@ impl DeskApp {
             let may = app.may_offer(&key, &at, cx);
             let asker = live.asker(&ask.session, ask.tmux.as_ref());
             if may && asker.is_none_or(|it| !it.runs_agent) {
-                app.offer(d, &ask, &live, &projects, &agents, cx);
+                app.offer(d, &ask, &(live, projects, agents), None, cx);
             }
         });
         Ok(())
@@ -3211,8 +3212,9 @@ impl DeskApp {
         }
     }
 
-    /// Where an answer can go whose session is gone, or its agent. Not to those that `quit`: the node
-    /// just said that they run no agent, and its list may say so a moment later.
+    /// Where an answer can go whose session is gone, or its agent. Not to those
+    /// that `quit`: the node just said that they run no agent, and its list may
+    /// say so a moment later.
     async fn where_to(node: String, quit: &[String]) -> Result<Whereto, Error> {
         let mut live = desk::live(node.clone()).await?;
         for it in &mut live.sessions {
@@ -3237,13 +3239,14 @@ impl DeskApp {
     /// of its name. The note waits while the session asks him something itself,
     /// since its Enter would answer that, while the node does not answer, and a
     /// while for a tmux server that cannot be listed. A session whose agent has
-    /// quit is as one that is gone. `quit`: see [`Self::where_to`].
+    /// quit is as one that is gone. `quit`: see [`Self::where_to`], for the
+    /// first look alone, as an agent may be started there while the note waits.
     fn tell_to(
         &mut self,
         d: usize,
         ask: &Ask,
         to: Option<desk::Running>,
-        quit: Vec<String>,
+        mut quit: Vec<String>,
         cx: &mut Context<Self>,
     ) {
         let note = desk::note(&self.config, ask);
@@ -3258,6 +3261,7 @@ impl DeskApp {
                 let waits_for_list = tries.partial + 1 < tokens::TELL_TRIES;
                 let (to, note) = (to.as_ref(), note.clone());
                 let tried = Self::try_tell(node, note, &mut ask, to, &quit, waits_for_list).await;
+                quit.clear();
                 let until = match &tried {
                     Tried::Waits(until) => {
                         tries = Tries::default();
@@ -3308,9 +3312,7 @@ impl DeskApp {
                     app.taken.insert(at);
                 }
                 match tried {
-                    Tried::Gone((live, projects, agents)) => {
-                        app.offer(d, &ask, &live, &projects, &agents, cx)
-                    }
+                    Tried::Gone(found, unsure) => app.offer(d, &ask, &found, unsure.as_ref(), cx),
                     Tried::Failed(e, unsaid) => {
                         let is_told = match desk::may_have_arrived(&e) {
                             true => "may not have been told",
@@ -3347,7 +3349,7 @@ impl DeskApp {
             let node = node.clone();
             async move {
                 match desk::off(async move { Self::where_to(node, &quit).await }).await {
-                    Ok(found) => Tried::Gone(found),
+                    Ok(found) => Tried::Gone(found, None),
                     Err(e) => Tried::Away(e),
                 }
             }
@@ -3357,7 +3359,10 @@ impl DeskApp {
             Err(e) => return Tried::Away(e),
         };
         let asker = match to {
-            Some(to) => live.sessions.iter().find(|it| it.id == to.id),
+            // A tmux server started anew gives its ids out again.
+            Some(to) => {
+                (live.sessions.iter()).find(|it| it.id == to.id && it.created == to.created)
+            }
             None => live.asker(&ask.session, ask.tmux.as_ref()),
         };
         if asker.is_none() && live.is_partial && waits_for_list {
@@ -3414,7 +3419,10 @@ impl DeskApp {
             Self::where_to(node, &[]).await.map(Some)
         });
         match looked.await {
-            Ok(Some(found)) => Tried::Gone(found),
+            Ok(Some(found)) => {
+                let unsure = Some(error).filter(desk::may_have_arrived);
+                Tried::Gone(found, unsure)
+            }
             Ok(None) => Tried::Failed(error, None),
             Err(e) => Tried::Failed(error, Some(e)),
         }
@@ -3496,16 +3504,21 @@ impl DeskApp {
     /// quit: the failure offers to send his answer to the live session that
     /// works on the ask's project's asks, or else to start one in the
     /// project's folder. One session per project: a live owner is offered first.
+    /// `unsure`: why the note may stand in `ask`'s session all the same.
     fn offer(
         &mut self,
         d: usize,
         ask: &Ask,
-        live: &desk::Live,
-        projects: &[desk::Project],
-        agents: &[String],
+        (live, projects, agents): &Whereto,
+        unsure: Option<&Error>,
         cx: &mut Context<Self>,
     ) {
         let mut status = self.offered(d, ask, live, projects, agents, cx);
+        if let Some(e) = unsure {
+            let session = &ask.session;
+            let words = format!(". The note may stand in {session}: {}", e.message);
+            status.text.push_str(&words);
+        }
         let at: DraftKey = (self.desks[d].place.url.clone(), ask.id.clone(), ask.round);
         if is_elsewhere(ask) && !self.taken.contains(&at) {
             let me = cx.weak_entity();
@@ -3535,6 +3548,7 @@ impl DeskApp {
         let asker = asker.or_else(|| via.is_none().then(|| live.asker(&gone, None)).flatten());
         // One answered elsewhere may have its session on another node.
         let is_away = match (via, asker) {
+            (_, Some(it)) if it.runs_agent => "is another session now",
             (_, Some(_)) => "runs no agent now",
             (None, None) => "is gone",
             (Some(_), None) if live.is_partial => "is not among the sessions this node could list",
@@ -3688,7 +3702,12 @@ impl DeskApp {
                 let session = match to {
                     Handing::Owner(owner) => {
                         // The offer may have stood for hours.
-                        if !desk::live(node.clone()).await?.agents().contains(&owner) {
+                        let live = desk::live(node.clone()).await?;
+                        if live.is_partial && !live.sessions.iter().any(|it| it.name == owner) {
+                            let words = format!("the node cannot say now whether {owner} runs");
+                            return Err(Error::new("unlisted", words));
+                        }
+                        if !live.agents().contains(&owner) {
                             let words = format!("{owner} runs no agent now");
                             return Err(Error::new(desk::NO_AGENT, words));
                         }

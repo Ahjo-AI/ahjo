@@ -510,6 +510,8 @@ pub struct NodeState {
     pub on_alice: Vec<String>,
     /// Sessions that ask the user something: a send to one is refused.
     pub asking: Vec<String>,
+    /// How many sends were refused for that.
+    pub refused: usize,
     /// Its list has not seen yet that they ask.
     pub hides_asking: bool,
     /// Sessions whose agent has quit: what is sent to one its shell runs.
@@ -520,6 +522,8 @@ pub struct NodeState {
     /// did: the list sees it a second later.
     pub quits_at_enter: Vec<String>,
     pub quit_at: Option<std::time::Instant>,
+    /// Its tmux server was started anew: other sessions have the ids now.
+    pub is_anew: bool,
     /// It is older than `agent_only`, and refuses a send that has it.
     pub is_old: bool,
     /// It has not read yet what its sessions run, as just after its start.
@@ -662,6 +666,7 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
                 return failed("not_submitted", "the text is in the pane, unsent".into());
             }
             if s.asking.contains(&session) {
+                s.refused += 1;
                 return failed("pane_input_blocked", "the pane asks something".into());
             }
             if s.is_partial && s.on_alice.contains(&session) {
@@ -686,7 +691,8 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
                 let is_shell = s.is_unread
                     || (s.shells.contains(name) && !s.hides_shells)
                     || (s.quits_at_enter.contains(name) && has_quit);
-                let mut session = json!({"id": format!("${i}"), "name": name, "created": 7,
+                let mut session = json!({"id": format!("${i}"), "name": name,
+                    "created": if s.is_anew { 8 } else { 7 },
                     "harness": if is_shell { "none" } else { "claude-code" },
                     "state": if is_seen { "needs-input" } else { "idle" }});
                 if s.is_unread {

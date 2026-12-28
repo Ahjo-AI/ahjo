@@ -386,14 +386,13 @@ impl std::fmt::Display for Drafted {
 impl std::error::Error for Drafted {}
 
 /// The error of a brief whose harness exited before it went in, or of a send
-/// for an agent alone that found none: the pane's shell is at its prompt.
-/// Nothing was pasted.
+/// for an agent alone that found none. Nothing was pasted.
 #[derive(Debug)]
 pub struct HarnessGone;
 
 impl std::fmt::Display for HarnessGone {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the harness exited to its shell; nothing was pasted")
+        f.write_str("no coding agent runs in the pane now; nothing was pasted")
     }
 }
 
@@ -1234,6 +1233,15 @@ impl Deliveries {
             }
             Step::Escaped if ok => {
                 let reads = lines.first().is_some_and(|pid| shell_reads(pid));
+                if reads && current.shell.is_some() {
+                    // It left since the last look; its shell has the Escape still.
+                    let current = self.current.take().expect("a delivery in flight");
+                    self.escaped.insert(current.pane);
+                    self.harness_gone(current.pane, Instant::now());
+                    let _ = current.done.send(Heard::HarnessGone);
+                    self.start_next(session, out, pending);
+                    return None;
+                }
                 current.put_in(session, self.has_pane_modes, reads, out, pending);
                 return None;
             }
@@ -1328,6 +1336,10 @@ impl Deliveries {
                 // Its waiter gave up before its text went in: never sent.
                 continue;
             }
+            if text.is_empty() && !enter {
+                let _ = done.send(Heard::Delivered);
+                continue;
+            }
             let mut current = Current {
                 pane,
                 text,
@@ -1358,9 +1370,6 @@ impl Deliveries {
                     quiet_since: now,
                     check: now + current.quiet().min(wait),
                 };
-            } else if current.text.is_empty() && !enter {
-                let _ = current.done.send(Heard::Delivered);
-                continue;
             } else {
                 let modes = self.has_pane_modes;
                 current.begin(session, modes, &mut self.escaped, out, pending);
@@ -2004,6 +2013,69 @@ mod tests {
         assert!(!out.contains("-H 0d") && !out.contains("-H 79"), "{out}");
         assert_eq!(other_told.try_recv().ok(), Some((104, Untaken::GivenUp)));
         assert!(other_told.try_recv().is_err() && told.try_recv().is_err());
+    }
+
+    /// Nothing to paste and no Enter to press: a delivery for the agent there
+    /// presses none either, which would send what its composer holds.
+    #[test]
+    fn an_empty_text_without_enter_presses_nothing() {
+        for looks in [true, false] {
+            let mut deliveries = Deliveries::default();
+            let (mut out, mut pending) = (String::new(), VecDeque::new());
+            let (mut nothing, heard) = Delivery::new(4, String::new(), false, None);
+            nothing.looks = looks;
+            nothing.shell = looks.then(|| "7".into());
+            deliveries.push("$1", nothing, &mut out, &mut pending);
+            let now = Instant::now();
+            deliveries.looked("$1", Readiness::Ready, now, &mut out, &mut pending);
+            assert!(out.is_empty(), "looks {looks}: {out}");
+            futures_block(heard).unwrap();
+        }
+    }
+
+    /// ahjo-zj1r: the pane's last key was a lone Escape, and the agent quits
+    /// while tmux is asked what reads it. The shell gets nothing of a text for
+    /// the agent, and still gets one that is for whatever reads there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_text_for_an_agent_that_left_an_escape_is_not_for_its_shell() {
+        use ahjo_testkit::tmux::Server;
+        let Some(server) = Server::start() else {
+            return;
+        };
+        server.run(&["new-session", "-d", "-s", "left", "sh"]);
+        let shell = server.display("left", "#{pane_pid}");
+        let until = std::time::Instant::now() + ahjo_testkit::timeout(Duration::from_secs(10));
+        while !shell_reads(&shell) {
+            assert!(std::time::Instant::now() < until, "no shell reads");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for is_for_agent in [true, false] {
+            let mut deliveries = Deliveries::new(true, Start::default());
+            let (mut out, mut pending) = (String::new(), VecDeque::new());
+            let now = Instant::now();
+            let escape = keys(4, b"\x1b".to_vec(), None);
+            deliveries.input("$1", escape, now, &mut out, &mut pending);
+            let (mut note, heard) = Delivery::new(4, "rm it".into(), true, None);
+            note.looks = true;
+            note.shell = is_for_agent.then(|| shell.clone());
+            deliveries.push("$1", note, &mut out, &mut pending);
+            deliveries.looked(
+                "$1",
+                Readiness::Ready,
+                Instant::now(),
+                &mut out,
+                &mut pending,
+            );
+            let pid = [shell.clone()];
+            deliveries.replied("$1", Step::Escaped, true, &pid, &mut out, &mut pending);
+            assert_eq!(out.contains("rm it"), !is_for_agent, "{out}");
+            if is_for_agent {
+                let error = futures_block(heard).unwrap_err();
+                assert!(error.is::<HarnessGone>(), "{error}");
+                assert!(deliveries.escaped.contains(&4), "the shell has it still");
+            }
+        }
     }
 
     fn futures_block(d: Delivering) -> Result<()> {

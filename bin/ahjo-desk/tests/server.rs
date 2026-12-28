@@ -1454,6 +1454,8 @@ fn an_agent_that_quits_before_the_enter_is_offered_for(cx: &mut gpui::TestAppCon
     sends(&app, cx, "L1");
     let words = offered(&app, cx);
     assert!(words.contains("lamp-maker runs no agent now"), "{words}");
+    let stands = "The note may stand in lamp-maker: the text is in the pane, unsent";
+    assert!(words.contains(stands), "{words}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1497,6 +1499,89 @@ fn a_session_the_node_has_not_read_is_waited_for(cx: &mut gpui::TestAppContext) 
     assert!(standing(&app, cx).is_none());
     node.state.lock().unwrap().is_unread = false;
     told(&node, cx, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// tmux is started anew while a taken note waits, and another agent has the
+/// session's id and name: it is told nothing, and he is offered where the
+/// answer can go (ahjo-umxu).
+#[gpui::test]
+fn a_note_that_waits_is_not_for_the_next_session_of_its_id(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-id-again");
+    let server = Server::start(&dir, DESKS);
+    for (title, tmux) in [("Which wood?", Some("$0")), ("Which shade?", None)] {
+        server.post("lamps", None, from_the_maker(title, tmux));
+    }
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["lamp-maker"], &projects);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    for (id, why) in [
+        ("L1", "lamp-maker is not on this node"),
+        ("L2", "lamp-maker is another session now"),
+    ] {
+        {
+            let mut state = node.state.lock().unwrap();
+            state.is_anew = false;
+            state.asking = vec!["lamp-maker".into()];
+            state.hides_asking = true;
+        }
+        answer_in(&server, id, "ChatGPT");
+        until(cx, "it refused", |_| {
+            std::mem::take(&mut node.state.lock().unwrap().refused) > 0
+        });
+        assert!(untold(&server).is_empty(), "taken");
+        {
+            let mut state = node.state.lock().unwrap();
+            state.asking.clear();
+            state.is_anew = true;
+        }
+        let mut words = String::new();
+        until(cx, "an offer", |cx| {
+            later(cx);
+            words = standing(&app, cx).map(|said| said.text).unwrap_or_default();
+            !words.is_empty()
+        });
+        assert!(words.contains(why), "{words}");
+        assert!(node.sent().is_empty(), "{:?}", node.sent());
+        click(cx, "status-close");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The node cannot list the server of the session he sends the answer to: that
+/// one is not taken for gone, and he can press again (ahjo-umxu).
+#[gpui::test]
+fn a_session_offered_that_is_not_listed_can_be_sent_to_again(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-owner-unlisted");
+    let server = Server::start(&dir, DESKS);
+    for (title, session) in [
+        ("Which wood?", "lamp-maker"),
+        ("Which shade?", "shade-maker"),
+    ] {
+        let ask = Draft {
+            session: Some(session.into()),
+            ..titled(title)
+        };
+        server.post("lamps", None, ask);
+    }
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["shade-maker"], &projects);
+    node.state.lock().unwrap().on_alice = vec!["shade-maker".into()];
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    sends(&app, cx, "L1");
+    let words = offered(&app, cx);
+    assert!(words.contains("shade-maker works on"), "{words}");
+    node.state.lock().unwrap().is_partial = true;
+    click(cx, "status-action");
+    until(cx, "that it went nowhere", |cx| {
+        standing(&app, cx).is_some_and(|said| said.text.contains("L1 went nowhere"))
+    });
+    assert!(node.sent().is_empty(), "{:?}", node.sent());
+    node.state.lock().unwrap().is_partial = false;
+    click(cx, "status-action");
+    until(cx, "it sent", |_| node.sent().len() == 1);
+    assert_eq!(node.sent()[0].0, "shade-maker");
+    assert!(node.launched().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
 
