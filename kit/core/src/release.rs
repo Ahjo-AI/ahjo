@@ -1,7 +1,7 @@
 //! Whether two builds of a product, one that asks and a server that
-//! answers, are near enough in release to work together. Machines do not
-//! update at the same moment, so each release keeps what the one before it
-//! sent and understood, and no more.
+//! answers, are near enough in release to talk. Machines do not update at
+//! the same moment. No release keeps old forms for another: two that are
+//! too far apart say so, and name the command that updates the older one.
 
 use std::cmp::Ordering;
 
@@ -9,9 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::versions::compare;
 
-/// The oldest release this one works with: the one before its own. It moves
-/// with the version in `Cargo.toml`, to the release that one replaces: here,
-/// none is out yet.
+/// The oldest release this one talks to; an older one is told to update. It
+/// moves with the version in `Cargo.toml`, to the release that one replaces.
 pub const SERVES: &str = "0.0.1";
 
 /// The header naming the server a request is for, `<product>/<instance>`: a
@@ -62,7 +61,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_release_apart_works_and_two_do_not() {
+    fn builds_too_far_apart_are_told_which_is_too_old() {
         let server = |version: &str, serves: &str| Greeting {
             product: "lamps".into(),
             instance: "main".into(),

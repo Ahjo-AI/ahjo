@@ -247,7 +247,7 @@ fn a_home_that_is_away_shows_what_was_last_read_and_keeps_the_answer(
 }
 
 #[test]
-fn a_server_two_releases_apart_is_refused_with_what_to_upgrade() {
+fn a_server_too_far_apart_is_refused_with_what_to_upgrade() {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/lamps", listener.local_addr().unwrap());

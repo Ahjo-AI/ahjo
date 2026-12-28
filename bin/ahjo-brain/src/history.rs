@@ -207,7 +207,7 @@ mod tests {
     fn days_nothing_was_done_are_days_of_the_calendar_too() {
         assert_eq!((at("1970-01-01"), at("1970-01-02")), (0, 1));
         assert_eq!(iso(at("2032-02-29")), "2032-02-29");
-        // As a server from before spans lists them, over a leap day.
+        // As a node that reads the brain itself lists them, over a leap day.
         let days = listed(&[
             ("2032-02-27", &["a.md", "b.md"], &[]),
             ("2032-03-01", &["a.md"], &["c.md"]),

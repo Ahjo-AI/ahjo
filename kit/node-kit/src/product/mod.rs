@@ -58,7 +58,7 @@ pub struct Product {
 #[derive(Clone, Copy, Debug)]
 pub struct Release {
     pub version: &'static str,
-    /// The oldest release it works with: the one before its own.
+    /// The oldest release it works with ([`ahjo_core::release::SERVES`]).
     pub serves: &'static str,
 }
 

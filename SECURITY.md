@@ -178,9 +178,7 @@ to the brain's copy on GitHub with the saved change.
   open a terminal on the node, as other chats may. The node refuses a chat
   the files the user has withheld when it asks for them, but not in a
   terminal. There, only Muse's instructions keep Muse from opening those
-  files. Its calls are recorded afterwards with their full text, except
-  through a private connector, where only the command, the connector and the
-  client are logged.
+  files. Its calls are recorded afterwards with their full text.
 - **An agent that a Desk or Brain server asks has nothing of the user's.**
   Desk's check of an ask, and Ahjo Brain's answer to a question or summary of
   some days, are one answer each from the user's own Claude Code or Codex, and
@@ -209,8 +207,7 @@ What the door keeps is in `kit/node-kit/src/mcp/notice.rs`; its tests are in
   with an idempotency key or without; a change asked again without one is made
   again, with a line of its own. A call that a stopping node or a crash in the
   command cuts off leaves no line.
-  Only a set the node's own config names is left out, since its calls can
-  hold what only that connector may read.
+  A set the node's own config names is recorded like every other.
 - **A new client is recorded.** The door tells apart clients by their set, the
   product their User-Agent names and the Cloudflare Access user. The first
   message from one not seen before, even a read, is recorded in

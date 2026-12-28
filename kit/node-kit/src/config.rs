@@ -53,7 +53,7 @@ pub struct NodeSection {
     pub connectors: Option<Connectors>,
     /// Additional sets served only through the connectors’ door.
     pub connector_sets: Vec<ConnectorSet>,
-    /// Optional private file containing more `[[connector_sets]]` tables.
+    /// Another file with more `[[connector_sets]]` tables.
     pub connector_sets_file: Option<PathBuf>,
     /// The file the tool sets tell a chat to read before it writes a
     /// session's brief: `~/skills/swarm-brief/SKILL.md`. None, they name
@@ -67,7 +67,7 @@ struct ConnectorSetsFile {
     connector_sets: Vec<ConnectorSet>,
 }
 
-/// A private connector assembled from settings on this node.
+/// A connector set of the user's own, assembled from settings on this node.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectorSet {
@@ -100,7 +100,7 @@ pub struct ConnectorFiles {
 #[serde(deny_unknown_fields)]
 pub struct Connectors {
     /// `addr:port`, on loopback: what the tunnels reach. Every call through
-    /// it, but a configured set's, is recorded in the node's dir.
+    /// it is recorded in the node's dir.
     pub listen: String,
     /// Run once for each client never seen before, beside its first message,
     /// with one JSON object on stdin: `{kind: "new_client", set, client,

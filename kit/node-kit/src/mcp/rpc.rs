@@ -351,7 +351,7 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         }
         let closed = mcp.closed(reach, name);
         // An unknown name could be anything, so the log doesn't echo it; the
-        // connectors' private record keeps it, as a chat's fumble.
+        // connectors' record keeps it, as a chat's fumble.
         call_log::record(
             mcp.server.name(),
             caller,

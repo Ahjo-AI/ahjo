@@ -1,6 +1,6 @@
 //! A product's own server, as its app and its other clients reach it: what
-//! it says it is, and its commands. It may be on another machine and of a
-//! neighbouring release, so every refusal says what to do about it.
+//! it says it is, and its commands. It may be on another machine and of
+//! another release, so every refusal says what to do about it.
 
 use std::sync::OnceLock;
 use std::time::Duration;

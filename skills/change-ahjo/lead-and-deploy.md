@@ -182,9 +182,8 @@ The upgrade restarts the node, and any Desk or Brain server `ahjo install`
 put here, and nothing else, so every tmux session lives on. A build that is not healthy in time is put back, with
 everything else the upgrade replaced, and the upgrade fails with
 `upgrade_failed`. So does an upgrade stopped with SIGTERM, SIGHUP or
-Ctrl+C before all servers answer. After one that was killed, `ahjo installed`
-says it was stopped halfway, and `ahjo upgrade` from the installed build puts
-the old build back. `ahjo version` names
+Ctrl+C before all servers answer. After one that was killed, run the same
+upgrade again. `ahjo version` names
 the build both the CLI and the node run. `--windows-apps` refuses builds
 of another commit (`apps_mismatch`) before anything changes; the apps go
 in `~/.local/share/ahjo/apps/windows/<version>/` and the upgrade checks the
@@ -244,8 +243,8 @@ They are built with the node, as the upgrade above does, in the checkout
 `C:\Users\pertt\ahjo-build`, whose origin is GitHub. On this machine the
 apps live in `C:\Users\pertt\Ahjo` (the user's choice, AH29), where the
 Start-menu entries and the taskbar pin point, each started bare; the install
-script's default `%LOCALAPPDATA%\Ahjo` holds only Swarm's web view data
-(`files-web`) here. `install.json` beside them names the local node
+script's default `%LOCALAPPDATA%\Ahjo` holds only the apps' web view data
+(`files-web`, `desk-web`, `plugins-web`) here. `install.json` beside them names the local node
 (`http://127.0.0.1:7310/`), so they update themselves like the laptop's: after
 an upgrade with `--windows-apps`, each app shows Update in its top bar when the
 node hands out another build, and the user presses it. Do not copy builds
@@ -266,7 +265,7 @@ WSL runs in Windows session 0, where a started window never shows. To start
 an app on the user's desktop (only when they ask), use a one-off job in Windows Task Scheduler, then delete it:
 
 ```sh
-$W/schtasks.exe /Create /F /TN ahjo-swarm-start /SC ONCE /ST 23:59 /IT /TR "C:\Users\pertt\AppData\Local\Ahjo\ahjo-swarm.exe"
+$W/schtasks.exe /Create /F /TN ahjo-swarm-start /SC ONCE /ST 23:59 /IT /TR "C:\Users\pertt\Ahjo\ahjo-swarm.exe"
 $W/schtasks.exe /Run /TN ahjo-swarm-start
 $W/schtasks.exe /Delete /F /TN ahjo-swarm-start
 ```

@@ -129,15 +129,7 @@ impl At<'_> {
             zone: zone.to_owned(),
             ..DaySpan::default()
         });
-        match self.call(&DayList { span }).await {
-            Err(error) if refuses_span(&error) => {
-                // One from before spans refuses to be asked for one, having
-                // done nothing, and lists its days in UTC.
-                log::warn!("the days are read as UTC's: {}", error.message);
-                self.call(&DayList::default()).await
-            }
-            listed => listed,
-        }
+        self.call(&DayList { span }).await
     }
 
     pub async fn span(&self, span: DaySpan, page: Option<String>) -> Result<SpanShown, Error> {
@@ -151,11 +143,6 @@ impl At<'_> {
     pub async fn filed(&self) -> Result<FiledListed, Error> {
         self.call(&FiledList {}).await
     }
-}
-
-/// A server from before spans says so of a request that asks for one.
-fn refuses_span(error: &Error) -> bool {
-    error.code == "invalid_argument" && error.message.starts_with("unknown arguments: span;")
 }
 
 /// What the brain's check found wrong, which refused a page.

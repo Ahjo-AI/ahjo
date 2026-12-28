@@ -2697,7 +2697,7 @@ async fn configured_set_forwards_with_its_credential_only_at_the_connector_door(
     }
     std::fs::write(
         scratch.path().join("instructions.md"),
-        "Private instructions.",
+        "Its own instructions.",
     )
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2706,9 +2706,9 @@ async fn configured_set_forwards_with_its_credential_only_at_the_connector_door(
         let routes = Router::new().route("/mcp", post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
             assert_eq!(headers["authorization"], format!("Bearer {token}"));
             let result = if body["method"] == "tools/list" {
-                json!({"tools": [{"name": "private_search", "inputSchema": {"type": "object"}}]})
+                json!({"tools": [{"name": "notes_search", "inputSchema": {"type": "object"}}]})
             } else {
-                assert_eq!(body["params"]["name"], "private_search");
+                assert_eq!(body["params"]["name"], "notes_search");
                 json!({"content": [{"type": "text", "text": "found"}]})
             };
             Json(json!({"jsonrpc": "2.0", "id": 1, "result": result}))
@@ -2721,7 +2721,7 @@ async fn configured_set_forwards_with_its_credential_only_at_the_connector_door(
 connectors = {{ listen = "127.0.0.1:0" }}
 
 [[node.connector_sets]]
-name = "private-set"
+name = "own-set"
 instructions = "instructions.md"
 forward = "http://{address}/mcp"
 forward_token_file = "token"
@@ -2738,26 +2738,34 @@ forward_token_file = "token"
     let address = node.connectors.unwrap();
     let message =
         |method, params| json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-    let path = "/mcp/private-set";
+    let path = "/mcp/own-set";
     let init = message("initialize", json!({}));
     assert_eq!(rpc(&node, path, init.clone()).await.0, 404);
     let (_, body) = post_at(address, path, init).await;
-    assert!(body.contains("Private instructions."), "{body}");
+    assert!(body.contains("Its own instructions."), "{body}");
     let (_, body) = post_at(address, path, message("tools/list", json!({}))).await;
     let listed: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 1);
-    assert_eq!(listed["result"]["tools"][0]["name"], "private_search");
+    assert_eq!(listed["result"]["tools"][0]["name"], "notes_search");
     let (_, body) = post_at(
         address,
         path,
-        message("tools/call", json!({"name": "private_search"})),
+        message(
+            "tools/call",
+            json!({"name": "notes_search", "arguments": {"query": "oakum"}}),
+        ),
     )
     .await;
     assert!(body.contains("found"), "{body}");
-    assert!(
-        !std::fs::read_to_string(scratch.path().join("connector-calls.jsonl"))
-            .unwrap_or_default()
-            .contains("private_search")
+    let kept = std::fs::read_to_string(scratch.path().join("connector-calls.jsonl")).unwrap();
+    let kept: Value = serde_json::from_str(kept.trim()).unwrap();
+    assert_eq!(
+        (&kept["set"], &kept["tool"], &kept["arguments"]),
+        (
+            &json!("own-set"),
+            &json!("notes_search"),
+            &json!({"query": "oakum"})
+        )
     );
     upstream.abort();
 }

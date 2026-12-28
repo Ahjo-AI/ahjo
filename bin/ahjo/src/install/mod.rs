@@ -16,12 +16,12 @@ mod app_address;
 mod apps;
 mod connect;
 mod follow;
-mod halfway;
 mod installed;
 mod model;
 mod placed;
 mod product;
 mod release;
+mod stops;
 mod unit;
 mod upgrade;
 
@@ -100,10 +100,7 @@ started again, and the upgrade fails with upgrade_failed. If putting one
 back fails too, it fails with upgrade_rollback_failed and says what state
 each is in. Stopping the command (Ctrl+C, SIGTERM, SIGHUP) puts everything
 back too, until every server has answered as its new build; after that it
-finishes. After one that was killed outright, or a machine that went down,
-the next ahjo upgrade, install or uninstall first puts the old build back,
-or finishes one that had held, and says so; run from the installed ahjo with
-no build named, ahjo upgrade does only that. Where each listens and what it reads stay as ahjo install wrote
+finishes. Where each listens and what it reads stay as ahjo install wrote
 them. A server with no connection yet to an app of its name here is
 connected, as ahjo install does; one there is, on or off, stays.
 
@@ -197,25 +194,7 @@ impl Flags {
 /// what it did, or its error as `{code, message}`. Answers the exit code.
 pub async fn run(verb: &str, args: &[String]) -> i32 {
     let json = args.iter().any(|a| a == "--json");
-    let done = match put_right(verb, args, json).await {
-        Err(error) => Err(error),
-        Ok(Some(report)) => Ok(report),
-        Ok(None) => named(verb, args).await,
-    };
-    let mended = halfway::mended();
-    let done = match (done, &mended) {
-        (Ok(mut report), Some(mended)) => {
-            let summary = report["summary"].as_str().unwrap_or_default();
-            report["summary"] = json!(format!("{mended}\n{summary}"));
-            report["mended"] = json!(mended);
-            Ok(report)
-        }
-        (Err(error), Some(mended)) => Err(Error::new(
-            error.code,
-            format!("{mended}\n{}", error.message),
-        )),
-        (done, None) => done,
-    };
+    let done = named(verb, args).await;
     match done {
         Ok(report) if json => {
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
@@ -254,33 +233,6 @@ async fn named(verb: &str, args: &[String]) -> Result<Value, Error> {
         "install" => install(&flags).await,
         "uninstall" => uninstall(&flags),
         _ => upgrade(&flags, upgrade::Scope::All).await,
-    }
-}
-
-/// Before a verb that changes what is installed: puts right an upgrade that
-/// was stopped halfway ([`halfway`]). A command line that does not read is
-/// refused as ever, with nothing done.
-async fn put_right(verb: &str, args: &[String], json: bool) -> Result<Option<Value>, Error> {
-    if !matches!(verb, "install" | "upgrade" | "uninstall") || !cfg!(target_os = "linux") {
-        return Ok(None);
-    }
-    if verb == "upgrade" {
-        let flags = match names_product(args) {
-            true => parse_one(args).map(|(flags, _)| flags),
-            false => parse(verb, args),
-        };
-        let Ok(flags) = flags else {
-            return Ok(None);
-        };
-        return halfway::first(Some(&flags), json).await;
-    }
-    let reads = match names_product(args) {
-        true => product::reads(verb, args),
-        false => parse(verb, args).is_ok(),
-    };
-    match reads {
-        true => halfway::first(None, json).await,
-        false => Ok(None),
     }
 }
 
@@ -411,11 +363,6 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
 
 /// `ahjo upgrade swarm|desk|brain ...`: one of them alone.
 async fn upgrade_one(args: &[String]) -> Result<Value, Error> {
-    let (flags, scope) = parse_one(args)?;
-    upgrade(&flags, scope).await
-}
-
-fn parse_one(args: &[String]) -> Result<(Flags, upgrade::Scope), Error> {
     let bad = |why: String| Error::new("bad_arguments", format!("{why}\n{UPGRADE_USAGE}"));
     let (named, rest) = args.split_first().expect("a product is named");
     let scope = upgrade::Scope::named(named).ok_or_else(|| {
@@ -435,7 +382,7 @@ fn parse_one(args: &[String]) -> Result<(Flags, upgrade::Scope), Error> {
             "--automatic and --watch cover everything installed here: name no product".into(),
         ));
     }
-    Ok((flags, scope))
+    upgrade(&flags, scope).await
 }
 
 /// `ahjo upgrade`: from the build the flags name; on a machine following a
@@ -602,21 +549,6 @@ fn io(what: &str, path: &Path, error: std::io::Error) -> Error {
     Error::new("io", format!("{what} {}: {error}", path.display()))
 }
 
-/// Writes out the folder `file` is in, so what was just renamed or linked
-/// there is there also after the machine went down. Where that fails, as on
-/// a filesystem that does not sync folders, the file is in place all the
-/// same: a caller told otherwise would not put it back.
-fn settle_folder(file: &Path) {
-    let dir = file.parent().unwrap_or(Path::new("."));
-    let _ = std::fs::File::open(dir).and_then(|dir| dir.sync_all());
-}
-
-/// Where process `pid` writes the file it is about to put at `to`.
-fn unplaced(to: &Path, pid: u32) -> PathBuf {
-    let name = to.file_name().unwrap_or_default().to_string_lossy();
-    to.with_file_name(format!(".{name}.{pid}.new"))
-}
-
 /// Puts `from`'s bytes at `to` whole: written beside it, then renamed over
 /// it, so `to` is never missing or partial and a node running the old file
 /// keeps running it. On a failure nothing of it is left beside `to`, or the
@@ -624,8 +556,9 @@ fn unplaced(to: &Path, pid: u32) -> PathBuf {
 fn place(from: &Path, to: &Path) -> Result<(), Error> {
     let dir = to.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| io("creating", dir, e))?;
-    let next = unplaced(to, std::process::id());
-    let placed: Result<(), Error> = (|| {
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let next = dir.join(format!(".{name}.{}.new", std::process::id()));
+    let placed = (|| {
         std::fs::copy(from, &next)
             .map_err(|e| io(&format!("copying {} to", from.display()), &next, e))?;
         #[cfg(unix)]
@@ -634,14 +567,7 @@ fn place(from: &Path, to: &Path) -> Result<(), Error> {
             std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| io("making executable", &next, e))?;
         }
-        // On the disk before it is in place, so the machine going down
-        // leaves the old file or the whole new one.
-        std::fs::File::open(&next)
-            .and_then(|file| file.sync_all())
-            .map_err(|e| io("writing", &next, e))?;
-        std::fs::rename(&next, to).map_err(|e| io("replacing", to, e))?;
-        settle_folder(to);
-        Ok(())
+        std::fs::rename(&next, to).map_err(|e| io("replacing", to, e))
     })();
     placed.map_err(|error| match std::fs::remove_file(&next) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Error::new(

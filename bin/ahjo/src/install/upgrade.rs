@@ -17,15 +17,13 @@
 //!
 //! A stop is a failure like another: SIGTERM, SIGHUP or SIGINT until every
 //! server has answered puts everything back, and after that the upgrade
-//! finishes. One killed outright leaves a journal, and the next `ahjo
-//! install`, `upgrade` or `uninstall` puts it right first ([`halfway`]).
+//! finishes ([`super::stops`]). One killed outright leaves what it had put
+//! in place; running it again puts in the rest.
 //!
 //! Stored data is the stores' own: each carries its format number and its
-//! owner refuses a higher one (Ahjo Desk answers `newer_data`). A release
-//! raises a store's format only when the release before it reads that
-//! format, so going back one release finds data it opens, and no copy of the
-//! data is taken. An old server that refuses its data after all is not
-//! counted as back: its data is left as it is, and the error names the
+//! owner refuses a higher one (Ahjo Desk answers `newer_data`). No copy of
+//! the data is taken. An old server that refuses data the new one wrote is
+//! not counted as back: its data is left as it is, and the error names the
 //! build that reads it.
 //!
 //! A server is restarted with `KillMode=process`, so only its own process
@@ -46,12 +44,11 @@ use std::time::{Duration, SystemTime};
 
 use ahjo_core::{ClosedArea, Error};
 use ahjo_node_kit::product::{Instance, PRODUCTS, Place, Product};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::halfway::{self, Journal, Phase, Stops, step};
 use super::placed::{Record, ahjo_beside_a_node, ahjo_for, app_beside, has_node};
 use super::product::{files, folder, service};
+use super::stops::{Stops, step};
 use super::{
     Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, model,
     place, previous, release, served, source, state, systemctl, unit_dir, version_of,
@@ -90,30 +87,23 @@ impl Scope {
     }
 }
 
-/// One file the upgrade replaces, and how far it got. The journal keeps it
-/// too ([`Journal`]).
-#[derive(Serialize, Deserialize)]
-pub(super) struct Swap {
+/// One file the upgrade replaces, and how far it got.
+struct Swap {
     /// What the machines that follow this one ask for it by; empty for one
-    /// they are not handed. Always a string, as an `ahjo` from before there
-    /// were such files reads the journal too.
+    /// they are not handed.
     name: String,
     /// Where it is recorded as install's own, once the upgrade held.
-    pub record: Option<Record>,
+    record: Option<Record>,
     /// That record as it was before the upgrade.
     record_before: Option<String>,
-    pub from: PathBuf,
-    pub to: PathBuf,
-    /// The SHA-256 of what was there before, if anything was, and of the
-    /// new file: what is in place is told by them after a stop.
-    pub old: Option<String>,
-    pub new: String,
+    from: PathBuf,
+    to: PathBuf,
     /// Its old bytes are kept at `previous(to)`.
-    pub kept: bool,
+    kept: bool,
     /// The new bytes are in place.
-    pub placed: bool,
+    placed: bool,
     /// Whether it went back on a rollback, and why not.
-    pub back: Result<(), String>,
+    back: Result<(), String>,
 }
 
 impl Swap {
@@ -124,8 +114,6 @@ impl Swap {
             record,
             from,
             to,
-            old: None,
-            new: String::new(),
             kept: false,
             placed: false,
             back: Ok(()),
@@ -169,10 +157,8 @@ impl Swap {
 }
 
 /// How a server stood after a rollback.
-#[derive(Default)]
 enum Back {
     /// It was not restarted, so it runs on as it was.
-    #[default]
     Untouched,
     Serving(Answered),
     /// Its old build refuses the data the new one left (`newer_data`).
@@ -185,18 +171,15 @@ enum Back {
 }
 
 /// A server the upgrade restarts and waits for.
-#[derive(Serialize, Deserialize)]
-pub(super) struct Server {
+struct Server {
     /// `Swarm's node`, or `Ahjo Desk "main"`.
     label: String,
-    pub service: String,
+    service: String,
     listen: String,
     /// The product and instance it answers as; none for Swarm's node.
     named: Option<(String, String)>,
-    /// Its main process when the upgrade began, where systemd said.
-    pub pid: Option<u64>,
     /// The upgrade restarted it, or was about to.
-    pub restarted: bool,
+    restarted: bool,
     /// It had crashed when the upgrade came, and systemd was about to start
     /// it again. It gets the new build with the others, which may mend it,
     /// but one that goes on crashing holds no upgrade up.
@@ -204,9 +187,7 @@ pub(super) struct Server {
     /// Why such a one does not serve as the new build either.
     still_down: Option<String>,
     /// What to say of the areas it closed as the new build.
-    #[serde(default)]
     closed: Vec<String>,
-    #[serde(skip)]
     back: Back,
 }
 
@@ -218,24 +199,23 @@ impl Server {
 
 /// One product's part, or Swarm's: its files and the servers of it that
 /// run here.
-#[derive(Serialize, Deserialize)]
-pub(super) struct Part {
+struct Part {
     /// `Swarm`, or the product's title.
     title: String,
     /// `ahjo upgrade <name>` upgrades it alone.
     name: String,
     /// The program, `ahjo` for Swarm.
-    pub program: PathBuf,
-    pub version: String,
+    program: PathBuf,
+    version: String,
     old: Option<String>,
-    pub swaps: Vec<Swap>,
-    pub servers: Vec<Server>,
+    swaps: Vec<Swap>,
+    servers: Vec<Server>,
     /// Files of the user's own that were left as they are.
     left: Vec<String>,
     /// The stored relay files Swarm's node had upgraded, put back with it.
     relays: Result<usize, String>,
     /// Any of its files was replaced before the upgrade failed.
-    pub touched: bool,
+    touched: bool,
 }
 
 impl Part {
@@ -254,7 +234,7 @@ impl Part {
         (self.swaps.iter()).any(|swap| swap.to == self.program && swap.back.is_ok())
     }
 
-    pub fn is_swarm(&self) -> bool {
+    fn is_swarm(&self) -> bool {
         self.name == "swarm"
     }
 }
@@ -540,7 +520,6 @@ pub(super) async fn upgrade(
                 service: service.clone(),
                 listen: node.listen.clone(),
                 named: None,
-                pid: None,
                 restarted: false,
                 crashed: false,
                 still_down: None,
@@ -612,75 +591,34 @@ pub(super) async fn upgrade(
         )
     };
 
-    // From here a stop is heard, and the journal says how far this is for
-    // one that cannot be. Until now one ends the process as it does any
-    // command: nothing in place has changed.
+    // From here a stop is heard. Until now one ends the process as it does
+    // any command: nothing in place has changed.
     PLACING.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut stops = match hears {
         Hears::Stops => Stops::new().map_err(undone)?,
-        Hears::Nothing => Stops::waiting().map_err(undone)?,
+        Hears::Nothing => Stops::none(),
     };
-    let mut journal =
-        Journal::new(parts, windows.clone(), handout, flags.timeout).map_err(undone)?;
     // Keep: each file to be replaced, beside itself. A failure here has
     // changed nothing yet.
-    let kept = (journal.at(Phase::Keeping))
-        .and_then(|()| {
-            step("noted");
-            keep(&mut journal.parts)
-        })
-        .and_then(|()| {
-            step("kept");
-            match stops.heard() {
-                Some(signal) => Err(stopped(signal)),
-                None => journal.at(Phase::Placing),
-            }
-        });
+    let kept = keep(&mut parts).and_then(|()| {
+        step("kept");
+        stops.heard().map_or(Ok(()), |signal| Err(stopped(signal)))
+    });
     if let Err(error) = kept {
-        for swap in journal.parts.iter_mut().flat_map(|part| &mut part.swaps) {
+        for swap in parts.iter_mut().flat_map(|part| &mut part.swaps) {
             let _ = swap.forget();
         }
-        let _ = halfway::over();
         return Err(undone(error));
     }
-    step("placing");
 
-    let failed = match run(&mut journal, flags, &mut stops).await {
-        None => (journal.at(Phase::Held).err()).map(|error| error.message),
-        failed => failed,
-    };
-    let Some(failure) = failed else {
+    let Some(failure) = run(&mut parts, flags, &mut stops).await else {
         step("held");
-        let (parts, handout) = (journal.parts, journal.handout);
-        let done = finish(parts, release.as_ref(), windows_apps, apps_dir, handout).await;
-        return match (done, halfway::over()) {
-            (Ok(mut said), Err(error)) => {
-                let summary = said["summary"].as_str().unwrap_or_default();
-                said["summary"] = json!(format!("{summary}\n{}", error.message));
-                Ok(said)
-            }
-            (done, _) => done,
-        };
+        return finish(parts, release.as_ref(), windows_apps, apps_dir, handout).await;
     };
     if let Some((dir, version)) = &windows {
         apps::remove(dir, version);
     }
-    let error = roll_back(journal.parts, failure, flags.timeout).await;
-    // Whoever stopped it may read no answer: what did not go back then is
-    // left to the next command, which finds the journal.
-    if error.code == "upgrade_rollback_failed" && stops.asked().is_some() {
-        return Err(Error::new(
-            error.code,
-            format!("{}\nThe next ahjo upgrade tries again", error.message),
-        ));
-    }
-    match halfway::over() {
-        Ok(()) => Err(error),
-        Err(left) => Err(Error::new(
-            error.code,
-            format!("{} {}", error.message, left.message),
-        )),
-    }
+    Err(roll_back(parts, failure, flags.timeout).await)
 }
 
 fn stopped(signal: &str) -> Error {
@@ -692,7 +630,7 @@ fn stopped(signal: &str) -> Error {
 
 /// The Linux build an upgrade hands out when it holds: the apps folder,
 /// each program's name and installed path, and the version.
-pub(super) type Handout = (PathBuf, Vec<(String, PathBuf)>, String);
+type Handout = (PathBuf, Vec<(String, PathBuf)>, String);
 
 /// After `ahjo install` put Swarm's node at `binary` and it serves as
 /// `version`: hands out what is in place as the node's Linux build in its
@@ -939,7 +877,6 @@ fn product_part(
             service: unit,
             listen: here.listen.to_string(),
             named: Some((product.name.into(), instance.name.clone())),
-            pid: None,
             restarted: false,
             crashed: now == "activating",
             still_down: None,
@@ -996,11 +933,6 @@ fn keep(parts: &mut [Part]) -> Result<(), Error> {
                     _ => apps::link_or_copy(&swap.to, &kept)?,
                 }
                 swap.kept = true;
-                // A copy is on the disk before what it copies is replaced.
-                std::fs::File::open(&kept)
-                    .and_then(|file| file.sync_all())
-                    .map_err(|e| io("writing", &kept, e))?;
-                super::settle_folder(&kept);
             }
         }
     }
@@ -1010,8 +942,8 @@ fn keep(parts: &mut [Part]) -> Result<(), Error> {
 /// Puts every new file in, then restarts each server and waits for it to
 /// answer as its new build. Answers what failed first, if anything did: a
 /// stop is a failure like another.
-async fn run(journal: &mut Journal, flags: &Flags, stops: &mut Stops) -> Option<String> {
-    for part in &mut journal.parts {
+async fn run(parts: &mut [Part], flags: &Flags, stops: &mut Stops) -> Option<String> {
+    for part in parts.iter_mut() {
         for swap in &mut part.swaps {
             // Recorded first, so files an upgrade cut off here put in place
             // are still known as install's own.
@@ -1038,18 +970,12 @@ async fn run(journal: &mut Journal, flags: &Flags, stops: &mut Stops) -> Option<
             }
         }
     }
-    for at in 0..journal.parts.len() {
-        for of in 0..journal.parts[at].servers.len() {
+    for part in parts {
+        let is_swarm = part.is_swarm();
+        for server in &mut part.servers {
             // Noted first: a new server may change what is stored, which
             // the rollback puts back only for one that ran.
-            journal.parts[at].servers[of].restarted = true;
-            if let Err(error) = journal.save() {
-                journal.parts[at].servers[of].restarted = false;
-                return Some(error.message);
-            }
-            let part = &mut journal.parts[at];
-            let is_swarm = part.is_swarm();
-            let server = &mut part.servers[of];
+            server.restarted = true;
             let before = super::closed_areas(&server.listen).await;
             let restarted = systemctl(&["restart", &server.service]);
             // One not restarted may run on as the old build: never let by.
@@ -1307,7 +1233,7 @@ async fn finish(
 }
 
 /// Puts every part back as it was before `failure`, and says how that went.
-pub(super) async fn roll_back(mut parts: Vec<Part>, failure: String, timeout: Duration) -> Error {
+async fn roll_back(mut parts: Vec<Part>, failure: String, timeout: Duration) -> Error {
     // The new servers stop first, newest first, so none writes again after
     // its files or its data are put back.
     for part in parts.iter_mut().rev() {
@@ -1319,7 +1245,6 @@ pub(super) async fn roll_back(mut parts: Vec<Part>, failure: String, timeout: Du
             }
         }
     }
-    step("stopped");
     // A part whose new server would not stop keeps its new files: the
     // build it runs stays what is in place, and the error says so.
     for part in &mut parts {
@@ -1334,7 +1259,6 @@ pub(super) async fn roll_back(mut parts: Vec<Part>, failure: String, timeout: Du
             }
         }
     }
-    step("files back");
     // Swarm's stored relay files as the build before wrote them: it does
     // not read a newer schema. Only once its node is stopped and its program
     // is back; another file that will not go back never keeps it from
@@ -1363,7 +1287,6 @@ pub(super) async fn roll_back(mut parts: Vec<Part>, failure: String, timeout: Du
             };
             let since = SystemTime::now();
             let started = systemctl(&["start", &server.service]);
-            step(&format!("started {}", server.service));
             server.back = match started {
                 Err(error) => Back::Failed(error.message),
                 Ok(_) => match answers(

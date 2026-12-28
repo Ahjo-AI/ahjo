@@ -353,7 +353,7 @@ impl Brain {
     }
 
     /// What was done to the pages on each day of the time zone `zone`, the
-    /// oldest first. A home from before that could be asked lists only the
+    /// oldest first. A node that reads the brain itself lists only the
     /// days pages were worked on, as they are in UTC.
     pub async fn days(&self, zone: &str) -> Result<DaysListed, Error> {
         self.home().await?.days(zone).await

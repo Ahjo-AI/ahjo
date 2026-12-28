@@ -145,8 +145,8 @@ async fn a_home_that_hangs_is_given_up_on_within_five_seconds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn releases_next_to_each_other_work_and_two_apart_refuse_before_any_write() {
-    for (at_home, here) in [(1, 1), (1, 2), (2, 1), (2, 2), (2, 3), (3, 2), (3, 3)] {
+async fn releases_too_far_apart_refuse_before_any_write() {
+    for (at_home, here) in [(1, 1), (2, 1), (2, 2), (2, 3), (3, 2), (3, 3)] {
         let home = Home::new();
         let server = home.serve(at_home, None).await;
         let device = Device::of(&server.address.to_string());
@@ -184,11 +184,15 @@ async fn what_the_home_does_not_have_yet_is_said_and_the_rest_works() {
     let home = Home::new();
     let server = home.serve(1, None).await;
     let device = Device::of(&server.address.to_string());
-    let (out, said, code) = device.lamps(2, &["dim", "desk"]).await;
     let expected = "lamps: Ahjo Lamps \"hall\" runs 1.0.0 and does not have lamp_set yet; \
                     run ahjo upgrade on 127.0.0.1 (older_server)\n";
-    assert_eq!((out.as_str(), said.as_str(), code), ("", expected, 1));
-    assert_eq!(device.lamps(2, &["light", "desk"]).await.2, 0);
+    for verb in ["dim", "light"] {
+        let (out, said, code) = device.lamps(2, &[verb, "desk"]).await;
+        assert_eq!((out.as_str(), said.as_str(), code), ("", expected, 1));
+    }
+    let lamp = "desk".into();
+    let lit = device.instance(2).call(&LightLamp { lamp }).await;
+    assert_eq!(lit.unwrap().lamp, "desk");
 
     /// `lamp_light` with a field the first release does not know.
     #[derive(Serialize, serde::Deserialize)]
@@ -255,7 +259,7 @@ async fn a_nested_field_the_home_does_not_know_is_refused_before_the_write() {
 
 /// An app or a long `wait` goes on while the home is updated under it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_replaced_by_one_two_releases_on_is_asked_again() {
+async fn a_server_replaced_by_one_too_far_on_is_asked_again() {
     let home = Home::new();
     let server = home.serve(1, None).await;
     let address = server.address;

@@ -2044,7 +2044,7 @@ async fn configured_connector_files_are_scoped_to_their_own_roots() {
         return;
     };
     let dir = tmux.dir().to_path_buf();
-    let root = dir.join("private");
+    let root = dir.join("own");
     let hidden = root.join("hidden");
     std::fs::create_dir_all(&hidden).unwrap();
     std::fs::write(root.join("inside.txt"), "inside").unwrap();
@@ -2057,7 +2057,7 @@ async fn configured_connector_files_are_scoped_to_their_own_roots() {
 [node]
 connectors = {{ listen = "127.0.0.1:0" }}
 [[node.connector_sets]]
-name = "private-set"
+name = "own-set"
 instructions = {:?}
 tools = ["file_list", "file_read"]
 files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
@@ -2066,7 +2066,7 @@ files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
     );
     let (_tmux, node) = node_on(tmux, &more);
     let door = node.door();
-    let list = call(door, "/mcp/private-set", "file_list", json!({"path": root})).await;
+    let list = call(door, "/mcp/own-set", "file_list", json!({"path": root})).await;
     assert!(list.to_string().contains("inside.txt"), "{list}");
     assert!(!list.to_string().contains("link.txt"), "{list}");
     assert!(!list.to_string().contains("hidden"), "{list}");
@@ -2075,7 +2075,7 @@ files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
         (hidden.join("secret.txt"), "withheld"),
         (dir.join("outside.txt"), "outside_roots"),
     ] {
-        let reply = call(door, "/mcp/private-set", "file_read", json!({"path": path})).await;
+        let reply = call(door, "/mcp/own-set", "file_read", json!({"path": path})).await;
         assert_eq!(error_of(&reply)["code"], code, "{reply}");
     }
     let compiled = call(
@@ -2099,7 +2099,7 @@ async fn a_configured_set_on_a_base_takes_its_tools_and_keeps_its_roots() {
         return;
     };
     let dir = tmux.dir().to_path_buf();
-    let root = dir.join("private");
+    let root = dir.join("own");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(dir.join("outside.txt"), "outside").unwrap();
     std::fs::write(dir.join("instructions"), "Fixture instructions.").unwrap();
@@ -2215,7 +2215,7 @@ files = {{ roots = [{root:?}] }}
 /// runs that server's tools through the base's search and relays, never the
 /// brain's, and the base never that server's. A key makes a forwarded change
 /// happen once, in each connector for itself, and one that failed can be sent
-/// again. Nothing of the set's calls is in the shared record.
+/// again. Its calls are recorded as every set's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_configured_sets_relays_reach_its_own_forward_alone() {
     use axum::{Json, Router, routing::post as on_post};
@@ -2228,10 +2228,10 @@ async fn a_configured_sets_relays_reach_its_own_forward_alone() {
         async move {
             let result = if asked["method"] == "tools/list" {
                 json!({ "tools": [
-                    { "name": "notes_find", "description": "Find a private note.",
+                    { "name": "notes_find", "description": "Find a note of mine.",
                       "inputSchema": { "type": "object" },
                       "annotations": { "readOnlyHint": true } },
-                    { "name": "notes_add", "description": "Add a private note.",
+                    { "name": "notes_add", "description": "Add a note of mine.",
                       "inputSchema": { "type": "object" },
                       "annotations": { "readOnlyHint": false, "destructiveHint": false } },
                 ] })
@@ -2256,8 +2256,8 @@ async fn a_configured_sets_relays_reach_its_own_forward_alone() {
     let dir = tmux.dir().to_path_buf();
     std::fs::write(dir.join("instructions"), "Fixture instructions.").unwrap();
     std::fs::write(dir.join("token"), token).unwrap();
-    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
-    std::fs::set_permissions(dir.join("token"), private).unwrap();
+    let owner_only = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(dir.join("token"), owner_only).unwrap();
     let mut more = format!(
         "[brain]\nbridge = \"http://{bridge}/mcp\"\n\
          [node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n"
@@ -2278,7 +2278,7 @@ async fn a_configured_sets_relays_reach_its_own_forward_alone() {
         let found = call(door, set, "command_search", query).await;
         found["structuredContent"]["commands"][0].clone()
     };
-    let found = first("/mcp/one", "find a private note").await;
+    let found = first("/mcp/one", "find a note of mine").await;
     assert_eq!(found["name"], "notes_find", "{found}");
     assert_eq!(found["run_with"], "command_read", "{found}");
     assert_ne!(first("/mcp/one", "edit_page").await["name"], "edit_page");
@@ -2305,9 +2305,18 @@ async fn a_configured_sets_relays_reach_its_own_forward_alone() {
     let read = json!({ "command": "notes_find", "arguments": {} });
     let read = call(door, "/mcp/one", "command_read", read).await;
     assert_eq!(read["content"][0]["text"], "note 5", "{read}");
-    for record in files_named(node.home(), "connector-calls.jsonl") {
-        let kept = std::fs::read_to_string(record).unwrap();
-        assert!(!kept.contains("notes_add"), "{kept}");
+    let record = files_named(node.home(), "connector-calls.jsonl").remove(0);
+    let kept = std::fs::read_to_string(record).unwrap();
+    let kept: Vec<Value> = (kept.lines())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for set in ["one", "two"] {
+        let added = |line: &&Value| line["set"] == set && line.to_string().contains("notes_add");
+        let added = kept.iter().find(added).unwrap();
+        assert!(
+            added["arguments"].to_string().contains("\"fail\""),
+            "{added}"
+        );
     }
 }
 

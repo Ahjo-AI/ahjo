@@ -9,7 +9,7 @@ mod product;
 use std::process::ExitCode;
 
 use ahjo_core::Error;
-use ahjo_node_kit::product::{Instance, OLDER_SERVER, serve};
+use ahjo_node_kit::product::{Instance, serve};
 use product::{LampLit, LightLamp, SetLamp};
 
 #[tokio::main]
@@ -60,20 +60,15 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// How each release lights a lamp: the second sends the new form, and the
-/// old one to a server that does not have the new one yet.
+/// How each release lights a lamp: from the second on, in the new form.
 async fn light(number: usize, instance: &Instance, lamp: &str) -> Result<LampLit, Error> {
-    let old = LightLamp { lamp: lamp.into() };
+    if number == 1 {
+        return instance.call(&LightLamp { lamp: lamp.into() }).await;
+    }
     let new = SetLamp {
         lamp: lamp.into(),
         percent: 100,
         shade: None,
     };
-    if number == 1 {
-        return instance.call(&old).await;
-    }
-    match instance.call(&new).await {
-        Err(error) if number == 2 && error.code == OLDER_SERVER => instance.call(&old).await,
-        answer => answer,
-    }
+    instance.call(&new).await
 }

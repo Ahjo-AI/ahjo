@@ -307,8 +307,7 @@ pub struct PageHistory {
 /// remembers them.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct DayList {
-    /// Only these days, each of them, also those with nothing. A server
-    /// from before spans refuses it, having done nothing.
+    /// Only these days, each of them, also those with nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span: Option<DaySpan>,
 }
@@ -861,8 +860,8 @@ pub struct PageVersion {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct DaysListed {
-    /// The time zone whose days they are; empty where no span was asked for,
-    /// and from a server that knows none: then they are days in UTC.
+    /// The time zone whose days they are; empty where no span was asked for:
+    /// then they are days in UTC.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub zone: String,
     pub days: Vec<DayWorked>,
@@ -1365,65 +1364,21 @@ mod tests {
 
     use super::*;
 
-    /// The contract as it was before spans, to read answers with.
-    #[derive(Debug, Deserialize, Serialize, PartialEq)]
-    struct OlderDays {
-        days: Vec<OlderDay>,
-        reordered: usize,
-    }
-
-    #[derive(Debug, Deserialize, Serialize, PartialEq)]
-    struct OlderDay {
-        day: String,
-        pages: Vec<String>,
-    }
-
     #[test]
-    fn days_are_read_by_an_older_app_and_from_an_older_server() {
-        let older = json!({"days": [{"day": "2031-02-03", "pages": ["a.md"]}], "reordered": 2});
-        let read: DaysListed = serde_json::from_value(older.clone()).unwrap();
-        assert_eq!((read.zone.as_str(), read.reordered), ("", 2));
-        assert!(read.days[0].gone.is_empty());
-        // What is asked and answered without a span is what it was.
-        assert_eq!(serde_json::to_value(&read).unwrap(), older);
-        let asked = serde_json::to_value(DayList::default()).unwrap();
-        assert_eq!(asked, json!({}));
-
-        let newer = DaysListed {
-            zone: "Europe/Helsinki".into(),
-            days: vec![DayWorked {
-                day: "2031-02-03".into(),
-                pages: vec!["a.md".into()],
-                gone: vec!["b.md".into()],
-            }],
-            reordered: 2,
-        };
-        let read: OlderDays = serde_json::from_value(serde_json::to_value(newer).unwrap()).unwrap();
-        assert_eq!(serde_json::to_value(read).unwrap(), older);
-    }
-
-    #[test]
-    fn a_citation_is_read_by_an_older_app_and_from_an_older_server() {
-        #[derive(Debug, Deserialize, Serialize)]
-        struct OlderCitation {
-            page: PageLine,
-            quote: String,
-        }
+    fn a_citation_says_whose_it_is_where_that_is_known() {
         let page = serde_json::to_value(PageLine::default()).unwrap();
-        let older = json!({"page": page, "quote": "Oak is cheap."});
-        let read: Citation = serde_json::from_value(older.clone()).unwrap();
+        let bare = json!({"page": page, "quote": "Oak is cheap."});
+        let read: Citation = serde_json::from_value(bare).unwrap();
         assert_eq!((read.said_on, read.on_page_since), (None, None));
         assert_eq!((read.whose, read.name), (Whose::Unknown, None));
 
-        let mut newer = json!({"page": page, "quote": "Oak is cheap.", "said_on": "2031-02-03",
+        let mut whole = json!({"page": page, "quote": "Oak is cheap.", "said_on": "2031-02-03",
             "on_page_since": "2031-02-04", "whose": "user"});
-        let read: Citation = serde_json::from_value(newer.clone()).unwrap();
+        let read: Citation = serde_json::from_value(whole.clone()).unwrap();
         assert_eq!(read.whose, Whose::User);
-        assert_eq!(serde_json::to_value(read).unwrap(), newer);
-        let read: OlderCitation = serde_json::from_value(newer.clone()).unwrap();
-        assert_eq!(serde_json::to_value(read).unwrap(), older);
-        newer["whose"] = json!("a_choir");
-        let read: Citation = serde_json::from_value(newer).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), whole);
+        whole["whose"] = json!("a_choir");
+        let read: Citation = serde_json::from_value(whole).unwrap();
         assert_eq!(read.whose, Whose::Unknown);
     }
 

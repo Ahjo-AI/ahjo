@@ -570,15 +570,6 @@ impl Mcp {
         let (Some(_), Some(args)) = (&self.door, args) else {
             return;
         };
-        // The shared connector record keeps no payload of a set with files of
-        // its own.
-        if self
-            .sets
-            .iter()
-            .any(|set| set.files.is_some() && Some(set.name.as_str()) == caller.set.as_deref())
-        {
-            return;
-        }
         let tool = tool.to_owned();
         let kept = notice::Kept { tool, args, call };
         *caller.kept.lock().unwrap_or_else(|e| e.into_inner()) = Some(kept);

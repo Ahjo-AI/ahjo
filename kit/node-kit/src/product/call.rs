@@ -1,18 +1,13 @@
 //! Running a command on an instance's server, on this machine or at its
 //! home ([`Place`]).
 //!
-//! Machines do not update at the same moment, so a command meets a server
-//! of another release. The rule that makes it work: **every release keeps
-//! what the release before it sent and understood**. A removal, or a change
-//! of meaning, takes two releases: the new form beside the old one, then
-//! the old one goes. Each connection first asks the server its release and
-//! sends nothing further when the two are more than one apart.
-//!
-//! In the release with both forms, send the new one and, on
-//! [`OLDER_SERVER`], the old one: the server itself says with that refusal
-//! that nothing was done ([`super::NOT_TAKEN`]). It refuses a request with a
-//! field it does not know, at any depth, so it never drops one unsaid. The
-//! types of an answer take such fields, so none has `deny_unknown_fields`.
+//! Machines do not update at the same moment, so a command may meet a server
+//! of another release. Each connection first asks the server its release. When
+//! the two are too far apart ([`ahjo_core::release`]) it sends nothing further,
+//! and the refusal names the command that updates the older one. A nearer
+//! server that lacks the command, or a field of it at any depth, refuses it
+//! with nothing done ([`super::NOT_TAKEN`]), and the caller is told to update
+//! that server ([`OLDER_SERVER`]). No older form is sent instead.
 
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
@@ -52,8 +47,8 @@ pub const OLDER_SERVER: &str = "older_server";
 impl Instance {
     /// Runs the command `C` names on this instance's server. A refusal keeps
     /// the command's own code. Of those made here, nothing was done on
-    /// `no_server` (none answers), `too_far_apart` (two releases or more)
-    /// and [`OLDER_SERVER`]; on `timeout` no answer came to a command that
+    /// `no_server` (none answers), `too_far_apart` and
+    /// [`OLDER_SERVER`]; on `timeout` no answer came to a command that
     /// may be done.
     pub async fn call<C: TypedCommand>(&self, request: &C) -> Result<C::Output, Error> {
         self.call_from(request, None).await

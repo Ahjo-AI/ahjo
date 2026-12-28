@@ -28,7 +28,7 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::pick::{Highlight, Pick};
 use ahjo_core::NodeId;
-use ahjo_issue_contract::commands::{EditIssue, FileReport, IssueKind, ListIssues, Report as Kept};
+use ahjo_issue_contract::commands::{FileReport, IssueKind, ListIssues};
 use ahjo_terminals_contract::drawn::{Drawn, SeatsDrawn, SessionsDrawn, Showing};
 use gpui::{
     App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
@@ -562,9 +562,12 @@ impl Report {
                 project: Some(project.name.clone()),
                 kind: Some(kind),
             };
-            let Some((result, untyped)) = send(&this, &node, request, kind, cx).await else {
+            let call =
+                |r: &mut Report, cx: &mut Context<Report>| r.host.call(node.clone(), request, cx);
+            let Ok(call) = this.update(cx, call) else {
                 return;
             };
+            let result = call.await;
             let _ = this.update(cx, |report, cx| {
                 // Another report may have been opened since.
                 let is_this = report.opened == opened;
@@ -596,24 +599,21 @@ impl Report {
                                     .unwrap_or(&reference)
                                     .to_owned();
                                 let host = report.host.clone();
-                                let said = match &untyped {
-                                    Some(why) => {
-                                        format!("Filed {id}, its type not set: {why}")
-                                    }
-                                    None => format!("Filed {id}"),
-                                };
-                                Status::new(and(said)).action("Show", move |_, cx| {
-                                    let _ = host.ask(
-                                        Ask::Reveal {
-                                            what: "item".into(),
-                                            id: reference.clone(),
-                                            node: Some(node.clone()),
-                                            part: None,
-                                            beside: false,
-                                        },
-                                        cx,
-                                    );
-                                })
+                                Status::new(and(format!("Filed {id}"))).action(
+                                    "Show",
+                                    move |_, cx| {
+                                        let _ = host.ask(
+                                            Ask::Reveal {
+                                                what: "item".into(),
+                                                id: reference.clone(),
+                                                node: Some(node.clone()),
+                                                part: None,
+                                                beside: false,
+                                            },
+                                            cx,
+                                        );
+                                    },
+                                )
                             }
                             None => Status::new(and("Report kept, not filed".into())),
                         };
@@ -640,47 +640,6 @@ impl Report {
         })
         .detach();
     }
-}
-
-/// Files `request` on `node`: its answer, and why the issue did not get
-/// its type, if it did not. A node from before the choice refuses the type
-/// before it keeps anything, so the report goes again with the type in its
-/// text, all a GitHub issue can hold, and the issue gets its type after. `None` when the report is gone.
-async fn send(
-    this: &gpui::WeakEntity<Report>,
-    node: &NodeId,
-    mut request: FileReport,
-    kind: IssueKind,
-    cx: &mut gpui::AsyncApp,
-) -> Option<(Result<Kept, ahjo_core::Error>, Option<String>)> {
-    let call = |request: FileReport, cx: &mut gpui::AsyncApp| {
-        this.update(cx, |r, cx| r.host.call(node.clone(), request, cx))
-    };
-    let result = call(request.clone(), cx).ok()?.await;
-    if !result.as_ref().is_err_and(refuses_type) {
-        return Some((result, None));
-    }
-    request.kind = None;
-    request.evidence = format!("{}\n\nType: {}", request.evidence, kind.as_str());
-    let result = call(request, cx).ok()?.await;
-    let Some(reference) = result.as_ref().ok().and_then(|k| k.reference.clone()) else {
-        return Some((result, None));
-    };
-    let edit = EditIssue {
-        reference,
-        kind: Some(kind.as_str().into()),
-        ..Default::default()
-    };
-    let edited = this
-        .update(cx, |r, cx| r.host.call(node.clone(), edit, cx))
-        .ok()?
-        .await;
-    Some((result, edited.err().map(|e| e.message)))
-}
-
-/// Whether a node refused a report only because it does not know its type.
-fn refuses_type(error: &ahjo_core::Error) -> bool {
-    error.code == "invalid_argument" && error.message.starts_with("unknown arguments: type;")
 }
 
 /// Where a guess from the asking page's project came from, as the line
@@ -1357,21 +1316,6 @@ mod tests {
         assert_eq!(words(screen, Sends::Note), "Send only the note");
         assert_eq!(words(None, Sends::Note), "Send only the note");
         assert_eq!(words(None, Sends::Whole), "Send without a picture");
-    }
-
-    #[test]
-    fn only_a_node_that_does_not_know_the_type_is_sent_it_without() {
-        let error = |code: &str, message: &str| ahjo_core::Error::new(code, message);
-        let fields = "accepted fields: text, pins";
-        assert!(refuses_type(&error(
-            "invalid_argument",
-            &format!("unknown arguments: type; {fields}")
-        )));
-        assert!(!refuses_type(&error(
-            "invalid_argument",
-            &format!("unknown arguments: crops, type; {fields}")
-        )));
-        assert!(!refuses_type(&error("tracker_error", "type")));
     }
 
     #[test]

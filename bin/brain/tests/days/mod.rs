@@ -58,7 +58,7 @@ fn days_tell_what_came_of_the_pages_and_who_did_it_where_that_is_recorded() {
             {"day": "2031-02-04", "pages": []},
         ]})
     );
-    // As an app from before spans asks and reads it.
+    // Without a span: every day in UTC.
     let days = home.call("day_list", &json!({}));
     assert!(days.get("zone").is_none(), "{days}");
     let last = days["days"].as_array().unwrap().last().unwrap();

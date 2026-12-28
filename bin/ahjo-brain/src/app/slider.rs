@@ -808,7 +808,8 @@ impl BrainApp {
             return;
         };
         let read = read.map(|listed| {
-            // A server from before spans names none: its days are UTC's.
+            // A node that reads the brain itself names none: its days are
+            // UTC's.
             let zone = match listed.zone.as_str() {
                 "" => "UTC".to_owned(),
                 zone => zone.to_owned(),

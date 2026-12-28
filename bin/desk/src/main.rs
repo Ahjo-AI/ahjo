@@ -633,8 +633,6 @@ async fn checked(server: &Server, request: &AskCreate) -> Result<(), Failed> {
     };
     let checks = match server.call(&asked).await {
         Ok(checks) => checks,
-        // A server from before there was a check.
-        Err(error) if error.code == "unknown_command" => return Ok(()),
         Err(error) if error.code == "no_check" => return Err(unchecked(&error.message)),
         Err(error) => return Err(error.into()),
     };

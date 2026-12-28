@@ -32,8 +32,8 @@ three apart:
   owns them.
 - **User data.** A brain's pages, a desk's asks and answers, Beads stores and
   the configuration. They belong to the user and live outside the
-  installation. Upgrades never lose them, or change their format without a
-  way back. Ahjo writes each only through the product that owns its format.
+  installation. Upgrades never lose them. Ahjo writes each only through the
+  product that owns its format.
 
 These boundaries hold across them:
 
@@ -46,12 +46,10 @@ These boundaries hold across them:
   products and each workspace's own servers.** It remembers where its updates
   come from, the releases or a node it follows, and one command updates all of
   it from there.
-- **Different versions work together during an update.** Connected products
-  go on working with the version just before or after their own. When two are
-  too far apart, they say so and name the command that fixes it. The rule
-  that keeps this true is in `kit/core/src/release.rs`. So far it covers a
-  product's command, the Desk app and Ahjo Desk's server; Swarm's app still
-  needs a node of its own protocol version.
+- **Different versions are not promised to work together.** Products too far
+  apart say so and name the command that updates them
+  (`kit/core/src/release.rs`). Swarm's app needs a node of its own
+  protocol version.
 - **Three servers, built alike.** Swarm's node, Ahjo Desk's server and Ahjo
   Brain's server are separate Rust programs on one node kit, so a command, an
   error and a tool behave the same in each. None needs another to run, and
@@ -301,11 +299,10 @@ commit to the user's other machines, which so stay in step with it. A Linux
 machine that follows the node updates from it by itself
 (`bin/ahjo/src/install/follow.rs`).
 
-An upgrade that is stopped ends whole, on the old builds or the new. It
-answers a stop it can hear itself. For one it cannot, such as the machine
-going down, it keeps a journal in the config folder, and the next install,
-upgrade or uninstall first puts right what it left
-(`bin/ahjo/src/install/halfway.rs`).
+When a new build does not answer, the same upgrade puts every old one back
+(`bin/ahjo/src/install/upgrade.rs`). It does the same when it is stopped with
+Ctrl+C or SIGTERM. One that was killed, or cut off by the machine going down,
+is not repaired by itself: run it again.
 
 ## Kit
 

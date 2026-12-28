@@ -211,7 +211,7 @@ It draws through your graphics driver. On a machine without one it draws in
 software, which needs Ubuntu 24.04 or newer: on 22.04 its window stays black.
 The node and the `ahjo` command work on both.
 
-### Private connector settings
+### Connector sets of your own
 
 A node can add a tool set for a workspace with its own tools and instructions:
 
@@ -220,7 +220,7 @@ A node can add a tool set for a workspace with its own tools and instructions:
 name = "my-workspace"
 instructions = "workspace.md"
 forward = "http://127.0.0.1:3211/mcp"
-forward_token_file = "private/bridge-token"
+forward_token_file = "bridge-token"
 tools = ["file_list", "file_read"]
 files = { roots = ["/path/to/workspace"], withheld = ["/path/to/workspace/keys"] }
 ```
@@ -238,11 +238,11 @@ that set's whole surface: its tools, `command_search`, `command_read` and
 marks on what a chat sends an agent. The set
 keeps its own instructions, forward and file roots, and reaches no brain
 command; its search finds the tools of its own forward. Calls through a
-configured set go to the node's log with the set and client, not to
-`connector-calls.jsonl`.
+configured set are recorded in `connector-calls.jsonl` with their arguments,
+as every connector's are.
 
-When the main config is tracked, `[node] connector_sets_file` can name a
-private TOML file containing the same tables as `[[connector_sets]]`.
+`[node] connector_sets_file` can name another TOML file with the same tables,
+as `[[connector_sets]]`, such as when the main config is tracked in Git.
 Relative paths resolve from the main config's directory.
 
 ### Update and remove
