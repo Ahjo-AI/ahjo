@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# land: puts this branch on main and has it installed on the user's machine.
+set -euo pipefail
+[ $# -eq 0 ] || { cat >&2 <<'EOT'; exit 2; }
+usage: land
+
+Run it in your worktree, rebased on origin/main, once its checks passed. It
+pushes HEAD to main, starts `deploy --landed` as a systemd user unit, which goes
+on without you, and brings the shared checkout up to main. You hear from the
+deploy only when the commit was not installed.
+EOT
+here=$(dirname "$(realpath "$0")")
+shared=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+git push origin HEAD:main
+systemd-run --user --collect --unit "ahjo-land-$(git rev-parse --short=7 HEAD)" \
+  -E TMUX="${TMUX:-}" -E TMUX_PANE="${TMUX_PANE:-}" "$here/deploy" --landed
+if [ "$(git -C "$shared" branch --show-current)" = main ]; then
+  git -C "$shared" merge -q --ff-only origin/main
+fi

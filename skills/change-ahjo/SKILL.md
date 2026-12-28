@@ -17,7 +17,7 @@ rules your change touches before you build, not after the review:
 | A command, contract or node area | `GLOSSARY.md`; `ARCHITECTURE.md` Rules the compiler holds, Node areas, Stored data and Errors; the area's node crate rustdoc |
 | `kit/` | `ARCHITECTURE.md` Kit and Rules the compiler holds; tell the other owners when its interface changes |
 | Install, upgrade or the Windows apps | `ARCHITECTURE.md` Install and upgrade and `bin/ahjo/src/install/mod.rs`, then [lead-and-deploy.md](lead-and-deploy.md) |
-| Leading lanes, trying a batch on Windows, deploying | [lead-and-deploy.md](lead-and-deploy.md) |
+| Leading lanes, trying a commit on Windows, deploying by hand | [lead-and-deploy.md](lead-and-deploy.md) |
 
 ## Where a change lives
 
@@ -82,18 +82,29 @@ Before a change goes to main it passes one full set of checks. Choose either
   when it includes an app crate (named `ahjo-app*` or `ahjo-*-app`), 4 for
   the rest.
 
-When either set passes, push to main and bring the shared checkout up to it, which only
-moves `/srv/ahjo` when it is on `main` with no tracked file changed.
-Untracked files do not count: a fast-forward refuses to overwrite one, and
-the user keeps some there, so counting them would block every
-fast-forward:
+## Land
+
+Landing puts your commits on main and installs them on the user's machine.
+First write in your commit messages, each on one line that starts with the word:
+
+- `Note: <App or page>: <what the user can now do or see>` for each change the
+  user will notice, such as `Note: Desk: an answer whose session is gone offers
+  to start one`. These lines are the version's notes. They are public: no
+  private project's content, no prompts and nothing about the user.
+- `By-hand: <why>` when stored data converts, a setting must change first or
+  the version of Host's ledger changes. Nothing is installed until the lead
+  does it.
+
+When either set of checks passes:
 
 ```sh
-git fetch origin && git rebase origin/main && git push origin HEAD:main
-test "$(git -C /srv/ahjo branch --show-current)" = main \
-  && test -z "$(git -C /srv/ahjo status --porcelain --untracked-files=no)" \
-  && git -C /srv/ahjo merge --ff-only origin/main
+git fetch origin && git rebase origin/main && skills/change-ahjo/land
 ```
+
+`land` pushes, starts the install and returns. The install waits for other
+deploys and for running relay runs. Sessions live on. You get a message only
+when your commit was not installed: find the cause and land a fix, or pass a
+`By-hand` message to the lead.
 
 Then look at the CI run for your commit (`gh run list -R Ahjo-AI/ahjo`).
 Afterwards remove what you made:
@@ -128,3 +139,5 @@ and sessions out of them:
    clicks, keys and typing are what show focus, order and dead ends.
 4. Stop what you started: `skills/change-ahjo/try-linux stop $S`. The
    folder's files stay.
+5. Before you land, run your commit's Windows apps and look at every
+   screenshot: [lead-and-deploy.md](lead-and-deploy.md), Try it on Windows.

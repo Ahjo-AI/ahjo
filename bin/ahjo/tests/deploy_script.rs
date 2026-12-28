@@ -1,11 +1,12 @@
 //! `skills/change-ahjo/deploy`, which puts a commit of main on the user's
-//! machine, run on scratch repositories: an origin, the deploy worktree and
+//! machine, and `land` beside it, which starts that, run on scratch repositories: an origin, the deploy worktree and
 //! the Windows clone, each the trial's own. The script names the last two by
 //! absolute path, so the trial runs a copy with those lines replaced, and
 //! fails if one is not there to replace. Its `PATH` holds only basic tools,
 //! `git` and stand-ins: `heavy` builds nothing and leaves an `ahjo` whose
 //! `upgrade` moves the trial's node, a file naming the build it runs, or
-//! rolls back; `tmux` names the session `deployer`. Nothing here reaches the
+//! rolls back; `tmux` names the session `deployer`; `systemd-run` runs the
+//! command itself. Nothing here reaches the
 //! user's node, checkouts, sessions or GitHub.
 #![cfg(target_os = "linux")]
 
@@ -16,15 +17,12 @@ use std::time::{Duration, Instant};
 use ahjo_testkit::tmux::write_script;
 use ahjo_testkit::{fresh_dir, git};
 
-const SCRIPT: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../skills/change-ahjo/deploy"
-);
+const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/change-ahjo");
 
 /// The system tools the script and the stand-ins use.
 const TOOLS: &[&str] = &[
-    "sh", "cat", "cp", "cut", "date", "flock", "git", "grep", "head", "mkdir", "realpath", "sed",
-    "sleep", "sort", "tail",
+    "bash", "sh", "cat", "cp", "cut", "date", "dirname", "flock", "git", "grep", "head", "mkdir",
+    "realpath", "sed", "sleep", "sort", "tail",
 ];
 
 /// The build: the checkout's commit, in an `ahjo` that upgrades to it. While
@@ -58,17 +56,40 @@ fi
 echo "$built" > "$TRIAL/node"
 "#;
 
-/// The installed `ahjo`, asking the node; no `node` file, no answer.
+/// The installed `ahjo`, asking the node; no `node` file, no answer. Its one
+/// relay run has the status in `run`, and `asked` counts who wanted to know.
+/// What a session is sent goes to `told`, unless `session-gone` is there.
 const AHJO: &str = r#"#!/bin/sh
-[ "$*" = "version --json" ] || exit 64
-node=$(cat "$TRIAL/node") || exit 1
-echo "{\"node\":{\"version\":\"0.0.1+$node\"}}"
+case "$1 $2" in
+  "version --json")
+    node=$(cat "$TRIAL/node") || exit 1
+    echo "{\"node\":{\"version\":\"0.0.1+$node\"}}" ;;
+  "run list")
+    echo asked >> "$TRIAL/asked"
+    echo "{\"runs\":[{\"status\":\"$(cat "$TRIAL/run")\"}]}" ;;
+  "session send")
+    [ ! -e "$TRIAL/session-gone" ] && [ -z "$TMUX_PANE" ] || exit 1
+    echo "$3: $4" >> "$TRIAL/told" ;;
+  *) exit 64 ;;
+esac
 "#;
 
-/// `jq -er .node.version` of that answer.
+/// What the script asks `jq` of those answers.
 const JQ: &str = r#"#!/bin/sh
-[ "$*" = "-er .node.version" ] || exit 64
-sed 's/.*"version":"\([^"]*\)".*/\1/'
+case $* in
+  '-er .node.version') sed 's/.*"version":"\([^"]*\)".*/\1/' ;;
+  '-e any(.runs[]; .status == "running")') grep -q '"status":"running"' ;;
+  *) exit 64 ;;
+esac
+"#;
+
+/// `systemd-run` as `land` calls it, in the foreground.
+const SYSTEMD_RUN: &str = r#"#!/bin/sh
+[ "$1 $2 $3" = "--user --collect --unit" ] || exit 64
+echo "$4" > "$TRIAL/unit"
+shift 4
+while [ "$1" = -E ]; do export "$2"; shift 2; done
+"$@" || true
 "#;
 
 /// `tmux display` of the pane the deploy runs in.
@@ -96,7 +117,7 @@ struct Ran {
 impl Trial {
     fn new(commits: usize) -> Trial {
         let dir = fresh_dir("ahjo-deploy-script");
-        for made in ["tools", "home", "work"] {
+        for made in ["tools", "home", "work", "skill"] {
             std::fs::create_dir(dir.join(made)).unwrap();
         }
         let path = std::env::var_os("PATH").unwrap();
@@ -107,15 +128,24 @@ impl Trial {
                 .unwrap_or_else(|| panic!("{tool} is not on PATH"));
             std::os::unix::fs::symlink(real, dir.join("tools").join(tool)).unwrap();
         }
-        for (name, text) in [("heavy", HEAVY), ("ahjo", AHJO), ("jq", JQ), ("tmux", TMUX)] {
+        for (name, text) in [
+            ("heavy", HEAVY),
+            ("ahjo", AHJO),
+            ("jq", JQ),
+            ("tmux", TMUX),
+            ("systemd-run", SYSTEMD_RUN),
+        ] {
             write_script(&dir.join("tools").join(name), text);
         }
         write_script(&dir.join("built-ahjo"), BUILT_AHJO);
         std::fs::write(dir.join("unhealthy"), "").unwrap();
+        std::fs::write(dir.join("run"), "blocked").unwrap();
         std::fs::write(dir.join("notes"), "Desk: a change\n").unwrap();
         std::fs::write(dir.join("session-path"), "/srv/ahjo\n").unwrap();
 
-        let mut script = std::fs::read_to_string(SCRIPT).unwrap();
+        let scripts = Path::new(SCRIPTS);
+        std::fs::copy(scripts.join("land"), dir.join("skill/land")).unwrap();
+        let mut script = std::fs::read_to_string(scripts.join("deploy")).unwrap();
         for (name, value) in [
             ("DEPLOY", dir.join("deploy")),
             ("WIN", dir.join("win")),
@@ -135,7 +165,10 @@ impl Trial {
                 .iter()
                 .any(|own| script.contains(own))
         );
-        write_script(&dir.join("deploy-script"), script);
+        // How long it waits between two looks at the relay runs.
+        assert_eq!(script.matches("sleep 5").count(), 1);
+        let script = script.replace("sleep 5", "sleep 0.05");
+        write_script(&dir.join("skill/deploy"), script);
 
         let mut trial = Trial {
             dir,
@@ -227,9 +260,13 @@ impl Trial {
 
     /// The script, in a pane of the session `deployer`.
     fn script(&self) -> Command {
+        self.command("deploy")
+    }
+
+    fn command(&self, script: &str) -> Command {
         let mut command = Command::new(real_bash());
         command
-            .arg(self.dir.join("deploy-script"))
+            .arg(self.dir.join("skill").join(script))
             .current_dir(&self.dir)
             .env_clear()
             .env("PATH", self.dir.join("tools"))
@@ -276,6 +313,44 @@ impl Trial {
         assert!(!ran.is_ok, "{}", ran.out);
         assert!(ran.err.contains("the upgrade failed"), "{}", ran.err);
         assert_eq!(self.node(), before);
+    }
+
+    /// Puts one more commit on origin's main, changing `file`; its number.
+    fn lands(&mut self, file: &str, message: &str) -> usize {
+        let path = self.dir.join("work").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, message).unwrap();
+        self.git("work", &["add", "."]);
+        self.git("work", &["commit", "-q", "-m", message]);
+        let origin = self.dir.join("origin").display().to_string();
+        self.git("work", &["push", "-q", &origin, "main"]);
+        self.main.push(self.git("work", &["rev-parse", "HEAD"]));
+        self.main.len() - 1
+    }
+
+    /// `deploy --landed`, which must succeed or not as `is_ok` says.
+    #[track_caller]
+    fn installs_landed(&self, is_ok: bool) -> Ran {
+        let ran = self.ran(self.script().arg("--landed").output().unwrap());
+        assert_eq!(ran.is_ok, is_ok, "{}{}", ran.out, ran.err);
+        ran
+    }
+
+    /// The last thing written to `file`; nothing when it is not there.
+    fn last(&self, file: &str) -> String {
+        let text = std::fs::read_to_string(self.dir.join(file)).unwrap_or_default();
+        text.lines().last().unwrap_or_default().to_owned()
+    }
+
+    /// Waits until `is_so`, while `deploy` runs.
+    #[track_caller]
+    fn until(&self, deploy: &mut std::process::Child, is_so: impl Fn() -> bool) {
+        let limit = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(60));
+        while !is_so() {
+            assert!(deploy.try_wait().unwrap().is_none(), "the deploy ended");
+            assert!(Instant::now() < limit, "it never came to that");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Tries to deploy main's commit `n`, which must be refused as older
@@ -440,12 +515,7 @@ fn a_second_deploy_stops_and_names_the_first() {
     let mut command = trial.deploying(2);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut first = command.spawn().unwrap();
-    let limit = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(60));
-    while !trial.dir.join("building").exists() {
-        assert!(first.try_wait().unwrap().is_none(), "the first ended");
-        assert!(Instant::now() < limit, "the first never built");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    trial.until(&mut first, || trial.dir.join("building").exists());
     let second = trial.deploy(1);
     std::fs::remove_file(trial.dir.join("held")).unwrap();
     let first = trial.ran(first.wait_with_output().unwrap());
@@ -536,4 +606,158 @@ fn the_windows_clone_is_tidied_before_it_is_checked_out() {
         steps.chunks(2).all(|pair| pair == ["tidies", "tidied"]),
         "{log}"
     );
+}
+
+/// ahjo-88tt.22: `land` alone puts a branch on main, on the node and in the
+/// shared checkout. The notes are the commits' own.
+#[test]
+fn landing_a_branch_installs_it() {
+    let trial = Trial::new(1);
+    trial.git(".", &["clone", "-q", "origin", "shared"]);
+    trial.git(
+        "shared",
+        &["worktree", "add", "-q", "-b", "lane", "../lane"],
+    );
+    for (code, message) in [
+        (
+            "a",
+            "One\n\nNote: Desk: you can now do one\nCo-Authored-By: x",
+        ),
+        (
+            "b",
+            "Two\n\nWhy.\n\nNote: Files: you can now do two\n\nCo-Authored-By: x",
+        ),
+    ] {
+        std::fs::write(trial.dir.join("lane/code"), code).unwrap();
+        trial.git("lane", &["commit", "-qam", message]);
+    }
+    let landed = trial.git("lane", &["rev-parse", "HEAD"]);
+    let mut land = trial.command("land");
+    let ran = trial.ran(land.current_dir(trial.dir.join("lane")).output().unwrap());
+    assert!(ran.is_ok, "{}{}", ran.out, ran.err);
+
+    assert_eq!(trial.git("origin", &["rev-parse", "main"]), landed);
+    assert_eq!(trial.git("shared", &["rev-parse", "HEAD"]), landed);
+    assert_eq!(trial.last("node"), landed[..7]);
+    assert_eq!(trial.last("unit"), format!("ahjo-land-{}", &landed[..7]));
+    assert_eq!(
+        trial.git("origin", &["tag", "-l", "--format=%(contents)", "v2"]),
+        "Desk: you can now do one\nFiles: you can now do two"
+    );
+    assert_eq!(trial.last("told"), "");
+}
+
+/// ahjo-88tt.22: what lands while a run is waited for goes in with it, and a
+/// run that starts during the build is waited for too.
+#[test]
+fn a_running_relay_run_is_waited_for() {
+    let mut trial = Trial::new(1);
+    trial.lands("code", "two");
+    let run = |status: &str| std::fs::write(trial.dir.join("run"), status).unwrap();
+    run("running");
+    std::fs::write(trial.dir.join("held"), "").unwrap();
+    let mut first = trial.script();
+    first
+        .arg("--landed")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut first = first.spawn().unwrap();
+    trial.until(&mut first, || trial.dir.join("asked").exists());
+    let newest = trial.lands("code", "three");
+
+    let run = |status: &str| std::fs::write(trial.dir.join("run"), status).unwrap();
+    run("blocked");
+    trial.until(&mut first, || trial.dir.join("building").exists());
+    std::fs::remove_file(trial.dir.join("asked")).unwrap();
+    run("running");
+    std::fs::remove_file(trial.dir.join("held")).unwrap();
+    trial.until(&mut first, || trial.dir.join("asked").exists());
+    assert_eq!(trial.node(), 0);
+    run("succeeded");
+    let first = trial.ran(first.wait_with_output().unwrap());
+    assert!(first.is_ok, "{}{}", first.out, first.err);
+    assert_eq!(trial.node(), newest);
+    let notes = trial.git("origin", &["tag", "-l", "--format=%(contents)", "v2"]);
+    assert_eq!(notes, "Nothing you will notice changed.");
+
+    // The second landing finds its commit installed.
+    trial.installs_landed(true);
+    assert_eq!(trial.tagged("deploy", "v3"), None);
+}
+
+#[test]
+fn landed_docs_and_tests_are_not_installed() {
+    let mut trial = Trial::new(1);
+    trial.lands("docs/a.md", "docs");
+    trial.lands("bin/ahjo/tests/a.rs", "tests");
+    trial.installs_landed(true);
+    assert_eq!(trial.node(), 0);
+    assert_eq!(trial.tagged("deploy", "v2"), None);
+}
+
+#[test]
+fn a_landed_commit_marked_by_hand_waits_for_the_lead() {
+    let mut trial = Trial::new(1);
+    trial.lands("code", "two\n\nBy-hand: the Desk's data converts");
+    let newest = trial.lands("code", "three");
+    trial.installs_landed(false);
+    assert_eq!(trial.node(), 0);
+    let told = trial.last("told");
+    assert!(told.starts_with("deployer: [from Ahjo's deploy]"), "{told}");
+    assert!(told.contains("by hand: the Desk's data converts"), "{told}");
+
+    trial.deploys(newest, 2);
+    let after = trial.lands("code", "four");
+    trial.installs_landed(true);
+    assert_eq!(trial.node(), after);
+}
+
+/// The lander is told, or where its session is gone this machine's own program.
+#[test]
+fn a_landed_version_that_rolls_back_is_told_and_not_tried_again() {
+    let mut trial = Trial::new(1);
+    let bad = trial.lands("code", "two");
+    std::fs::write(trial.dir.join("unhealthy"), &trial.main[bad][..7]).unwrap();
+    trial.installs_landed(false);
+    assert_eq!(trial.node(), 0);
+    assert!(trial.last("told").contains("the upgrade failed"));
+
+    let local = trial.dir.join("home/.config/ahjo");
+    std::fs::create_dir_all(&local).unwrap();
+    write_script(
+        &local.join("deploy-failed"),
+        "#!/bin/sh\ncat > \"$TRIAL/told-here\"\n",
+    );
+    std::fs::write(trial.dir.join("session-gone"), "").unwrap();
+    std::fs::remove_file(trial.dir.join("building")).unwrap();
+    trial.installs_landed(false);
+    assert!(!trial.dir.join("building").exists());
+    let told = trial.last("told-here");
+    assert!(told.contains("its upgrade failed before"), "{told}");
+
+    let fixed = trial.lands("code", "three");
+    trial.installs_landed(true);
+    assert_eq!(trial.node(), fixed);
+}
+
+/// This machine's own step runs once the node has the version, and its failure
+/// is told.
+#[test]
+fn after_a_deploy_this_machines_own_step_runs() {
+    let mut trial = Trial::new(1);
+    let local = trial.dir.join("home/.config/ahjo");
+    std::fs::create_dir_all(&local).unwrap();
+    write_script(
+        &local.join("after-deploy"),
+        "#!/bin/sh\ncp \"$TRIAL/node\" \"$TRIAL/after\"\n[ ! -e \"$TRIAL/after-fails\" ]\n",
+    );
+    trial.lands("code", "two");
+    trial.installs_landed(true);
+    assert_eq!(trial.last("after"), trial.last("node"));
+
+    std::fs::write(trial.dir.join("after-fails"), "").unwrap();
+    let newest = trial.lands("code", "three");
+    trial.installs_landed(false);
+    assert_eq!(trial.node(), newest);
+    assert!(trial.last("told").contains("after-deploy failed"));
 }

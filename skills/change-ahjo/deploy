@@ -4,13 +4,14 @@
 # deploy worktree and the Windows apps of the same commit (both carry the tag),
 # upgrades the node, reads the node's version once and fails unless it runs the
 # built commit, then pushes the tag. Prints `deployed <build> as Ahjo <N>` only
-# then. Run it as one background job and wait: while `heavy` queues the builds
-# it outlasts a foreground command.
+# then. `land` starts it as `deploy --landed`. By hand, run it as one background
+# job and wait: while `heavy` queues the builds it outlasts a foreground command.
 set -euo pipefail
 
 usage() {
   cat <<'EOT'
 usage: deploy --notes <file> [--commit <commit>]
+       deploy --landed
        deploy --draft [--commit <commit>]
        deploy --check <commit>
 
@@ -26,6 +27,13 @@ usage: deploy --notes <file> [--commit <commit>]
            origin/main and hold everything the last version does; a version
            whose upgrade failed does not count while the commit holds
            everything the node runs. Draft its notes with --draft --commit.
+  --landed what `land` starts: deploy origin/main's newest once no other deploy
+           and no relay run is running, with the lines `Note: ` of the commits
+           the node lacks as notes. Nothing to do when the node has it or only
+           docs, tests or skills changed. It installs nothing when one of those
+           commits says `By-hand: <why>` or the version failed to upgrade
+           before. Whatever stops it is told to the session it was started
+           from, else to ~/.config/ahjo/deploy-failed (on stdin)
   --draft  print the commits since the last version that change what runs
            (not docs or tests only), material for writing the notes, never
            the notes themselves; fetches tags and changes nothing else. With
@@ -33,6 +41,9 @@ usage: deploy --notes <file> [--commit <commit>]
            holds, whatever versions there are after it
   --check  only the check: fail unless the running node's version ends
            in +<the first 7 characters of commit>; changes nothing
+
+After the upgrade --notes and --landed run ~/.config/ahjo/after-deploy, if it is
+there: a program of this machine's own, such as one that upgrades another node.
 EOT
 }
 
@@ -59,6 +70,9 @@ check() {
 DEPLOY=/home/perttu/.cache/ahjo-dev/deploy
 WIN=/mnt/c/Users/pertt/ahjo-build
 CARGO_EXE=/mnt/c/Users/pertt/.cargo/bin/cargo.exe
+LOCAL=$HOME/.config/ahjo
+# Files that change nothing the user runs.
+UNSEEN='(\.md$|^docs/|^skills/|/tests/|^kit/testkit/|^\.github/)'
 
 # The last version a commit reaches: v<N> with the largest N; nothing when
 # there is none yet.
@@ -140,12 +154,42 @@ draft() {
   fi
   git -C "$DEPLOY" log --format=%h "${range[@]}" | while read -r h; do
     git -C "$DEPLOY" diff-tree --no-commit-id --name-only -r "$h" |
-      grep -qvE '(\.md$|^docs/|^skills/|/tests/|^kit/testkit/|^\.github/)' || continue
+      grep -qvE "$UNSEEN" || continue
     git -C "$DEPLOY" log -1 --format=%s "$h" |
       sed -E 's/ \([^()]*([a-z]+-[a-z0-9]{3,}|AH[0-9]+|SQ[0-9]+)[^()]*\)$//' |
       sed "s/^/$h  /"
   done
 }
+
+# Ends the deploy, saying why.
+WHY="the install failed"
+stop() { WHY=$1; echo "deploy: $1" >&2; exit 1; }
+
+# Waits while a relay run is running: a command the upgrade cuts off is not run
+# again by itself.
+wait_for_runs() {
+  while ahjo run list --from "$(date +%s%3N)" --json |
+    jq -e 'any(.runs[]; .status == "running")' >/dev/null; do sleep 5; done
+}
+
+# Tells the session that landed why its commit was not installed.
+tell() {
+  local to text="[from Ahjo's deploy] After your landing: $WHY. Log: journalctl --user -e -u 'ahjo-land-*'"
+  to=$(pane '#S')
+  # Without its pane, or the message would carry the session's own name.
+  [ -n "$to" ] && TMUX='' TMUX_PANE='' ahjo session send "$to" "$text" ||
+    "$LOCAL/deploy-failed" <<< "$text"
+}
+
+# A deploy that stops before the upgrade leaves no version behind.
+MADE=
+LANDED=
+ended() {
+  local code=$?
+  [ -z "$MADE" ] || git -C "$DEPLOY" tag -d "$MADE" >/dev/null
+  [ -z "$LANDED" ] || [ "$code" = 0 ] || tell
+}
+trap ended EXIT
 
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
@@ -159,6 +203,7 @@ case ${1:-} in
     WANT=${4-origin/main}
     [ $# -eq 2 ] || hash_only "$WANT" || exit
     NOTES=$(realpath -e -- "$2") || { echo "deploy: no notes file $2" >&2; exit 2; } ;;
+  --landed) [ $# -eq 1 ] || { usage >&2; exit 2; }; LANDED=1 WANT=origin/main ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -171,8 +216,13 @@ cd "$DEPLOY"
 LOCK=$(git rev-parse --absolute-git-dir)/deploying
 DEPLOYING="$(session) is deploying $WANT since $(date '+%F %H:%M')"
 exec 9>>"$LOCK"
-flock -n 9 || { echo "deploy: $(cat "$LOCK"); nothing was changed" >&2; exit 1; }
+if [ -n "$LANDED" ]; then
+  flock 9
+else
+  flock -n 9 || { echo "deploy: $(cat "$LOCK"); nothing was changed" >&2; exit 1; }
+fi
 echo "$DEPLOYING" > "$LOCK"
+[ -z "$LANDED" ] || wait_for_runs
 git fetch origin 9>&-
 git fetch --tags origin 9>&-
 C=$(on_main "$WANT") || exit
@@ -185,12 +235,26 @@ for V in $MISSED; do
   git show-ref --verify -q "refs/upgrade-failed/$V" && holds_node "$C" ||
     { echo "deploy: $WANT is older than Ahjo ${V#v}" >&2; exit 2; }
 done
+if [ -n "$LANDED" ]; then
+  NODE=$(node_version) || exit
+  NODE=${NODE##*+}
+  ! git merge-base --is-ancestor "$C" "$NODE" || { echo "deploy: the node has ${C:0:7}"; exit; }
+  CHANGED=$(git diff --name-only "$NODE" "$C")
+  grep -qvE "$UNSEEN" <<< "$CHANGED" || { echo "deploy: only docs, tests or skills changed"; exit; }
+  [ -z "$(git for-each-ref --points-at "$C" refs/upgrade-failed)" ] ||
+    stop "${C:0:7} is not installed: its upgrade failed before"
+  BODIES=$(git log --reverse --format=%B "$NODE..$C")
+  BY_HAND=$(sed -n 's/^By-hand: //p' <<< "$BODIES")
+  [ -z "$BY_HAND" ] || stop "${C:0:7} waits for whoever leads the work to install it by hand: $BY_HAND"
+  NOTES=$(git rev-parse --absolute-git-dir)/landed-notes
+  sed -n 's/^Note: //p' <<< "$BODIES" > "$NOTES"
+  [ -s "$NOTES" ] || echo "Nothing you will notice changed." > "$NOTES"
+fi
 git checkout --detach "$C"
 # The version: the commit's own v<N> when it has one (a release's vX.Y.Z is
 # not a version here), else the next, tagged here
 # and pushed only once the node runs it.
 TAG=$(git tag -l 'v[0-9]*' --points-at "$C" | { grep -E '^v[0-9]+$' || true; } | head -1)
-MADE=
 if [ -z "$TAG" ]; then
   grep -q '[^[:space:]]' "$NOTES" 2>/dev/null ||
     { echo "deploy: $NOTES holds no notes; deploy --draft lists what moved" >&2; exit 2; }
@@ -199,8 +263,6 @@ if [ -z "$TAG" ]; then
   TAG=v$(( ${LAST:-0} + 1 ))
   GIT_COMMITTER_NAME=$(public_session) git tag -a "$TAG" -F "$NOTES" "$C"
   MADE=$TAG
-  # A deploy that stops before the upgrade leaves no version behind.
-  trap '[ -n "$MADE" ] && git -C "$DEPLOY" tag -d "$MADE" >/dev/null' EXIT
 else
   echo "deploy: $C is already $TAG; its notes stand"
 fi
@@ -229,12 +291,13 @@ fetch_win -q "$DEPLOY" '+refs/tags/v*:refs/tags/v*'
 # Checked out, not merged: a clone already past $C would stay on its newer commit.
 git -C "$WIN" checkout -q --detach "$C"
 (cd "$WIN" && heavy run --memory 8 -- "$CARGO_EXE" build --release -p ahjo-app-swarm -p ahjo-app-brain -p ahjo-app-desk -p ahjo) 9>&-
+[ -z "$LANDED" ] || wait_for_runs
 # Host may have been put in charge since.
 knows_hosts_ledger
 # From the upgrade on, the node may run this version, so its tag stays even
 # if what follows fails: removing it would give its number to another commit.
 MADE=
-fail() { echo "deploy: $1" >&2; echo "deploy: $TAG is kept here; once the node runs it: git -C $DEPLOY push origin $TAG" >&2; exit 1; }
+fail() { WHY=$1; echo "deploy: $1" >&2; echo "deploy: $TAG is kept here; once the node runs it: git -C $DEPLOY push origin $TAG" >&2; exit 1; }
 target/release/ahjo upgrade --app target/release/ahjo-swarm --windows-apps "$WIN/target/release" 9>&- || {
   # For the next deploy, which may be of an earlier commit.
   git update-ref "refs/upgrade-failed/$TAG" "$C"
@@ -245,3 +308,7 @@ done_line=$(check "$C") || fail "the check failed"
 # A tag kept from a deploy that failed is not there yet; one that is stays.
 git push -q origin "refs/tags/$TAG" || fail "the node runs $TAG, but its tag is not on origin"
 echo "${done_line} as Ahjo ${TAG#v}"
+# The next deploy need not wait for this machine's own step.
+exec 9>&-
+[ ! -e "$LOCAL/after-deploy" ] || "$LOCAL/after-deploy" ||
+  stop "this node runs $TAG, but $LOCAL/after-deploy failed"
