@@ -221,7 +221,8 @@ pub(crate) fn readable(schema: u64) -> Result<(), crate::Error> {
         return Err(crate::Error::new(
             "unsupported_schema",
             format!(
-                "run ledger schema {schema} is newer than this build reads ({LEDGER_SCHEMA}); update Ahjo on the node"
+                "run ledger schema {schema} is newer than this build reads ({LEDGER_SCHEMA}); {}",
+                crate::fault::UPDATE
             ),
         ));
     }

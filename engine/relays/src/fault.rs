@@ -36,8 +36,14 @@ impl Fault {
     /// the file again only when it starts.
     pub fn said(&self, run: &str, ending: &str, restart: bool) -> String {
         format!(
-            "{}. Repair it, or move the run's files ({run}.*) out of the relays' runs folder{}",
+            "{}{} move the run's files ({run}.*) out of the relays' runs folder{}",
             self.what(run, ending),
+            // A file that a newer build wrote is whole.
+            if self.0.ends_with(UPDATE) {
+                ", or"
+            } else {
+                ". Repair it, or"
+            },
             if restart { THEN_RESTART } else { "" }
         )
     }
@@ -48,6 +54,9 @@ impl std::fmt::Display for Fault {
         f.write_str(&self.0)
     }
 }
+
+/// Ends what is said of a run that a newer build wrote.
+pub(crate) const UPDATE: &str = "update Ahjo on the node";
 
 /// Ends what is said of a run the start set aside.
 pub(crate) const THEN_RESTART: &str = ", then restart the node";
@@ -89,4 +98,24 @@ pub(crate) fn frozen_bindings(runs: &Path, run: &str) -> io::Result<crate::Bindi
     frozen(runs, run, "bindings.toml", |text| {
         toml::from_str(text).map_err(|error| crate::Error::new("invalid_data", error.to_string()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_newer_builds_run_is_not_called_broken() {
+        let newer = crate::ledger::readable(u64::MAX).unwrap_err();
+        let said = Fault::new(newer.message).said("run_a", "ndjson", false);
+        assert!(
+            said.contains("; update Ahjo on the node, or move the run's files (run_a.*)"),
+            "{said}"
+        );
+        let torn = Fault::at(3, "cut off before its end").said("run_a", "ndjson", false);
+        assert!(
+            torn.contains(". Repair it, or move the run's files"),
+            "{torn}"
+        );
+    }
 }
