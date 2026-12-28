@@ -31,8 +31,8 @@ Calendar work, so nothing about it has to be learned.
 4. **Anything shown can be opened.** Clicking any prompt, send or timer opens
    what it is in a popup beside it, floating over the week: its purpose, who
    does it, its schedule, its state and its history. The calendar stays in
-   view. Nothing opens in the window's panel for this; browsing a calendar
-   through the panel is tedious.
+   view. On this page nothing opens in the window's panel for this; browsing
+   a calendar through the panel is tedious.
 5. **Everything can be right-clicked.** Every prompt, send, timer and empty
    slot has a right-click menu with what can be done to it there.
 6. **Moving works as in a calendar.** Dragging a send of a repeating prompt to
@@ -48,6 +48,23 @@ Calendar work, so nothing about it has to be learned.
    same care as the week. Its popups have character, not a generic look.
 9. **It works on every machine and theme.** A failure on a second node shows
    as clearly as one on this machine, and every theme reads well.
+
+## The panel beside a session
+
+Beside any other page, the panel answers one question: what is going to be
+sent to this session, and when? A prompt to a session is thought of while
+looking at that session, so it is written there, and the user stays there.
+
+- A new prompt comes first, its session filled in and the keyboard in the
+  text. Its time is one press: in an hour, tonight, tomorrow morning, or when
+  the limit of the session's harness resets. Any other time, and repeating,
+  is behind Other.
+- Under it are the session's prompts, those that failed or are held first,
+  with why, then the coming ones, then its last sends. Each is edited, sent,
+  paused or deleted where it stands.
+- It follows the focused session. A prompt with something written in it stays
+  with the session it was written for.
+- It has no timers and no calendar: Open in Operations leads to those.
 
 ## Limits
 

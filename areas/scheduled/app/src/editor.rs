@@ -1,6 +1,7 @@
-//! The editor: a prompt written, sent to and timed, in a popup beside
-//! the slot pressed on the week (a new one) or beside Edit (an existing
-//! one). The same editor for both: one Repeat choice in words, read from
+//! How the editor looks: a prompt written, sent to and timed, in a popup
+//! beside the slot pressed on the week (a new one) or beside Edit (an
+//! existing one), and in the panel, where quick times come first. The same
+//! editor for all: one Repeat choice in words, read from
 //! the day pressed (AH83 journey 5), with Every and Cron as the advanced
 //! choices behind its "⋯", and the repeat read back beside the verb.
 
@@ -15,21 +16,31 @@ use ahjo_app_kit::widgets::finder::Choice;
 
 use crate::draft::Said;
 use crate::form::{self, Mode, PromptForm, ScheduleForm, WEEKDAYS};
-use crate::page::ScheduledPage;
+use crate::prompt_editor::{Place, PromptEditor};
+use crate::quick::Quick;
 use crate::tokens::*;
 
-impl ScheduledPage {
+impl Render for PromptEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.draw(window, cx)
+    }
+}
+
+impl PromptEditor {
     /// The editor's content, while a form is open: what to say, to whom,
     /// and when, then the schedule read back beside the verb. No title:
     /// it stands beside the time it was opened from.
-    pub(crate) fn editor(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn draw(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        let Some(form) = self.editor.form().cloned() else {
+        self.keep_quick();
+        let Some(form) = self.draft.form().cloned() else {
             return div().into_any_element();
         };
-        let busy = self.editor.busy();
+        let busy = self.draft.busy();
+        let in_panel = self.place == Place::Panel;
         let body = div()
-            .p(px(size::PAD))
+            // The panel has its own room around what it holds.
+            .when(!in_panel, |d| d.p(px(size::PAD)))
             .flex()
             .flex_col()
             .gap(px(EDITOR_GAP))
@@ -39,7 +50,10 @@ impl ScheduledPage {
                     .child(self.fields.prompt.clone()),
             )
             .child(self.targets(&t, &form, cx))
-            .child(self.when(&t, &form.schedule, cx));
+            .when(in_panel, |d| d.child(self.quick_times(&t, cx)))
+            .when(!in_panel || self.quick.is_none(), |d| {
+                d.child(self.when(&t, &form.schedule, cx))
+            });
         let verb = if form.id.is_some() {
             "Save"
         } else if form.copy_of.is_some() {
@@ -48,10 +62,12 @@ impl ScheduledPage {
             "Schedule"
         };
         let footer = div()
-            .mx(px(size::PAD))
-            .py(px(size::PAD))
-            .border_t_1()
-            .border_color(t.divider)
+            .when(!in_panel, |d| {
+                d.mx(px(size::PAD))
+                    .py(px(size::PAD))
+                    .border_t_1()
+                    .border_color(t.divider)
+            })
             .flex()
             .items_center()
             .gap(px(size::PAD))
@@ -62,13 +78,33 @@ impl ScheduledPage {
                     .whitespace_normal()
                     .child(self.read_back(&t, &form)),
             )
+            // A popup is left with Escape; the panel stays, so its draft is
+            // let go here.
+            .when(in_panel && self.is_held(), |d| {
+                d.child(
+                    kit::button(&t, "form-cancel", "Cancel", Kind::Quiet)
+                        .debug_selector(|| "form-cancel".into())
+                        .on_click(cx.listener(|editor, _, _, cx| editor.cancel(cx))),
+                )
+            })
             .child(
                 kit::button(&t, "form-save", verb, Kind::Primary)
                     .debug_selector(|| "form-save".into())
                     .tooltip(kit::tip("Ctrl+Enter"))
                     .when(busy, |b| b.opacity(BUSY))
-                    .on_click(cx.listener(|page, _, _, cx| page.save(cx))),
+                    .on_click(cx.listener(|editor, _, _, cx| editor.save(cx))),
             );
+        if in_panel {
+            return div()
+                .debug_selector(|| "scheduled-form".into())
+                .flex()
+                .flex_col()
+                .gap(px(EDITOR_GAP))
+                .text_color(t.text)
+                .child(body)
+                .child(footer)
+                .into_any_element();
+        }
         popup::form("scheduled-form-fields", body, footer)
             .debug_selector(|| "scheduled-form".into())
             .w(px(EDITOR_W))
@@ -87,7 +123,7 @@ impl ScheduledPage {
                 .text_color(colour)
                 .child(text)
         };
-        match self.editor.said().cloned() {
+        match self.draft.said().cloned() {
             Some(Said::Error(e)) => return line(e, t.error),
             Some(Said::Note(n)) => return line(n, t.text2),
             None => {}
@@ -170,9 +206,9 @@ impl ScheduledPage {
                                 let s = format!("let-go-{key}");
                                 move || s
                             })
-                            .on_click(
-                                cx.listener(move |page, _, _, cx| page.pick(&node, &session, cx)),
-                            ),
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                editor.pick(&node, &session, cx)
+                            })),
                     ),
             );
         }
@@ -181,11 +217,52 @@ impl ScheduledPage {
             .flex_col()
             .gap(px(TOGGLE_GAP))
             .when(!form.targets.is_empty(), |d| d.child(picked))
-            .child(
-                div()
-                    .debug_selector(|| "scheduled-send-to".into())
-                    .child(self.fields.send_to.clone()),
-            )
+            // The panel's session is filled in; let go, another is found.
+            .when(self.has_finder(form), |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "scheduled-send-to".into())
+                        .child(self.fields.send_to.clone()),
+                )
+            })
+    }
+
+    /// The times said in a word, the coming ones only, then Other, which
+    /// shows the time, the day and Repeat.
+    fn quick_times(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let now = jiff::Zoned::now().with_time_zone(crate::page::local());
+        let mut row = div()
+            .debug_selector(|| "scheduled-quick".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(TOGGLE_GAP));
+        for quick in Quick::ALL {
+            let Some(at) = quick.at(&now, self.reset) else {
+                continue;
+            };
+            let time = at.strftime("%H:%M");
+            let label = match quick {
+                Quick::InHour => "In 1 hour".to_string(),
+                Quick::Tonight => format!("Tonight {time}"),
+                Quick::Tomorrow => format!("Tomorrow {time}"),
+                Quick::Reset if at.date() == now.date() => format!("When the limit resets, {time}"),
+                Quick::Reset => format!("When the limit resets, {}", at.strftime("%a %H:%M")),
+            };
+            row = row.child(
+                toggle(t, quick.id().into(), &label, self.quick == Some(quick))
+                    .debug_selector(move || quick.id().into())
+                    .on_click(
+                        cx.listener(move |editor, _, _, cx| editor.choose_quick(Some(quick), cx)),
+                    ),
+            );
+        }
+        row.child(
+            toggle(t, "quick-other".into(), "Other", self.quick.is_none())
+                .debug_selector(|| "quick-other".into())
+                .tooltip(kit::tip("Another time, or again and again"))
+                .on_click(cx.listener(|editor, _, _, cx| editor.choose_quick(None, cx))),
+        )
     }
 
     /// When: one Repeat choice in words (Once, Daily, Weekdays, Weekly,
@@ -207,7 +284,7 @@ impl ScheduledPage {
                 toggle(t, selector.clone(), label, s.mode == mode)
                     .debug_selector(move || selector)
                     .tooltip(kit::tip(s.repeat_words(mode)))
-                    .on_click(cx.listener(move |page, _, _, cx| page.repeat(mode, cx))),
+                    .on_click(cx.listener(move |editor, _, _, cx| editor.repeat(mode, cx))),
             );
         }
         let mode = s.mode;
@@ -248,6 +325,18 @@ impl ScheduledPage {
                 .child(fields.time.clone())
         };
         match s.mode {
+            // No day was pressed on a week, so the day is asked for too.
+            Mode::Once if self.place == Place::Panel => {
+                row = row
+                    .child(
+                        div()
+                            .debug_selector(|| "scheduled-date".into())
+                            .flex_none()
+                            .w(px(DATE_FIELD))
+                            .child(fields.date.clone()),
+                    )
+                    .child(time());
+            }
             Mode::Once | Mode::Daily | Mode::Weekdays => row = row.child(time()),
             Mode::Weekly => {
                 let pressed = s.days();
@@ -261,8 +350,8 @@ impl ScheduledPage {
                             .w(px(DAY_W))
                             .px(px(0.))
                             .tooltip(kit::tip(long))
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                page.editor.change(|f| f.schedule.press_day(value));
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                editor.draft.change(|f| f.schedule.press_day(value));
                                 cx.notify();
                             })),
                     );
@@ -311,7 +400,7 @@ impl ScheduledPage {
                     .on_popup(
                         MouseButton::Left,
                         self.host
-                            .menu_from(cx.entity().downgrade(), |page, _, cx| zones(page, cx)),
+                            .menu_from(cx.entity().downgrade(), |editor, _, cx| zones(editor, cx)),
                     ),
             );
         }
@@ -333,8 +422,8 @@ impl ScheduledPage {
     /// A Repeat choice made: the form takes its days from the day pressed,
     /// and the fields it shows follow.
     pub(crate) fn repeat(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.editor.change(|f| f.schedule.choose(mode));
-        if let Some(f) = self.editor.form() {
+        self.draft.change(|f| f.schedule.choose(mode));
+        if let Some(f) = self.draft.form() {
             let pairs = [
                 (self.fields.day.clone(), f.schedule.day_of_month.to_string()),
                 (self.fields.cron.clone(), f.schedule.cron.clone()),
@@ -357,7 +446,7 @@ const REPEATS: [(Mode, &str); 5] = [
 ];
 
 /// The "⋯" menu: the advanced choices, Every and Cron.
-fn advanced_choices(now: Mode, cx: &mut Context<ScheduledPage>) -> Vec<MenuRow> {
+fn advanced_choices(now: Mode, cx: &mut Context<PromptEditor>) -> Vec<MenuRow> {
     let me = cx.entity().downgrade();
     let row = |label: &str, mode: Mode| {
         let me = me.clone();
@@ -371,10 +460,10 @@ fn advanced_choices(now: Mode, cx: &mut Context<ScheduledPage>) -> Vec<MenuRow> 
 }
 
 /// The zone's menu: this computer's, the prompt's own, and UTC.
-fn zones(page: &ScheduledPage, cx: &mut Context<ScheduledPage>) -> Vec<MenuRow> {
+fn zones(editor: &PromptEditor, cx: &mut Context<PromptEditor>) -> Vec<MenuRow> {
     let me = cx.entity().downgrade();
-    let now = page
-        .editor
+    let now = editor
+        .draft
         .form()
         .map(|f| f.schedule.timezone.clone())
         .unwrap_or_default();
@@ -399,7 +488,7 @@ fn zones(page: &ScheduledPage, cx: &mut Context<ScheduledPage>) -> Vec<MenuRow> 
                 let z = z.clone();
                 move |_, cx| {
                     let _ = me.update(cx, |p, cx| {
-                        p.editor.change(|f| f.schedule.timezone = z.clone());
+                        p.draft.change(|f| f.schedule.timezone = z.clone());
                         cx.notify();
                     });
                 }
@@ -469,11 +558,11 @@ fn unit(
     label: &'static str,
     hours: bool,
     now_hours: bool,
-    cx: &mut Context<ScheduledPage>,
+    cx: &mut Context<PromptEditor>,
 ) -> gpui::Stateful<Div> {
     toggle(t, format!("unit-{label}"), label, hours == now_hours).on_click(cx.listener(
-        move |page, _, _, cx| {
-            page.editor.change(|f| f.schedule.every_hours = hours);
+        move |editor, _, _, cx| {
+            editor.draft.change(|f| f.schedule.every_hours = hours);
             cx.notify();
         },
     ))

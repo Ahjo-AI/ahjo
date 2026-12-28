@@ -236,13 +236,23 @@ impl Readings {
         asks
     }
 
-    /// The node said its prompts changed: read while the page shows.
+    /// The node said its prompts changed, which it says only while the page
+    /// or its panel shows.
     pub fn changed(&mut self, node: &str) -> Vec<Ask> {
-        if self.shown {
-            self.read_prompts(node)
-        } else {
-            vec![]
-        }
+        self.read_prompts(node)
+    }
+
+    /// Every prompt read, with its node.
+    pub fn every_prompt(&self) -> impl Iterator<Item = (&str, &ScheduledPrompt)> {
+        self.prompts.iter().flat_map(|(node, p)| {
+            let list = p.list.iter().flatten();
+            list.map(move |prompt| (node.as_str(), prompt))
+        })
+    }
+
+    /// Why the prompts could not be read, for each node that failed.
+    pub fn unread_prompts(&self) -> impl Iterator<Item = (&str, &str)> {
+        (self.prompts.iter()).filter_map(|(node, p)| Some((node.as_str(), p.error.as_deref()?)))
     }
 
     /// The week shown is now `days`: every live node is read for it.
@@ -835,9 +845,12 @@ mod tests {
         );
         assert_eq!(week_of(&r), ["after"]);
 
-        // Hidden, a change event reads nothing; shown again, all is read.
+        // Hidden, it is told of changes only for the panel, which reads the
+        // prompts alone; shown again, all is read.
         r.show(false, false, &nodes(), noon());
-        assert!(r.changed(NODE).is_empty());
+        let (p, t) = split(r.changed(NODE));
+        assert_eq!((p.len(), t.len()), (1, 0));
+        r.finish(&p[0], prompts(&["beside"]), noon());
         both(r.show(true, false, &nodes(), noon()));
     }
 

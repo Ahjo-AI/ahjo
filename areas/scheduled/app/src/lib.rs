@@ -9,6 +9,9 @@
 //! are shown, not changed: the host owns them. Relay runs are not here:
 //! a relay is started on purpose, and its runs show on the Relays page.
 //!
+//! Beside every other page the panel ([`panel`]) shows what is going to be
+//! sent to the focused session, and schedules a prompt to it.
+//!
 //! Prompts are read when shown and after a node's change event; timers
 //! as the page opens, as the week moves and on Refresh (they send no
 //! event), and once more when a start they listed as coming has passed
@@ -30,6 +33,9 @@ mod menus;
 mod moving;
 pub mod ops;
 mod page;
+mod panel;
+mod prompt_editor;
+mod quick;
 mod readings;
 mod state;
 mod tokens;

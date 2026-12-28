@@ -7,6 +7,7 @@
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::Spot;
+use ahjo_scheduled_contract::ScheduledPrompt;
 use gpui::{App, Context, Window};
 use jiff::Zoned;
 use jiff::civil::{Time, time};
@@ -86,8 +87,25 @@ impl ScheduledPage {
                     let _ = page.update(cx, |p, cx| run(p, &node, &id, spot, window, cx));
                 }
             };
+        let edit = MenuRow::new("Edit", on(ScheduledPage::edit)).key("e");
+        let duplicate = MenuRow::new("Duplicate", on(ScheduledPage::duplicate)).key("d");
+        let mut rows = vec![open];
+        rows.extend(self.prompt_rows(&key.node, &prompt, edit, Some(duplicate)));
+        rows
+    }
+
+    /// What can be done to `prompt` where it stands: `edit`, which opens
+    /// where the menu was asked for, what the node is asked to do to it,
+    /// `duplicate` where it is offered, and Delete, asked twice.
+    pub(crate) fn prompt_rows(
+        &self,
+        node: &str,
+        prompt: &ScheduledPrompt,
+        edit: MenuRow,
+        duplicate: Option<MenuRow>,
+    ) -> Vec<MenuRow> {
         let act = |act: Act| {
-            let (page, node, prompt) = (page.clone(), key.node.clone(), prompt.clone());
+            let (page, node, prompt) = (self.me.clone(), node.to_string(), prompt.clone());
             move |_: &mut Window, cx: &mut App| {
                 let _ = page.update(cx, |p, cx| {
                     if !p.state.busy {
@@ -96,29 +114,26 @@ impl ScheduledPage {
                 });
             }
         };
-        let busy = |row: MenuRow| self.waits(row);
         let (pause, word) = if prompt.paused {
             (Act::Resume, "Resume")
         } else {
             (Act::Pause, "Pause")
         };
-        let delete = {
-            let (page, node, id) = (page.clone(), key.node.clone(), key.id.clone());
-            MenuRow::new("Delete", move |_, cx| {
-                let _ = page.update(cx, |p, cx| p.delete(&node, &id, cx));
-            })
-            .danger()
-            .delete_key()
-        };
-        vec![
-            open,
-            busy(MenuRow::new("Edit", on(ScheduledPage::edit)).key("e")),
-            busy(MenuRow::new("Send now", act(Act::Send)).key("n")),
-            busy(MenuRow::new(word, act(pause)).key("p")),
+        let (page, at, id) = (self.me.clone(), node.to_string(), prompt.id.clone());
+        let delete = MenuRow::new("Delete", move |_, cx| {
+            let _ = page.update(cx, |p, cx| p.delete(&at, &id, cx));
+        })
+        .danger()
+        .delete_key();
+        let mut rows = vec![
+            self.waits(edit),
+            self.waits(MenuRow::new("Send now", act(Act::Send)).key("n")),
+            self.waits(MenuRow::new(word, act(pause)).key("p")),
             MenuRow::rule(),
-            busy(MenuRow::new("Duplicate", on(ScheduledPage::duplicate)).key("d")),
-            busy(delete),
-        ]
+        ];
+        rows.extend(duplicate.map(|row| self.waits(row)));
+        rows.push(self.waits(delete));
+        rows
     }
 
     /// A secondary press on an empty time: a new prompt there.

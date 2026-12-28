@@ -9,12 +9,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use ahjo_app_kit::frame::Status;
-use ahjo_app_kit::hub::now_ms;
 use ahjo_app_kit::link::client::LinkState;
+use ahjo_app_kit::page::BY_AGENT;
 use ahjo_app_kit::popup::{self, Outside, Popup, PopupId, Spot};
 use ahjo_app_kit::widgets::calendar::{Calendar, Days};
-use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
-use ahjo_app_kit::widgets::finder::{Finder, FinderEvent};
+use ahjo_app_kit::widgets::field::{self, TextField};
 use ahjo_app_kit::{Host, Page};
 use ahjo_core::NodeId;
 use ahjo_core::TypedCommand;
@@ -27,14 +26,16 @@ use ahjo_scheduled_contract::commands::{
 use ahjo_scheduled_contract::{CHANGED, CHANGED_SENDS, ScheduledPrompt, SendEntry, Target, WATCH};
 use ahjo_terminals_contract::SessionList;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle,
-    Subscription, Task, Window,
+    App, AppContext, Context, Entity, FocusHandle, KeyDownEvent, ScrollHandle, Subscription, Task,
+    WeakEntity, Window,
 };
 use jiff::{Timestamp, Zoned};
 
-use crate::draft::{DraftId, Editor};
+use crate::draft::DraftId;
 use crate::form::{Mode, PromptForm, Save, ScheduleForm};
 use crate::ops::{Kind, OperationKey};
+use crate::panel::{PANEL, PromptsPanel};
+use crate::prompt_editor::{Done, Place, PromptEditor, Session};
 use crate::readings::{Answer, Ask, Readings};
 use crate::state::Scheduled;
 use ahjo_scheduled_contract::USER;
@@ -45,30 +46,6 @@ pub const TICK: Duration = Duration::from_secs(30);
 /// A press on the week means a slot of this many minutes.
 pub(crate) const STEP: u32 = 30;
 
-/// The page's text fields.
-pub(crate) struct Fields {
-    pub prompt: Entity<TextField>,
-    /// Who the prompt goes to: the kit's finder over the sessions.
-    pub send_to: Entity<Finder>,
-    pub every: Entity<TextField>,
-    pub time: Entity<TextField>,
-    pub date: Entity<TextField>,
-    pub day: Entity<TextField>,
-    pub cron: Entity<TextField>,
-    /// The page's search, over every operation's name, who and what.
-    pub search: Entity<TextField>,
-}
-
-#[derive(Clone, Copy)]
-enum Field {
-    Prompt,
-    Every,
-    Time,
-    Date,
-    Day,
-    Cron,
-}
-
 /// How the page shows its week.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
@@ -76,25 +53,6 @@ pub enum Look {
     Week,
     /// The days one under another, each its times as a list.
     Agenda,
-}
-
-/// A session a prompt may send to, as a node's terminals list it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Session {
-    /// The server's id for it (tmux's `$3`): what a prompt's target was
-    /// chosen as.
-    pub id: String,
-    pub name: String,
-    pub user: Option<String>,
-}
-
-impl Session {
-    pub fn target(&self) -> Target {
-        Target {
-            session_name: self.name.clone(),
-            unix_user: self.user.clone().unwrap_or_default(),
-        }
-    }
 }
 
 /// What a node's scheduled prompts can do, as it said
@@ -111,7 +69,8 @@ pub(crate) struct Capable {
 pub struct ScheduledPage {
     pub(crate) host: Host,
     pub(crate) state: Scheduled,
-    pub(crate) fields: Fields,
+    /// The page's search, over every operation's name, who and what.
+    pub(crate) search: Entity<TextField>,
     /// The sessions the Sessions page hears, across nodes.
     sessions: Option<Entity<SessionList>>,
     /// The clock that moves now, while the page is shown in the active
@@ -122,7 +81,7 @@ pub struct ScheduledPage {
     /// The keyboard's place while no form is open: the page's keys.
     pub(crate) focus: FocusHandle,
     /// Itself, for its keys as the keys panel runs them.
-    pub(crate) me: gpui::WeakEntity<Self>,
+    pub(crate) me: WeakEntity<Self>,
     pub(crate) look: Look,
     /// What the nodes said of what they could not read is shown.
     pub(crate) why_open: bool,
@@ -151,8 +110,12 @@ pub struct ScheduledPage {
     /// What each node's scheduled prompts can do, as it said when its
     /// prompts were last read.
     pub(crate) capable: std::collections::HashMap<String, Capable>,
-    /// The editor's one draft.
-    pub(crate) editor: Editor,
+    /// The editor in the popup, and its one draft.
+    pub(crate) editor: Entity<PromptEditor>,
+    /// What the panel shows, once it has been opened.
+    pub(crate) panel: Option<Entity<PromptsPanel>>,
+    /// Why the last act on a prompt from the panel failed.
+    pub(crate) panel_error: Option<String>,
     /// The editor's popup while it is open, and the draft it is for.
     pub(crate) editor_popup: Option<(DraftId, PopupId)>,
     /// The details card's popup while it is open, and where it stands,
@@ -194,11 +157,18 @@ impl Page for ScheduledPage {
     fn answer(
         &mut self,
         ask: ahjo_app_kit::Ask,
-        _: &'static str,
-        _: &mut Window,
+        from: &'static str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ahjo_app_kit::Ask::Reveal { id, node, part, .. } = ask else {
+        let ahjo_app_kit::Ask::Reveal {
+            id,
+            node,
+            part,
+            beside,
+            ..
+        } = ask
+        else {
             return;
         };
         let node = node.map_or_else(|| self.new_node(cx), |n| n.to_string());
@@ -206,17 +176,33 @@ impl Page for ScheduledPage {
             session_name: id,
             unix_user: part.unwrap_or_default(),
         };
-        self.new_prompt_for(node, vec![target], cx);
+        // Beside the page shown, which on Operations is this one.
+        if beside && self.host.shown_page(cx) != Some(Self::ID) {
+            self.new_prompt_beside(node, target, from == BY_AGENT, window, cx);
+        } else {
+            self.new_prompt_for(node, vec![target], cx);
+        }
+    }
+
+    fn reopen(
+        &mut self,
+        _: &ahjo_app_kit::panel::Kept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_prompts_panel(window, cx);
     }
 
     /// The form while a prompt is written, else the list.
     fn focus(&self, cx: &App) -> Option<FocusHandle> {
-        Some(match self.editor.is_open() {
-            true => self.fields.prompt.focus_handle(cx),
+        Some(match self.editor.read(cx).is_open() {
+            true => self.editor.read(cx).focus_handle(cx),
             false => self.focus.clone(),
         })
     }
 
+    /// The node says its prompts changed, and says so at once when it starts
+    /// to be listened to: as this page or its panel comes into view.
     fn frame(&mut self, node: &NodeId, _: u8, _: &[u8], _: &mut Window, cx: &mut Context<Self>) {
         let asks = self.readings.changed(node.as_str());
         self.ask(asks, cx);
@@ -269,6 +255,16 @@ impl Page for ScheduledPage {
             }
         };
         vec![
+            Chord::new(
+                "Prompts beside, or hide the panel",
+                me(|p, window, cx| p.toggle_prompts_panel(window, cx)),
+            )
+            .ctrl_shift("l")
+            .id("scheduled.panel")
+            .named("Prompts panel")
+            .opens(format!("{}/{PANEL}", Self::ID), "Prompts")
+            .group(ahjo_app_kit::keymap::group::PANELS)
+            .everywhere(),
             Chord::on_page("N", "New scheduled prompt", me(|p, _, cx| p.new_prompt(cx))),
             Chord::on_page("T", "This week", me(|p, _, cx| p.today(cx))),
             Chord::on_page(
@@ -294,70 +290,18 @@ impl Page for ScheduledPage {
 
 impl ScheduledPage {
     pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let send_to = {
-            let finder = cx.new(|cx| {
-                Finder::new("send-to", "to which session?", cx)
-                    .several()
-                    .typed_only()
-                    .rows(6)
-            });
-            cx.subscribe_in(&finder, window, |page, finder, ev, window, cx| {
-                page.sent_to(finder, ev, window, cx)
-            })
-            .detach();
-            let query = finder.read(cx).query.clone();
-            // Ctrl+Enter saves from here too, as from every field.
-            cx.subscribe(&query, |page, _, ev: &FieldEvent, cx| {
-                if *ev == FieldEvent::SubmitAlt {
-                    page.save(cx);
-                }
-            })
-            .detach();
-            finder
-        };
-        let mut make = |which: Field, placeholder: &str, prose: bool| {
-            let f = cx.new(|cx| {
-                let f = TextField::new(cx, placeholder);
-                if prose { f.prose() } else { f }
-            });
-            cx.subscribe_in(&f, window, move |page, f, ev, window, cx| match ev {
-                FieldEvent::Changed => {
-                    let text = f.read(cx).text.clone();
-                    page.editor.change(|form| match which {
-                        Field::Prompt => form.prompt = text,
-                        Field::Every => form.schedule.every_value = text,
-                        Field::Time => form.schedule.time = text,
-                        Field::Date => form.schedule.date = text,
-                        Field::Day => form.schedule.day_of_month = text.trim().parse().unwrap_or(0),
-                        Field::Cron => form.schedule.cron = text,
-                    });
-                    cx.notify();
-                }
-                // Ctrl+Enter saves from any field; Enter does from the
-                // one-line ones.
-                FieldEvent::SubmitAlt | FieldEvent::Submit => page.save(cx),
-                FieldEvent::Tab => page.step_field(f, false, window, cx),
-                FieldEvent::TabBack => page.step_field(f, true, window, cx),
-                _ => {}
-            })
-            .detach();
-            f
-        };
-        let fields = Fields {
-            prompt: make(Field::Prompt, "What should they be told?", true),
-            send_to,
-            every: make(Field::Every, "30", false),
-            time: make(Field::Time, "HH:MM", false),
-            date: make(Field::Date, "YYYY-MM-DD", false),
-            day: make(Field::Day, "1", false),
-            cron: make(Field::Cron, "minute hour day month weekday", false),
-            search: cx.new(|cx| TextField::new(cx, "Search")),
-        };
-        cx.observe(&fields.search, |_, _, cx| cx.notify()).detach();
+        let search = cx.new(|cx| TextField::new(cx, "Search"));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let sessions = host.model::<SessionList>(cx);
         if let Some(sessions) = &sessions {
             cx.observe(sessions, |_, _, cx| cx.notify()).detach();
         }
+        let me = cx.weak_entity();
+        let editor = cx.new(|cx| PromptEditor::new(host.clone(), me, Place::Popup, window, cx));
+        cx.subscribe(&editor, |page, _, Done(draft), cx| {
+            page.close_editor(*draft, cx)
+        })
+        .detach();
         let calendar = Calendar::new();
         calendar.reveal(now_fraction());
         let activation = cx.observe_window_activation(window, |page, window, cx| {
@@ -374,7 +318,7 @@ impl ScheduledPage {
         ScheduledPage {
             host,
             state: Scheduled::default(),
-            fields,
+            search,
             sessions,
             tick: None,
             _activation: activation,
@@ -394,7 +338,9 @@ impl ScheduledPage {
             moves_opened: 0,
             move_focus: cx.focus_handle(),
             capable: Default::default(),
-            editor: Editor::default(),
+            editor,
+            panel: None,
+            panel_error: None,
             editor_popup: None,
             card: None,
             cards_opened: 0,
@@ -796,22 +742,7 @@ impl ScheduledPage {
 
     /// The sessions on `node` a prompt may send to, by name.
     pub(crate) fn sessions_on(&self, node: &str, cx: &App) -> Vec<Session> {
-        let Some(list) = &self.sessions else {
-            return vec![];
-        };
-        let mut sessions: Vec<Session> = list
-            .read(cx)
-            .sessions
-            .iter()
-            .filter(|s| s.node == node)
-            .map(|s| Session {
-                id: s.id.clone(),
-                name: s.name.clone(),
-                user: s.user.clone(),
-            })
-            .collect();
-        sessions.sort_by(|a, b| a.name.cmp(&b.name));
-        sessions
+        crate::prompt_editor::sessions_on(self.sessions.as_ref(), node, cx)
     }
 
     /// Reads one node's prompts again, after a write.
@@ -848,25 +779,6 @@ impl ScheduledPage {
         }));
     }
 
-    /// Fills the fields from the form just opened.
-    fn fill(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.editor.form() else {
-            return;
-        };
-        let fields = &self.fields;
-        let pairs = [
-            (fields.prompt.clone(), f.prompt.clone()),
-            (fields.every.clone(), f.schedule.every_value.clone()),
-            (fields.time.clone(), f.schedule.time.clone()),
-            (fields.date.clone(), f.schedule.date.clone()),
-            (fields.day.clone(), f.schedule.day_of_month.to_string()),
-            (fields.cron.clone(), f.schedule.cron.clone()),
-        ];
-        for (field, text) in pairs {
-            field.update(cx, |f, cx| f.set(&text, false, cx));
-        }
-    }
-
     /// Opens the editor on `form` beside `spot` (outlined while it is
     /// open), with the keyboard in its prompt. One draft at a time: an
     /// open one saving is kept, and a changed one asks first
@@ -878,7 +790,8 @@ impl ScheduledPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((id, replaced)) = self.editor.open(form, now_ms()) else {
+        let opened = self.editor.update(cx, |e, cx| e.open(form, None, cx));
+        let Some((id, replaced)) = opened else {
             cx.notify();
             return;
         };
@@ -888,33 +801,25 @@ impl ScheduledPage {
             // nothing ([`Editor::closed`]).
             self.host.close_popup(popup, cx);
         }
-        self.fill(cx);
         let view = popup::drawn(
-            &cx.entity(),
-            |p: &mut Self, w, cx| Some(p.editor(w, cx)),
+            &self.editor,
+            |e: &mut PromptEditor, w, cx| Some(e.draw(w, cx)),
             cx,
         );
-        let (asked, closed) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (asked, closed) = (self.editor.downgrade(), cx.entity().downgrade());
         let popup = self.host.popup(
             Popup::beside(spot, view)
-                .focus(self.fields.prompt.focus_handle(cx))
+                .focus(self.editor.read(cx).focus_handle(cx))
                 .outside(Outside::Keep)
-                .may_close(move |_, cx| {
-                    asked
-                        .update(cx, |p, cx| {
-                            let may = p.editor.may_leave(now_ms());
-                            cx.notify();
-                            may
-                        })
-                        .unwrap_or(true)
-                })
+                .may_close(move |_, cx| asked.update(cx, |e, cx| e.may_leave(cx)).unwrap_or(true))
                 .on_dismiss(move |window, cx| {
                     let _ = closed.update(cx, |p, cx| p.editor_closed(id, window, cx));
                 }),
             cx,
         );
         self.editor_popup = popup.map(|popup| (id, popup));
-        field::focus(&self.fields.prompt, window, cx);
+        let prompt = self.editor.read(cx).fields.prompt.clone();
+        field::focus(&prompt, window, cx);
         cx.notify();
     }
 
@@ -924,8 +829,8 @@ impl ScheduledPage {
         if self.editor_popup.is_some_and(|(open, _)| open == id) {
             self.editor_popup = None;
         }
-        self.editor.closed(id);
-        if !self.editor.is_open() {
+        self.editor.update(cx, |e, _| e.draft.closed(id));
+        if !self.editor.read(cx).is_open() {
             window.focus(&self.focus, cx);
         }
         cx.notify();
@@ -955,63 +860,11 @@ impl ScheduledPage {
         self.open(form, spot, window, cx);
     }
 
-    /// Tab goes on to the form's next field and Shift+Tab to the one
-    /// before, round the ones shown: the prompt, the sessions, then what
-    /// the chosen schedule asks for.
-    fn step_field(
-        &mut self,
-        from: &Entity<TextField>,
-        back: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(form) = self.editor.form() else {
-            return;
-        };
-        let fields = &self.fields;
-        let sessions = fields.send_to.read(cx).query.clone();
-        let mut order = vec![&fields.prompt, &sessions];
-        order.extend(match form.schedule.mode {
-            Mode::Every => vec![&fields.every],
-            Mode::Once | Mode::Daily | Mode::Weekdays | Mode::Weekly => vec![&fields.time],
-            Mode::Monthly => vec![&fields.time, &fields.day],
-            Mode::Cron => vec![&fields.cron],
-        });
-        let at = order.iter().position(|f| *f == from).unwrap_or(0);
-        let step = if back { order.len() - 1 } else { 1 };
-        let to = order[(at + step) % order.len()];
-        if *to == sessions {
-            ahjo_app_kit::widgets::finder::focus(&fields.send_to, window, cx);
-            return;
-        }
-        field::focus(to, window, cx);
-        if *to == fields.prompt {
-            return;
-        }
-        // A short value is selected, so typing replaces it; a prompt is
-        // gone back to for a word of it.
-        to.update(cx, |f, cx| {
-            let text = f.text.clone();
-            f.set(&text, true, cx);
-        });
-    }
-
     /// The form's fields are gone from the page but one still holds the
     /// keyboard (the form was saved or left): the list takes it back.
     pub(crate) fn keys_to_list(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let f = &self.fields;
-        let held = [
-            &f.prompt,
-            &f.every,
-            &f.time,
-            &f.date,
-            &f.day,
-            &f.cron,
-            &f.send_to.read(cx).query,
-        ]
-        .iter()
-        .any(|field| field.read(cx).is_focused(window));
-        if !self.editor.is_open() && held {
+        let editor = self.editor.read(cx);
+        if !editor.is_open() && editor.has_keys(window, cx) {
             window.focus(&self.focus, cx);
         }
     }
@@ -1026,8 +879,8 @@ impl ScheduledPage {
     ) {
         // Typed into the search, a letter or an arrow is the search's.
         if event.keystroke.modifiers.modified()
-            || self.editor.is_open()
-            || self.fields.search.read(cx).is_focused(window)
+            || self.editor.read(cx).is_open()
+            || self.search.read(cx).is_focused(window)
         {
             return;
         }
@@ -1160,85 +1013,24 @@ impl ScheduledPage {
         }
     }
 
-    /// What the user did in the sessions' finder: a session taken or
-    /// marked is added, or let go when it was chosen; done there, the
-    /// keyboard goes on to the next field, or back to the one before.
-    fn sent_to(
+    /// Asks `node` to `save` draft `draft` of `editor`, which hears how it
+    /// went: saved, the draft is done and the prompt is shown; refused, it
+    /// stays as typed and says why. A copy is made first, then edited, so a
+    /// retry after a refused edit edits that copy.
+    pub(crate) fn save(
         &mut self,
-        finder: &Entity<Finder>,
-        ev: &FinderEvent,
-        window: &mut Window,
+        editor: WeakEntity<PromptEditor>,
+        draft: DraftId,
+        node: String,
+        save: Save,
         cx: &mut Context<Self>,
     ) {
-        let ids: Vec<gpui::SharedString> = match ev {
-            FinderEvent::Take(id) | FinderEvent::Mark(id) => vec![id.clone()],
-            FinderEvent::MarkAll(ids) => ids.clone(),
-            FinderEvent::Leave | FinderEvent::Back => {
-                let from = finder.read(cx).query.clone();
-                self.step_field(&from, matches!(ev, FinderEvent::Back), window, cx);
-                return;
-            }
-        };
-        for id in ids {
-            if let Some((node, target)) = crate::editor::target_of(&id) {
-                self.pick(&node, &target, cx);
-            }
-        }
-        if matches!(ev, FinderEvent::Take(_)) {
-            finder.update(cx, |f, cx| f.clear(cx));
-        }
-    }
-
-    /// Adds or removes a session as a target. A session of another node
-    /// moves a new prompt there, with its sessions; an edited prompt stays on
-    /// its node.
-    pub(crate) fn pick(&mut self, node: &str, target: &Target, cx: &mut Context<Self>) {
-        let target = target.clone();
-        let Some(form) = self.editor.form() else {
-            return;
-        };
-        if form.node != node {
-            if form.id.is_some() {
-                let named = self.node_name(&form.node.clone(), cx);
-                self.editor.say(format!(
-                    "This prompt is kept on {named}; its sessions are there."
-                ));
-                cx.notify();
-                return;
-            }
-            let moved = !form.targets.is_empty();
-            self.editor.change(|f| {
-                f.node = node.to_string();
-                f.targets = vec![target];
-            });
-            if moved {
-                let named = self.node_name(node, cx);
-                self.editor.say(format!(
-                    "A prompt sends into one node's sessions: now {named}."
-                ));
-            }
-            cx.notify();
-            return;
-        }
-        self.editor.change(|f| f.toggle(target));
-        cx.notify();
-    }
-
-    /// Saves the draft ([`Editor::submit`]): saved, its popup closes and
-    /// the prompt is shown; refused, the draft stays as typed and says
-    /// why. A copy is made first, then edited, so a retry after a refused
-    /// edit edits that copy.
-    pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
-        let Some((draft, node, save)) = self.editor.submit() else {
-            cx.notify();
-            return;
-        };
         let notice = match &save {
             Save::Edit(_) => "Prompt updated.",
             Save::Copy(..) => "Prompt duplicated, paused.",
             Save::Create(_) => "Prompt scheduled.",
         };
-        let at = node.clone();
+        let (at, saving) = (node.clone(), editor.clone());
         let done = move |page: &mut Self,
                          answer: Result<ScheduledPromptResult, String>,
                          cx: &mut Context<Self>| {
@@ -1249,15 +1041,13 @@ impl ScheduledPage {
                     let asks = page
                         .readings
                         .put(&at, saved.scheduled_prompt, Timestamp::now());
-                    if page.editor.answered(draft, Ok(())) {
-                        page.close_editor(draft, cx);
-                    }
+                    let _ = saving.update(cx, |e, cx| e.answered(draft, Ok(()), cx));
                     page.ask(asks, cx);
                     // The week shows it where it goes: no panel opens.
                     page.host.toast(notice, cx);
                 }
                 Err(e) => {
-                    page.editor.answered(draft, Err(e));
+                    let _ = saving.update(cx, |editor, cx| editor.answered(draft, Err(e), cx));
                 }
             }
             cx.notify();
@@ -1277,7 +1067,7 @@ impl ScheduledPage {
                         Ok(copied) => {
                             let (id, name) =
                                 (copied.scheduled_prompt.id, copied.scheduled_prompt.name);
-                            page.editor.copied(draft, &id);
+                            let _ = editor.update(cx, |e, _| e.draft.copied(draft, &id));
                             page.read(&at, cx);
                             edit.id = id;
                             edit.reads = page.reads(&at);
@@ -1317,6 +1107,7 @@ impl ScheduledPage {
     ) {
         self.state.busy = true;
         self.state.error = None;
+        self.panel_error = None;
         let (at, targets, on) = (node.to_string(), prompt.targets.len(), prompt.id.clone());
         let done = move |page: &mut Self,
                          answer: Result<(ScheduledPrompt, Option<SendEntry>), String>,
@@ -1437,6 +1228,8 @@ impl ScheduledPage {
             }
             (true, Err(e)) => self.state.error = Some(e),
             (false, Ok(notice)) => self.host.toast(&notice, cx),
+            // Done from the panel, it is said there.
+            (false, Err(e)) if self.host.panel_shows(PANEL, cx) => self.panel_error = Some(e),
             (false, Err(e)) => self.host.report(Status::failure(e), cx),
         }
         cx.notify();
@@ -1448,6 +1241,8 @@ impl ScheduledPage {
             return;
         }
         self.state.busy = true;
+        self.state.error = None;
+        self.panel_error = None;
         let (at, gone) = (node.to_string(), id.to_string());
         self.call(
             node,
@@ -1455,8 +1250,9 @@ impl ScheduledPage {
             move |page, answer, cx| {
                 page.state.busy = false;
                 if answer.is_ok() {
-                    if let Some(draft) = page.editor.deleted(&gone) {
-                        page.close_editor(draft, cx);
+                    let beside = page.panel.as_ref().map(|p| p.read(cx).editor.clone());
+                    for editor in beside.into_iter().chain([page.editor.clone()]) {
+                        editor.update(cx, |e, cx| e.deleted(&gone, cx));
                     }
                     if page.chosen.as_ref().is_some_and(|k| k.id == gone) {
                         page.close_card(cx);

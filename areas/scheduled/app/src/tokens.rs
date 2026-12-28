@@ -15,6 +15,8 @@ pub const EDITOR_GAP: f32 = 10.;
 pub const CHIP_H: f32 = 24.;
 /// The time's field, and a day's letter and the room between letters.
 pub const TIME_FIELD: f32 = 68.;
+/// Once's day, where no day was pressed.
+pub const DATE_FIELD: f32 = 104.;
 pub const DAY_GAP: f32 = 3.;
 pub const SHORT_FIELD: f32 = 90.;
 pub const DAY_W: f32 = 26.;

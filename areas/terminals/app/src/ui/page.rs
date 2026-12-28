@@ -84,7 +84,7 @@ pub enum Act {
     /// The offer to tidy up waits until there is more.
     TidyLater,
     Send(Key),
-    /// A new scheduled prompt for the session, on the Operations page.
+    /// A new scheduled prompt for the session, in the panel beside it.
     Schedule(Key),
     Attach(Key, usize),
     Unassign(Key),
@@ -2002,7 +2002,7 @@ impl Terminals {
                     id: k.name,
                     node: Some(ahjo_core::NodeId(k.node)),
                     part: Some(k.user).filter(|user| !user.is_empty()),
-                    beside: false,
+                    beside: true,
                 };
                 self.ask_page(ask, cx);
                 return;

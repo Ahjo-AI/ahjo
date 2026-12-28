@@ -2452,9 +2452,10 @@ fn a_page_starts_a_session_in_a_folder_through_launch(cx: &mut TestAppContext) {
                 id,
                 node,
                 part,
-                ..
+                beside,
             }) => {
                 assert_eq!((what.as_str(), id.as_str()), ("new-prompt", "alpha-2"));
+                assert!(beside, "the user stays with the session");
                 assert_eq!(node, Some(NodeId(running.node.clone())));
                 assert_eq!(part, None, "the node's own user");
             }

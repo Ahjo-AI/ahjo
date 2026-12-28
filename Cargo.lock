@@ -1039,6 +1039,7 @@ dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
  "ahjo-core",
+ "ahjo-harness-contract",
  "ahjo-host",
  "ahjo-host-contract",
  "ahjo-node-kit",

@@ -16,6 +16,8 @@ ahjo-scheduled-contract = { path = "../contract" }
 ahjo-host-contract = { path = "../../host/contract" }
 # The sessions a prompt may send to, as the Sessions page publishes them.
 ahjo-terminals-contract = { path = "../../terminals/contract" }
+# When a session's limit resets, which the panel offers as a time.
+ahjo-harness-contract = { path = "../../harness/contract" }
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 jiff = { version = "0.2", features = ["serde"] }
 

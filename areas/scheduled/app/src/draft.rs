@@ -49,9 +49,19 @@ pub struct Draft {
 pub struct Editor {
     next: u64,
     pub draft: Option<Draft>,
+    /// Asking to discard a draft waits for as long as it is said, for a
+    /// place where doing the same again takes a menu and not one key.
+    is_patient: bool,
 }
 
 impl Editor {
+    pub fn new(is_patient: bool) -> Editor {
+        Editor {
+            is_patient,
+            ..Editor::default()
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.draft.is_some()
     }
@@ -67,7 +77,8 @@ impl Editor {
     /// Whether the open draft may be let go now (Escape, a press outside,
     /// another opening). Never while its save is unanswered; a changed
     /// draft asks first, and the same ask again within
-    /// [`CONFIRM_MS`] lets it go.
+    /// [`CONFIRM_MS`] (while the question is said, for a patient editor)
+    /// lets it go.
     pub fn may_leave(&mut self, now: u64) -> bool {
         let Some(d) = &mut self.draft else {
             return true;
@@ -79,8 +90,9 @@ impl Editor {
         if !d.dirty {
             return true;
         }
+        let is_asked = matches!(&d.said, Some(Said::Note(said)) if said == ASK_DISCARD);
         if d.discard_armed
-            .is_some_and(|at| now.saturating_sub(at) < CONFIRM_MS)
+            .is_some_and(|at| now.saturating_sub(at) < CONFIRM_MS || (self.is_patient && is_asked))
         {
             d.discard_armed = None;
             return true;
@@ -118,6 +130,22 @@ impl Editor {
             d.discard_armed = None;
             d.said = None;
         }
+    }
+
+    /// The app sets something in the draft itself, which is no change of
+    /// the user's; not while its save is on its way.
+    pub fn adjust(&mut self, f: impl FnOnce(&mut PromptForm)) {
+        if let Some(d) = self.draft.as_mut().filter(|d| !d.busy) {
+            f(&mut d.form);
+        }
+    }
+
+    /// The draft holds something of the user's: words or a choice, a
+    /// prompt being edited or copied, or a save on its way.
+    pub fn is_held(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|d| d.dirty || d.busy || d.form.id.is_some() || d.form.copy_of.is_some())
     }
 
     /// A word about the draft, under its fields.
@@ -276,6 +304,18 @@ mod tests {
         );
         assert!(e.closed(new));
         assert!(!e.is_open());
+    }
+
+    #[test]
+    fn a_patient_editor_asks_for_as_long_as_it_says_so() {
+        let mut e = Editor::new(true);
+        e.open(written(""), 0).unwrap();
+        e.change(|f| f.prompt = "echo kept".into());
+        assert!(!e.may_leave(0));
+        assert!(e.may_leave(60_000), "still said");
+        assert!(!e.may_leave(60_000));
+        e.say("A word of something else.".into());
+        assert!(!e.may_leave(120_000), "no longer said: asked anew");
     }
 
     #[test]

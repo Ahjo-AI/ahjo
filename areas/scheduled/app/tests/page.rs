@@ -11,7 +11,7 @@ use ahjo_app_kit::Host;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_shell::Shell;
 use ahjo_node_kit::{Listing, cli};
-use ahjo_terminals_contract::{Session, SessionList};
+use ahjo_terminals_contract::{FocusedSession, Session, SessionList};
 use ahjo_testkit::node::Node;
 use ahjo_testkit::tmux::{Server, eventually, session_text};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
@@ -235,6 +235,17 @@ fn open_pages<'a>(
     name: &str,
     pages: &'static [ahjo_app_kit::Build],
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    open_on(cx, running, name, pages, "scheduled")
+}
+
+/// The same, on the page `first`.
+fn open_on<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<Fixture>,
+    name: &str,
+    pages: &'static [ahjo_app_kit::Build],
+    first: &str,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let settings = settings_dir(name).join("app.json");
     std::fs::create_dir_all(settings_dir(name)).expect("a folder");
     // The node and the link run on their own threads.
@@ -249,8 +260,8 @@ fn open_pages<'a>(
             s.hub().read(cx).fleet.here().state == LinkState::Open
         })
     });
-    until(cx, "the Operations page to show", |cx| {
-        shell.read_with(cx, |s, _| s.shown_page()) == Some("scheduled")
+    until(cx, "the first page to show", |cx| {
+        shell.read_with(cx, |s, _| s.shown_page()) == Some(first)
     });
     (shell, cx)
 }
@@ -262,6 +273,16 @@ fn settings_dir(name: &str) -> std::path::PathBuf {
 
 /// The two scratch tmux sessions, published as the Sessions page does.
 fn publish_sessions(shell: &Entity<Shell>, node: &str, cx: &mut VisualTestContext) {
+    focus_session(shell, node, None, cx);
+}
+
+/// The same, with the terminal of `focused` in front.
+fn focus_session(
+    shell: &Entity<Shell>,
+    node: &str,
+    focused: Option<&str>,
+    cx: &mut VisualTestContext,
+) {
     shell.update(cx, |s, cx| {
         let list = SessionList {
             sessions: ["alpha", "beta"]
@@ -272,7 +293,11 @@ fn publish_sessions(shell: &Entity<Shell>, node: &str, cx: &mut VisualTestContex
                     ..Session::default()
                 })
                 .collect(),
-            ..Default::default()
+            focused: focused.map(|name| FocusedSession {
+                node: node.to_string(),
+                user: String::new(),
+                name: name.into(),
+            }),
         };
         let terminals = Host::new(s.hub()).for_page("sessions", &[]);
         terminals.publish(list, cx).expect("one publisher");
@@ -466,6 +491,260 @@ fn a_new_prompt_asked_for_a_session_has_it_chosen(cx: &mut TestAppContext) {
             .any(|p| p["name"] == "echo for beta" && p["sessions"] == json!(["beta"]))
     });
     let _ = std::fs::remove_dir_all(settings_dir("for-a-session"));
+}
+
+/// Asks for a new prompt to `session` beside the page shown, as its menu does.
+fn ask_beside(shell: &Entity<Shell>, node: &str, session: &str, cx: &mut VisualTestContext) {
+    let sessions = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("sessions", &[]));
+    let ask = ahjo_app_kit::Ask::Reveal {
+        what: "new-prompt".into(),
+        id: session.into(),
+        node: Some(ahjo_core::NodeId(node.into())),
+        part: None,
+        beside: true,
+    };
+    cx.update(|_, cx| sessions.ask(ask, cx))
+        .expect("Operations answers it");
+}
+
+fn has(cx: &mut VisualTestContext, selector: String) -> bool {
+    cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+        .is_some()
+}
+
+/// Beside another page, a session's menu opens the panel: its prompt is
+/// written and saved there with the page unchanged, the session's own
+/// prompts are listed and acted on, and what changes on the node shows,
+/// though Operations was never opened.
+#[gpui::test]
+fn a_prompt_is_scheduled_beside_the_page_shown(cx: &mut TestAppContext) {
+    let Some(running) = start() else {
+        assert!(
+            std::env::var_os("AHJO_REQUIRE_TMUX").is_none(),
+            "AHJO_REQUIRE_TMUX is set but tmux did not start"
+        );
+        return;
+    };
+    cx.update(|cx| cx.set_global(Asked::default()));
+    let (shell, cx) = open_beside(cx, &running, "beside");
+    focus_session(&shell, &running.id, Some("alpha"), cx);
+    ask_beside(&shell, &running.id, "beta", cx);
+    until(cx, "the panel with beta chosen", |cx| {
+        has(cx, "prompts-panel".into()) && has(cx, "chosen-:beta".into())
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.shown_page()),
+        Some("toy-files"),
+        "the page shown stays"
+    );
+    // The keyboard is in the text, and Ctrl+Enter saves for that session.
+    cx.simulate_input("echo beside");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "the prompt saved for beta alone", |_| {
+        listed(&running.url)
+            .iter()
+            .any(|p| p["name"] == "echo beside" && p["sessions"] == json!(["beta"]))
+    });
+    let id = listed(&running.url)
+        .iter()
+        .find(|p| p["name"] == "echo beside")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let coming = format!("prompts-coming-{id}");
+    until(cx, "it among beta's coming ones", |cx| {
+        has(cx, coming.clone())
+    });
+    assert!(
+        !has(cx, format!("prompts-coming-{}", running.prompt)),
+        "alpha's prompt is not beta's"
+    );
+
+    // Its row's menu pauses it, and the CLI resumes it: both show.
+    let row: &'static str = Box::leak(coming.clone().into_boxed_str());
+    right_click(cx, row);
+    until(cx, "the prompt's menu", |cx| {
+        has(cx, "menu-label-Pause".into())
+    });
+    cx.simulate_keystrokes("p");
+    until(cx, "paused on the node", |_| {
+        listed(&running.url)
+            .iter()
+            .any(|p| p["id"] == id.as_str() && p["paused"] == true)
+    });
+    cli_call(
+        &running.url,
+        &[
+            "create",
+            "--name",
+            "from-cli",
+            "--prompt",
+            "echo cli",
+            "--sessions",
+            "beta",
+            "--every",
+            "60",
+        ],
+    );
+    let made = listed(&running.url)
+        .iter()
+        .find(|p| p["name"] == "from-cli")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    until(cx, "the CLI's prompt in the panel", |cx| {
+        has(cx, format!("prompts-coming-{made}"))
+    });
+
+    // A click edits it there; the session stays its own.
+    click(
+        cx,
+        Box::leak(format!("prompts-coming-{made}").into_boxed_str()),
+    );
+    until(cx, "it in the editor", |cx| has(cx, "form-cancel".into()));
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "the edit on the node", |_| {
+        let shown = cli_call(&running.url, &["show", &made]);
+        shown["scheduled_prompt"]["prompt"]
+            .as_str()
+            .is_some_and(|p| p.contains('!'))
+    });
+
+    until(cx, "a new prompt in its place", |cx| {
+        !has(cx, "form-cancel".into())
+    });
+
+    // Tab has no session finder to go to: the words stay in the prompt.
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("two");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "both words in one prompt", |_| {
+        listed(&running.url).iter().any(|p| p["name"] == "onetwo")
+    });
+
+    // Sent now, it is among the last sends.
+    let made_row: &'static str = Box::leak(format!("prompts-coming-{made}").into_boxed_str());
+    right_click(cx, made_row);
+    until(cx, "Send now", |cx| has(cx, "menu-label-Send now".into()));
+    click(cx, "menu-label-Send now");
+    until(cx, "its send", |cx| {
+        has(cx, format!("prompts-sent-0-{made}"))
+    });
+    assert!(
+        !has(cx, format!("prompts-sent-0-{made}-why")),
+        "it went well"
+    );
+
+    // What the CLI does to it shows; Delete asks once more.
+    cli_call(&running.url, &["pause", &made]);
+    until(cx, "the CLI's pause, by its menu's Resume", |cx| {
+        right_click(cx, made_row);
+        let is_paused = has(cx, "menu-label-Resume".into());
+        if !is_paused {
+            cx.simulate_keystrokes("escape");
+        }
+        is_paused
+    });
+    click(cx, "menu-label-Delete");
+    assert!(has(cx, made_row.into()), "pressed once, it is still there");
+    click(cx, "menu-label-Delete");
+    until(cx, "it gone", |cx| !has(cx, made_row.into()));
+    cli_call(&running.url, &["delete", &id]);
+    until(cx, "the one the CLI deleted gone", |cx| {
+        !has(cx, coming.clone())
+    });
+
+    // Operations has the whole calendar, and the panel is not beside it.
+    click(cx, "prompts-open-operations");
+    until(cx, "Operations", |cx| {
+        shell.read_with(cx, |s, _| s.shown_page()) == Some("scheduled")
+            && !has(cx, "prompts-panel".into())
+    });
+    let _ = std::fs::remove_dir_all(settings_dir("beside"));
+}
+
+/// The panel follows the focused session, and a prompt with words in it
+/// stays with the session it was written for.
+#[gpui::test]
+fn a_prompt_being_written_stays_with_its_session(cx: &mut TestAppContext) {
+    let Some(running) = start() else {
+        assert!(
+            std::env::var_os("AHJO_REQUIRE_TMUX").is_none(),
+            "AHJO_REQUIRE_TMUX is set but tmux did not start"
+        );
+        return;
+    };
+    cx.update(|cx| cx.set_global(Asked::default()));
+    let (shell, cx) = open_beside(cx, &running, "follows");
+    let nudge = format!("prompts-coming-{}", running.prompt);
+    focus_session(&shell, &running.id, Some("beta"), cx);
+    cx.simulate_keystrokes("ctrl-shift-l");
+    until(cx, "the panel on beta", |cx| has(cx, "chosen-:beta".into()));
+    assert!(!has(cx, nudge.clone()), "beta has none");
+    // Nothing written: list and prompt follow.
+    focus_session(&shell, &running.id, Some("alpha"), cx);
+    until(cx, "alpha's prompts and a prompt to alpha", |cx| {
+        has(cx, nudge.clone()) && has(cx, "chosen-:alpha".into())
+    });
+    // Written, the prompt stays alpha's while the list goes on.
+    cx.simulate_input("echo for alpha");
+    focus_session(&shell, &running.id, Some("beta"), cx);
+    until(cx, "beta's list", |cx| !has(cx, nudge.clone()));
+    assert!(has(cx, "chosen-:alpha".into()), "still alpha's");
+    // Asked for another session, it is kept until asked again.
+    ask_beside(&shell, &running.id, "beta", cx);
+    cx.run_until_parked();
+    assert!(has(cx, "chosen-:alpha".into()), "asked once");
+    // Words typed at once are not alpha's, nor do they call off the asking.
+    cx.simulate_input("for beta");
+    ask_beside(&shell, &running.id, "beta", cx);
+    until(cx, "asked twice, a prompt to beta", |cx| {
+        has(cx, "chosen-:beta".into())
+    });
+    // No session in front: every session's coming prompts.
+    focus_session(&shell, &running.id, None, cx);
+    until(cx, "all that is coming", |cx| has(cx, nudge.clone()));
+    let _ = std::fs::remove_dir_all(settings_dir("follows"));
+}
+
+/// Left open when the app closed, the panel is there again with its prompts.
+#[gpui::test]
+fn after_a_restart_the_panel_is_back(cx: &mut TestAppContext) {
+    let Some(running) = start() else {
+        assert!(
+            std::env::var_os("AHJO_REQUIRE_TMUX").is_none(),
+            "AHJO_REQUIRE_TMUX is set but tmux did not start"
+        );
+        return;
+    };
+    std::fs::create_dir_all(settings_dir("back")).expect("a folder");
+    let tab = json!({ "page": "scheduled", "name": "Prompts", "place": "prompts" });
+    ahjo_testkit::app::left_open(&settings_dir("back"), vec![tab], 0);
+    cx.update(|cx| cx.set_global(Asked::default()));
+    let (_, cx) = open_beside(cx, &running, "back");
+    until(cx, "every session's coming prompts", |cx| {
+        has(cx, format!("prompts-coming-{}", running.prompt))
+    });
+    let _ = std::fs::remove_dir_all(settings_dir("back"));
+}
+
+/// The app with the toy Files page in front and Operations never shown.
+fn open_beside<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<Fixture>,
+    name: &str,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    open_on(
+        cx,
+        running,
+        name,
+        &[toy_files, ahjo_scheduled_app::build],
+        "toy-files",
+    )
 }
 
 /// The editor beside a slot is a popup like any other: a menu opened in

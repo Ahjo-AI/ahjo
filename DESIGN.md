@@ -172,7 +172,9 @@ at that thing. The user's eyes and hand stay where they were.
     Open reads the item in a tab of the panel. A Bead id pressed in a terminal opens
     straight in the panel, since that is reading.
   - Operations shows its prompts and timers in cards, and opens the editor
-    where the card stood; nothing of it opens in the panel.
+    where the card stood; on its page nothing of it opens in the panel.
+    Beside a session the panel shows what is going to be sent to it, and
+    takes a new prompt there.
   - A page whose detail already stands beside its list (Issues) keeps it
     there and needs no card. Machine's column opens Software and Disks in
     cards beside it.

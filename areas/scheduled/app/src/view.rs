@@ -64,7 +64,7 @@ impl Render for ScheduledPage {
         let t = theme(cx).clone();
         self.keys_to_list(window, cx);
         let ops = self.shown_ops();
-        let query = self.fields.search.read(cx).text.clone();
+        let query = self.search.read(cx).text.clone();
         let shown: BTreeSet<OperationKey> = ops
             .shown(&query, &self.kinds)
             .into_iter()
@@ -316,7 +316,7 @@ impl ScheduledPage {
                     .debug_selector(|| "operations-search".into())
                     .w(px(SEARCH_W))
                     .flex_none()
-                    .child(self.fields.search.clone()),
+                    .child(self.search.clone()),
             )
             .child(
                 kit::button(t, "scheduled-new", "New", Button::Primary)
