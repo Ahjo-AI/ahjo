@@ -10,6 +10,8 @@ use jiff::Timestamp;
 
 use ahjo_scheduled_contract::USER;
 
+use crate::when;
+
 /// An interval's length in minutes, from `every_minutes` or `duration`, as
 /// the node reads it.
 pub fn interval_minutes(s: &Schedule) -> Option<f64> {
@@ -60,6 +62,9 @@ pub struct ScheduleForm {
     /// them again finds its days as they were; the others start from the
     /// form's day.
     pub kept: Vec<Mode>,
+    /// Why what is typed as its time gives none; `time` and `date` are then
+    /// the last that did.
+    pub unread: Option<&'static str>,
 }
 
 /// This computer's IANA zone, so nobody types one.
@@ -142,6 +147,7 @@ impl Default for ScheduleForm {
             timezone: local_zone(),
             node_zone: None,
             kept: vec![],
+            unread: None,
         }
     }
 }
@@ -263,18 +269,103 @@ impl ScheduleForm {
         }
     }
 
-    /// What the editor reads back: why the form cannot be saved, or its
-    /// repeat in words and when it goes next after `now`.
-    pub fn read_back(&self, now: Timestamp) -> Result<String, &'static str> {
+    /// Whether a time of day is asked for: Every and Cron have none.
+    pub fn has_time(&self) -> bool {
+        !matches!(self.mode, Mode::Every | Mode::Cron)
+    }
+
+    /// `now` on the clock its times are read on.
+    pub fn clock(&self, now: Timestamp) -> jiff::Zoned {
+        let zone = schedule::zone(self.zone_name()).unwrap_or(jiff::tz::TimeZone::UTC);
+        now.to_zoned(zone)
+    }
+
+    /// Its day and time as they are written, whether or not its zone's
+    /// clock shows them.
+    fn written(&self) -> Option<jiff::civil::DateTime> {
+        let (h, m) = parse_time(&self.time)?;
+        Some(self.day()?.at(h as i8, m as i8, 0, 0))
+    }
+
+    /// Goes once, at `at` on its zone's clock.
+    pub fn set_once(&mut self, at: jiff::civil::DateTime) {
+        self.mode = Mode::Once;
+        self.date = at.date().to_string();
+        self.time = at.strftime("%H:%M").to_string();
+        // What a repeat chosen later starts from.
+        if !self.kept.contains(&Mode::Cron) {
+            self.cron = format!("{} {} * * *", at.minute(), at.hour());
+        }
+        self.unread = None;
+    }
+
+    /// `text` typed as its time at `now`: a day and a time for Once, a time
+    /// alone for a repeat. What cannot be read leaves both as they were.
+    pub fn type_time(&mut self, text: &str, now: Timestamp) {
+        let read = if self.mode == Mode::Once {
+            when::read(text, &self.clock(now)).map(|at| self.set_once(at))
+        } else {
+            when::read_time(text).map(|at| self.time = at.strftime("%H:%M").to_string())
+        };
+        self.unread = read.err();
+    }
+
+    /// The time moved to the quarter after it or before it; whether it
+    /// moved. Once stays in what is to come: a time that has passed goes on
+    /// to the next quarter from now.
+    pub fn step_time(&mut self, later: bool, now: Timestamp) -> bool {
+        let Some(to) = self.written().and_then(|at| when::step(at, later)) else {
+            return false;
+        };
+        if self.mode != Mode::Once {
+            self.time = to.strftime("%H:%M").to_string();
+            self.unread = None;
+            return true;
+        }
+        let here = self.clock(now).datetime();
+        let to = match to > here {
+            true => Some(to),
+            false => when::step(here, true).filter(|_| later),
+        };
+        if let Some(to) = to {
+            self.set_once(to);
+        }
+        to.is_some()
+    }
+
+    /// Its time as the field shows it.
+    pub fn time_shown(&self, now: Timestamp) -> String {
+        match self.written() {
+            Some(at) if self.mode == Mode::Once => when::shown(at, &self.clock(now)),
+            _ => self.time.clone(),
+        }
+    }
+
+    /// What the editor reads back: why the form cannot be saved, or when it
+    /// goes in words, and how far off that is or the next day it repeats
+    /// on, after `now`.
+    pub fn read_back(&self, now: Timestamp) -> Result<(String, Option<String>), &'static str> {
         if let Some(why) = self.error() {
             return Err(why);
         }
+        if let (Mode::Once, Ok(at)) = (self.mode, self.once_at()) {
+            let words = self.clock(at).strftime("%a %-d %b at %H:%M").to_string();
+            let far = if at <= now {
+                when::PASSED.into()
+            } else {
+                // From the minute it is: times are whole minutes, so an
+                // hour ahead reads as an hour.
+                let minute = now.as_second().div_euclid(60) * 60;
+                countdown(Some(at), Timestamp::from_second(minute).unwrap_or(now))
+            };
+            return Ok((words, Some(far)));
+        }
         let Some(s) = self.read_schedule() else {
-            return Ok(describe(&self.schedule()));
+            return Ok((describe(&self.schedule()), None));
         };
         let words = describe(&s);
         let next = match (self.mode, schedule::next_send(&s, now)) {
-            (Mode::Once | Mode::Every, _) | (_, Err(_)) => return Ok(words),
+            (Mode::Once | Mode::Every, _) | (_, Err(_)) => return Ok((words, None)),
             (mode, Ok(at)) => {
                 let zone = schedule::zone(&s.timezone).unwrap_or(jiff::tz::TimeZone::UTC);
                 let format = if mode == Mode::Cron {
@@ -285,12 +376,15 @@ impl ScheduleForm {
                 at.to_zoned(zone).strftime(format).to_string()
             }
         };
-        Ok(format!("{words} · next {next}"))
+        Ok((words, Some(format!("next {next}"))))
     }
 
     pub fn error(&self) -> Option<&'static str> {
         if self.timezone.trim().is_empty() {
             return Some("Timezone is required.");
+        }
+        if let Some(why) = self.unread.filter(|_| self.has_time()) {
+            return Some(why);
         }
         match self.mode {
             Mode::Every => match self.every_value.trim().parse::<f64>() {
@@ -679,8 +773,10 @@ pub fn countdown(at: Option<Timestamp>, now: Timestamp) -> String {
     );
     if d > 0 {
         format!("in {d}d {h}h")
-    } else if h > 0 {
+    } else if h > 0 && m > 0 {
         format!("in {h}h {m}m")
+    } else if h > 0 {
+        format!("in {h}h")
     } else if m > 0 {
         format!("in {m}m")
     } else {
@@ -836,15 +932,35 @@ impl PromptForm {
         }
     }
 
-    /// What is wrong before saving, CHROTE's order of asking.
-    pub fn error(&self) -> Option<&'static str> {
+    /// What is wrong before saving at `now`, CHROTE's order of asking.
+    pub fn error(&self, now: Timestamp) -> Option<&'static str> {
         if self.prompt.trim().is_empty() {
             return Some("Prompt is required.");
         }
         if self.targets.is_empty() {
             return Some("Add at least one target session.");
         }
-        self.schedule.error()
+        self.schedule
+            .error()
+            .or_else(|| self.is_over(now).then_some(when::PASSED))
+    }
+
+    /// Once's time has passed. A prompt that went is still edited, as long
+    /// as its time is left alone.
+    pub fn is_over(&self, now: Timestamp) -> bool {
+        self.schedule_to_save()
+            .and_then(|s| s.at)
+            .is_some_and(|at| at <= now)
+    }
+
+    /// A Repeat choice made ([`ScheduleForm::choose`]). Back to Once after
+    /// its time has passed, it is the next such time.
+    pub fn choose(&mut self, mode: Mode, now: Timestamp) {
+        self.schedule.choose(mode);
+        if mode == Mode::Once && self.is_over(now) {
+            let time = self.schedule.time.clone();
+            self.schedule.type_time(&time, now);
+        }
     }
 
     /// The form's schedule, or `None` while When says what it said when
@@ -937,6 +1053,12 @@ pub enum Save {
 mod tests {
     use super::*;
 
+    /// What is read back, in one line.
+    fn joined(read: Result<(String, Option<String>), &'static str>) -> String {
+        let (words, next) = read.unwrap();
+        next.map_or(words.clone(), |next| format!("{words} · {next}"))
+    }
+
     #[test]
     fn the_day_letters_keep_weekly_with_at_least_one_day() {
         let mut s = ScheduleForm {
@@ -976,9 +1098,9 @@ mod tests {
         let mut f = ScheduleForm::at_slot(&slot);
         let said = |f: &mut ScheduleForm, mode| {
             f.choose(mode);
-            (f.read_back(now).unwrap(), f.schedule().expression)
+            (joined(f.read_back(now)), f.schedule().expression)
         };
-        assert_eq!(said(&mut f, Mode::Once).0, "Once, Thu 10 Dec at 09:00");
+        assert_eq!(said(&mut f, Mode::Once).0, "Thu 10 Dec at 09:00 · in 19h");
         assert_eq!(
             said(&mut f, Mode::Daily),
             (
@@ -1016,7 +1138,7 @@ mod tests {
             )
         );
         f.choose(Mode::Every);
-        assert_eq!(f.read_back(now).unwrap(), "Every 30 minutes");
+        assert_eq!(joined(f.read_back(now)), "Every 30 minutes");
         // Each choice says itself in words before it is made.
         let words: Vec<String> = [Mode::Once, Mode::Weekly, Mode::Monthly]
             .into_iter()
@@ -1097,10 +1219,7 @@ mod tests {
         assert_eq!(form.schedule.mode, Mode::Cron);
         let now: Timestamp = "2026-12-09T12:00:00Z".parse().unwrap();
         assert!(
-            form.schedule
-                .read_back(now)
-                .unwrap()
-                .starts_with("Cron */15 9-17 * * 1-5 · next "),
+            joined(form.schedule.read_back(now)).starts_with("Cron */15 9-17 * * 1-5 · next "),
             "{:?}",
             form.schedule.read_back(now)
         );
@@ -1355,17 +1474,20 @@ mod tests {
     #[test]
     fn a_form_says_what_is_missing_in_chrotes_order() {
         let mut f = PromptForm::new("n", vec![]);
-        assert_eq!(f.error(), Some("Prompt is required."));
+        assert_eq!(f.error(Timestamp::now()), Some("Prompt is required."));
         f.prompt = "Continue if work is clear\nmore".into();
-        assert_eq!(f.error(), Some("Add at least one target session."));
+        assert_eq!(
+            f.error(Timestamp::now()),
+            Some("Add at least one target session.")
+        );
         f.toggle(Target {
             session_name: "ops".into(),
             unix_user: String::new(),
         });
         f.schedule.time = "25:00".into();
-        assert_eq!(f.error(), Some("Time must be HH:MM."));
+        assert_eq!(f.error(Timestamp::now()), Some("Time must be HH:MM."));
         f.schedule.time = "09:00".into();
-        assert_eq!(f.error(), None);
+        assert_eq!(f.error(Timestamp::now()), None);
         let Save::Create(create) = f.save() else {
             panic!("a new form saves as a create")
         };
@@ -1536,5 +1658,82 @@ mod tests {
         f.date = "2026-10-26".into();
         assert_eq!(f.error(), None);
         assert!(describe(&f.schedule()).starts_with("Once, Mon 26 Oct at 03:30"));
+    }
+
+    /// Typed once, the day and time stay what was shown, whatever the hour
+    /// is when it is saved.
+    #[test]
+    fn a_typed_time_is_read_once_and_refused_when_it_is_over() {
+        let now: Timestamp = "2026-12-28T21:38:20.7Z".parse().unwrap();
+        let mut f = PromptForm::new("n", vec![target("ops")]);
+        f.prompt = "go".into();
+        f.schedule.timezone = "Europe/Helsinki".into();
+        f.schedule.mode = Mode::Once;
+        f.schedule.type_time("130", now);
+        assert_eq!(
+            joined(f.schedule.read_back(now)),
+            "Tue 29 Dec at 01:30 · in 1h 52m"
+        );
+        assert_eq!(f.schedule.time_shown(now), "01:30");
+        assert_eq!(f.error(now), None);
+        let after: Timestamp = "2026-12-28T23:30:00Z".parse().unwrap();
+        assert_eq!(f.error(after), Some(when::PASSED));
+
+        // A refused text saves nothing, and a step goes on from the last
+        // time that was read.
+        f.schedule.type_time("25:00", now);
+        assert!(f.error(now).is_some());
+        f.schedule.step_time(true, now);
+        assert_eq!((f.schedule.time.as_str(), f.error(now)), ("01:45", None));
+        for _ in 0..20 {
+            f.schedule.step_time(false, now);
+        }
+        assert_eq!(f.schedule.time, "23:45", "no step back past now");
+        f.schedule.type_time("25:00", now);
+        assert!(!f.schedule.step_time(false, now));
+        assert!(f.error(now).is_some(), "still what was typed");
+        f.schedule.type_time("2345", now);
+
+        // A repeat takes the time and keeps its own days.
+        f.choose(Mode::Weekly, now);
+        f.schedule.type_time("9", now);
+        assert_eq!(f.schedule.schedule().expression, "0 9 * * 1");
+        f.schedule.type_time("2h", now);
+        assert!(f.error(now).is_some());
+        f.schedule.type_time("9", now);
+        // Back to Once, 09:00 this Monday is over: the next one is meant.
+        f.choose(Mode::Once, now);
+        assert_eq!(f.schedule.date, "2026-12-29");
+
+        // The clock skips 03:30 on this day.
+        f.schedule.type_time("28.3. 3:30", now);
+        assert!(f.error(now).is_some());
+    }
+
+    #[test]
+    fn a_prompt_that_went_is_edited_with_its_time_left_alone() {
+        let prompt: ScheduledPrompt = serde_json::from_str(
+            r#"{"id":"tsk_1","name":"p","prompt":"p","targets":[{"session_name":"ops"}],
+            "schedule":{"type":"once","at":"2026-12-01T07:00:00Z","timezone":"Europe/Helsinki"},
+            "enabled":true,"paused":false,"created_at":"2026-06-27T14:00:00Z","updated_at":"2026-06-27T14:00:00Z"}"#,
+        )
+        .unwrap();
+        let now: Timestamp = "2026-12-28T21:38:20.7Z".parse().unwrap();
+        let mut f = PromptForm::edit("n", &prompt, None);
+        f.prompt = "q".into();
+        assert_eq!((f.error(now), f.schedule_to_save()), (None, None));
+        let shown = f.schedule.time_shown(now);
+        assert_eq!(shown, "2026-12-01 09:00");
+        f.schedule.type_time("1 dec 2026 10", now);
+        assert_eq!(f.error(now), Some(when::PASSED));
+        assert!(f.schedule.step_time(true, now));
+        assert_eq!((f.schedule.time.as_str(), f.error(now)), ("23:45", None));
+    }
+
+    fn target(name: &str) -> Target {
+        Target {
+            session_name: name.into(),
+            unix_user: String::new(),
+        }
     }
 }

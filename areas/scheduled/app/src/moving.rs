@@ -52,7 +52,7 @@ pub(crate) enum Proposed {
     /// Dropped where it was: nothing to do.
     Nothing,
     /// A prompt that sends once: its schedule, moved, with no question.
-    Once(ScheduleForm),
+    Once(Box<ScheduleForm>),
     /// A repeating prompt's send: the question, and what each answer does.
     Ask(Box<Proposal>),
 }
@@ -109,7 +109,7 @@ pub(crate) fn propose(
     if form.mode == Mode::Once {
         return form
             .moved(from, at)
-            .map(Proposed::Once)
+            .map(|form| Proposed::Once(Box::new(form)))
             .ok_or_else(|| "its schedule is edited, not dragged".into());
     }
     let proposal = Proposal {
@@ -398,7 +398,7 @@ impl ScheduledPage {
                 .host
                 .report(Status::failure(format!("Not moved: {why}.")), cx),
             Ok(Proposed::Nothing) => {}
-            Ok(Proposed::Once(form)) => self.move_every(key, &prompt, form, cx),
+            Ok(Proposed::Once(form)) => self.move_every(key, &prompt, *form, cx),
             Ok(Proposed::Ask(proposal)) => {
                 self.ask_move(*proposal, Spot::thing(dropped.bounds), window, cx)
             }

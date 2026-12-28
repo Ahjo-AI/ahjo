@@ -40,6 +40,7 @@ mod readings;
 mod state;
 mod tokens;
 mod view;
+mod when;
 
 use ahjo_app_kit::{Mounted, mount};
 use gpui::App;

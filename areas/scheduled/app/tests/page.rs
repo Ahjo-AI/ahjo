@@ -617,14 +617,41 @@ fn a_prompt_is_scheduled_beside_the_page_shown(cx: &mut TestAppContext) {
         !has(cx, "form-cancel".into())
     });
 
-    // Tab has no session finder to go to: the words stay in the prompt.
-    cx.simulate_input("one");
+    // The words, Tab, the time, Ctrl+Enter: it goes at the next 01:30.
+    cx.simulate_input("at night");
     cx.simulate_keystrokes("tab");
-    cx.simulate_input("two");
+    cx.simulate_input("25:00");
     cx.simulate_keystrokes("ctrl-enter");
-    until(cx, "both words in one prompt", |_| {
-        listed(&running.url).iter().any(|p| p["name"] == "onetwo")
+    cx.run_until_parked();
+    assert!(
+        !listed(&running.url).iter().any(|p| p["name"] == "at night"),
+        "no such time saves nothing"
+    );
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("130");
+    cx.simulate_keystrokes("ctrl-enter");
+    assert_eq!(goes_at(cx, &running.url, "at night"), (1, 30));
+
+    // The keyboard is back in the text. A quick time fills the same field,
+    // and a step moves it a quarter on.
+    until(cx, "a new prompt again", |cx| {
+        !has(cx, "form-cancel".into())
     });
+    cx.simulate_input("in the morning");
+    click(cx, "quick-tomorrow");
+    // Clicked, the time is all chosen: what is typed replaces it.
+    click(cx, "scheduled-time");
+    cx.run_until_parked();
+    cx.simulate_input("tomorrow");
+    cx.simulate_keystrokes("up");
+    let time = cx.debug_bounds("scheduled-time").expect("the time");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: time.center(),
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)),
+        ..Default::default()
+    });
+    cx.simulate_keystrokes("ctrl-enter");
+    assert_eq!(goes_at(cx, &running.url, "in the morning"), (9, 30));
 
     // Sent now, it is among the last sends.
     let made_row: &'static str = Box::leak(format!("prompts-coming-{made}").into_boxed_str());
@@ -665,6 +692,20 @@ fn a_prompt_is_scheduled_beside_the_page_shown(cx: &mut TestAppContext) {
             && !has(cx, "prompts-panel".into())
     });
     let _ = std::fs::remove_dir_all(settings_dir("beside"));
+}
+
+/// When the prompt `name` goes once, on this computer's clock, within the
+/// coming two days.
+fn goes_at(cx: &mut VisualTestContext, url: &str, name: &str) -> (i8, i8) {
+    until(cx, "it on the node", |_| {
+        listed(url).iter().any(|p| p["name"] == name)
+    });
+    let made = listed(url).into_iter().find(|p| p["name"] == name).unwrap();
+    let at: jiff::Timestamp = made["next_send"].as_str().unwrap().parse().unwrap();
+    let ahead = at.duration_since(jiff::Timestamp::now());
+    assert!(ahead < jiff::SignedDuration::from_hours(48), "{made}");
+    let at = at.to_zoned(jiff::tz::TimeZone::system());
+    (at.hour(), at.minute())
 }
 
 /// The panel follows the focused session, and a prompt with words in it
@@ -798,6 +839,10 @@ fn the_editor_keeps_its_draft_and_its_verb_in_any_window(cx: &mut TestAppContext
     cx.simulate_input("echo draft");
 
     // Escape closes the cadences' menu only; typing goes on in the draft.
+    click(cx, "form-repeat");
+    until(cx, "the Repeat choices", |cx| {
+        cx.debug_bounds("scheduled-more").is_some()
+    });
     click(cx, "scheduled-more");
     until(cx, "the cadences", |cx| {
         cx.debug_bounds("menu-label-Cron").is_some()
@@ -1096,7 +1141,11 @@ fn the_page_shows_prompts_on_the_week_and_makes_them_where_pressed(cx: &mut Test
     });
     click(cx, "scheduled-prompt");
     cx.simulate_input("echo journey-42");
-    // Every waits behind the "⋯".
+    // Every waits behind Repeat and its "⋯".
+    click(cx, "form-repeat");
+    until(cx, "the Repeat choices", |cx| {
+        cx.debug_bounds("scheduled-more").is_some()
+    });
     click(cx, "scheduled-more");
     until(cx, "the cadences", |cx| {
         cx.debug_bounds("menu-label-Every…").is_some()
@@ -1806,8 +1855,14 @@ fn a_repeat_is_chosen_in_words_from_the_day_pressed(cx: &mut TestAppContext) {
         3 | 23 => "rd",
         _ => "th",
     };
-    let once = banner(format!("Once, {day} at 08:00"));
-    until(cx, "Once read back", |cx| cx.debug_bounds(once).is_some());
+    let once = banner(format!("{day} at 08:00"));
+    until(cx, "the slot in the time", |cx| {
+        cx.debug_bounds(once).is_some()
+    });
+    click(cx, "form-repeat");
+    until(cx, "the Repeat choices", |cx| {
+        cx.debug_bounds("mode-Daily").is_some()
+    });
     // Each next send counted from now, as the read-back counts it: for
     // Weekly, this week's Thursday until it has gone.
     let next = |cron: &str| {
@@ -1822,31 +1877,41 @@ fn a_repeat_is_chosen_in_words_from_the_day_pressed(cx: &mut TestAppContext) {
             .strftime("%a %-d %b")
             .to_string()
     };
-    for (choice, words) in [
-        (
-            "mode-Daily",
-            format!("Daily at 08:00 · next {}", next("0 8 * * *")),
-        ),
+    for (choice, words, goes) in [
+        ("mode-Daily", "Daily at 08:00".into(), next("0 8 * * *")),
         (
             "mode-Weekdays",
-            format!("Weekdays at 08:00 · next {}", next("0 8 * * 1-5")),
+            "Weekdays at 08:00".into(),
+            next("0 8 * * 1-5"),
         ),
         (
             "mode-Weekly",
-            format!("Weekly on Thursday at 08:00 · next {}", next("0 8 * * 4")),
+            "Weekly on Thursday at 08:00".into(),
+            next("0 8 * * 4"),
         ),
         (
             "mode-Monthly",
-            format!(
-                "Monthly on the {n}{th} at 08:00 · next {}",
-                next(&format!("0 8 {n} * *"))
-            ),
+            format!("Monthly on the {n}{th} at 08:00"),
+            next(&format!("0 8 {n} * *")),
         ),
     ] {
         click(cx, choice);
-        let said = banner(words);
-        until(cx, said, |cx| cx.debug_bounds(said).is_some());
+        let (said, goes) = (banner(words), banner(format!("next {goes}")));
+        until(cx, said, |cx| {
+            cx.debug_bounds(said).is_some() && cx.debug_bounds(goes).is_some()
+        });
     }
+    // What a repeat cannot read, Once can; back on Monthly its day is kept.
+    click(cx, "scheduled-time");
+    cx.run_until_parked();
+    cx.simulate_input("fri 8");
+    let alone = banner("A repeat takes a time alone, like 9:00.".into());
+    until(cx, "a day refused", |cx| cx.debug_bounds(alone).is_some());
+    click(cx, "mode-Once");
+    until(cx, "the day read", |cx| cx.debug_bounds(alone).is_none());
+    click(cx, "mode-Monthly");
+    let monthly = banner(format!("Monthly on the {n}{th} at 08:00"));
+    until(cx, "its day kept", |cx| cx.debug_bounds(monthly).is_some());
     let alpha = leak(format!("send-to-{}|:alpha", running.id));
     click(cx, "scheduled-send-to");
     cx.simulate_input("alpha");
@@ -1888,9 +1953,10 @@ fn a_repeat_is_chosen_in_words_from_the_day_pressed(cx: &mut TestAppContext) {
         format!("0 9 * * {}", goes.weekday().to_sunday_zero_offset()),
     );
     click(cx, "mode-Weekly");
-    let weekly = banner(format!("Weekly on {name} at 09:00 · next {}", next(&cron)));
+    let weekly = banner(format!("Weekly on {name} at 09:00"));
+    let goes = banner(format!("next {}", next(&cron)));
     until(cx, "Weekly on the next send's day", |cx| {
-        cx.debug_bounds(weekly).is_some()
+        cx.debug_bounds(weekly).is_some() && cx.debug_bounds(goes).is_some()
     });
     click(cx, "scheduled-more");
     until(cx, "the advanced choices", |cx| {

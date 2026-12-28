@@ -25,6 +25,8 @@ Calendar work, so nothing about it has to be learned.
    week, like an all-day event, with a mark where a run failed.
 3. **Making a prompt is like making a calendar invite.** Click a time slot,
    pick the target session and write the prompt; that is enough to save it.
+   The slot fills the time, which is typed over as in the panel: both have
+   the same editor.
    From there it repeats the way an invite does: once, daily, weekdays,
    weekly, monthly, with cron only as an advanced choice, and the right time
    zone.
@@ -56,9 +58,10 @@ sent to this session, and when? A prompt to a session is thought of while
 looking at that session, so it is written there, and the user stays there.
 
 - A new prompt comes first, its session filled in and the keyboard in the
-  text. Its time is one press: in an hour, tonight, tomorrow morning, or when
-  the limit of the session's harness resets. Any other time, and repeating,
-  is behind Other.
+  text. Its time is typed the way it is said (`130`, `2h`, `fri 9`), or is one
+  press: in an hour, tonight, tomorrow morning, or when the limit of the
+  session's harness resets. What the time means stands beside it as it is
+  typed. Repeating is behind Repeat.
 - Under it are the session's prompts, those that failed or are held first,
   with why, then the coming ones, then its last sends. Each is edited, sent,
   paused or deleted where it stands.

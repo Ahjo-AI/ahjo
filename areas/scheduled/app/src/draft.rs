@@ -158,9 +158,9 @@ impl Editor {
     /// The command that saves the draft, once it is valid and no save of
     /// it is unanswered; it is busy until [`Editor::answered`]. An
     /// invalid draft says why and gives nothing.
-    pub fn submit(&mut self) -> Option<(DraftId, String, Save)> {
+    pub fn submit(&mut self, now: jiff::Timestamp) -> Option<(DraftId, String, Save)> {
         let d = self.draft.as_mut().filter(|d| !d.busy)?;
-        if let Some(why) = d.form.error() {
+        if let Some(why) = d.form.error(now) {
             d.said = Some(Said::Error(why.into()));
             return None;
         }
@@ -282,8 +282,11 @@ mod tests {
     fn a_draft_saving_is_not_left_nor_saved_twice() {
         let mut e = Editor::default();
         e.open(written("echo a"), 0).unwrap();
-        assert!(e.submit().is_some());
-        assert!(e.submit().is_none(), "one save at a time");
+        assert!(e.submit(jiff::Timestamp::now()).is_some());
+        assert!(
+            e.submit(jiff::Timestamp::now()).is_none(),
+            "one save at a time"
+        );
         assert!(!e.may_leave(0));
         assert!(e.open(written("b"), 0).is_none(), "nor replaced");
     }
@@ -323,13 +326,13 @@ mod tests {
         let mut e = Editor::default();
         e.open(written(""), 0).unwrap();
         e.change(|f| f.prompt = "echo kept".into());
-        let (id, _, _) = e.submit().unwrap();
+        let (id, _, _) = e.submit(jiff::Timestamp::now()).unwrap();
         assert!(!e.answered(id, Err("no such session".into())));
         let d = e.draft.as_ref().unwrap();
         assert_eq!(d.form.prompt, "echo kept");
         assert_eq!(d.said, Some(Said::Error("no such session".into())));
         assert!(!d.busy && d.dirty, "it can be saved again");
-        let (again, _, _) = e.submit().unwrap();
+        let (again, _, _) = e.submit(jiff::Timestamp::now()).unwrap();
         assert!(e.answered(again, Ok(())));
         assert!(!e.is_open(), "saved, it is done");
     }
@@ -339,7 +342,7 @@ mod tests {
         let mut e = Editor::default();
         e.open(PromptForm::new("n", vec![]), 0).unwrap();
         e.change(|f| f.prompt = "echo".into());
-        assert!(e.submit().is_none());
+        assert!(e.submit(jiff::Timestamp::now()).is_none());
         let d = e.draft.as_ref().unwrap();
         assert_eq!(
             d.said,
@@ -359,11 +362,11 @@ mod tests {
         });
         e.open(PromptForm::duplicate("n", &original, None), 0)
             .unwrap();
-        let (id, _, save) = e.submit().unwrap();
+        let (id, _, save) = e.submit(jiff::Timestamp::now()).unwrap();
         assert!(matches!(save, Save::Copy(..)), "{save:?}");
         e.copied(id, "tsk_copy");
         assert!(!e.answered(id, Err("refused".into())));
-        let (_, _, retry) = e.submit().unwrap();
+        let (_, _, retry) = e.submit(jiff::Timestamp::now()).unwrap();
         match retry {
             Save::Edit(edit) => assert_eq!(edit.id, "tsk_copy"),
             other => panic!("a second copy: {other:?}"),
@@ -382,7 +385,7 @@ mod tests {
         });
         e.open(PromptForm::edit("n", &p, None), 0).unwrap();
         e.change(|f| f.prompt = "echo changed".into());
-        match e.submit().unwrap().2 {
+        match e.submit(jiff::Timestamp::now()).unwrap().2 {
             Save::Edit(edit) => {
                 assert_eq!(edit.prompt.as_deref(), Some("echo changed"));
                 assert_eq!(

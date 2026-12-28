@@ -9,16 +9,32 @@ pub const EDITOR_W: f32 = 472.;
 pub const CARD_W: f32 = EDITOR_W;
 /// Between a details card's parts: what it says, its lines, its sends.
 pub const CARD_GAP: f32 = 16.;
-/// Between the editor's parts: the prompt, who, when.
+/// The editor's parts stand one under another, a line between them: their
+/// room at the sides in the panel, and above and below.
+pub const PART_X: f32 = 16.;
+pub const PART_Y: f32 = 14.;
+/// A quiet button's own room at its side, taken back so that its words line
+/// up with what stands over them.
+pub const QUIET_X: f32 = 7.;
+/// Between the lines of one part.
 pub const EDITOR_GAP: f32 = 10.;
 /// A chosen session's chip.
 pub const CHIP_H: f32 = 24.;
-/// The time's field, and a day's letter and the room between letters.
-pub const TIME_FIELD: f32 = 68.;
-/// Once's day, where no day was pressed.
-pub const DATE_FIELD: f32 = 104.;
+/// The time, the largest thing in the editor: its text, the least letters
+/// its field has room for, and what it means beside it.
+pub const TIME_TEXT: f32 = 28.;
+pub const TIME_LETTERS: usize = 6;
+/// A letter's width in the mono face, for each unit of its size.
+pub const LETTER_W: f32 = 0.6;
+pub const MEANS_LEAST: f32 = 150.;
+pub const TIME_GAP: f32 = 16.;
+/// The line under a field in the card, which shows where the keyboard is.
+pub const FIELD_LINE: f32 = 2.;
+/// Cron's text stands where the time does.
+pub const CRON_TEXT: f32 = 18.;
+/// A day's letter and the room between letters.
 pub const DAY_GAP: f32 = 3.;
-pub const SHORT_FIELD: f32 = 90.;
+pub const SHORT_FIELD: f32 = 40.;
 pub const DAY_W: f32 = 26.;
 /// Between the choices in a row of them: sessions, modes, days, zones.
 pub const TOGGLE_GAP: f32 = 6.;

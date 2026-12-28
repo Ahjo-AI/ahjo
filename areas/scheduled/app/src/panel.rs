@@ -93,8 +93,15 @@ impl PromptsPanel {
         let weak = page.downgrade();
         let editor =
             cx.new(|cx| PromptEditor::new(host.clone(), weak.clone(), Place::Panel, window, cx));
-        cx.subscribe(&editor, |panel, _, _: &Done, cx| panel.start_afresh(cx))
-            .detach();
+        cx.subscribe_in(&editor, window, |panel, editor, _: &Done, window, cx| {
+            panel.start_afresh(cx);
+            // Saved from the time's field, the next one's words come first.
+            if editor.read(cx).has_keys(window, cx) {
+                let prompt = editor.read(cx).fields.prompt.clone();
+                field::focus(&prompt, window, cx);
+            }
+        })
+        .detach();
         cx.observe(page, |panel, _, cx| {
             // Its prompts read, it is in view: so may the reset be.
             panel.read_reset(cx);

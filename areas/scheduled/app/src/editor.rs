@@ -1,15 +1,19 @@
 //! How the editor looks: a prompt written, sent to and timed, in a popup
 //! beside the slot pressed on the week (a new one) or beside Edit (an
-//! existing one), and in the panel, where quick times come first. The same
-//! editor for all: one Repeat choice in words, read from
-//! the day pressed (AH83 journey 5), with Every and Cron as the advanced
-//! choices behind its "⋯", and the repeat read back beside the verb.
+//! existing one), and as a card in the panel. The same editor for all: the
+//! time is typed, the largest thing in it, with what it means beside it;
+//! the quick times fill it; and Repeat holds one choice in words, read from
+//! the draft's day (AH83 journey 5), with Every and Cron as the advanced
+//! choices behind its "⋯".
 
 use ahjo_app_kit::popup::{self, OpensPopup};
 use ahjo_app_kit::theme::{Theme, size, theme};
+use ahjo_app_kit::widgets::field::TextField;
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_scheduled_contract::{Target, schedule};
-use gpui::{AnyElement, Context, Div, MouseButton, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, MouseButton, SharedString, Window, div, prelude::*, px,
+};
 
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::widgets::finder::Choice;
@@ -19,6 +23,7 @@ use crate::form::{self, Mode, PromptForm, ScheduleForm, WEEKDAYS};
 use crate::prompt_editor::{Place, PromptEditor};
 use crate::quick::Quick;
 use crate::tokens::*;
+use crate::when;
 
 impl Render for PromptEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -27,79 +32,71 @@ impl Render for PromptEditor {
 }
 
 impl PromptEditor {
-    /// The editor's content, while a form is open: what to say, to whom,
-    /// and when, then the schedule read back beside the verb. No title:
-    /// it stands beside the time it was opened from.
-    pub(crate) fn draw(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The editor's content, while a form is open: what to say and to
+    /// whom, when, and the verb, a line between them. No title: it stands
+    /// beside the time it was opened from, or under the panel's own.
+    pub(crate) fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        self.keep_quick();
+        self.keep_time(window, cx);
         let Some(form) = self.draft.form().cloned() else {
             return div().into_any_element();
         };
-        let busy = self.draft.busy();
         let in_panel = self.place == Place::Panel;
+        // The lines between the parts reach the card's edges; in the popup,
+        // whose × has a column of its own, they are as wide as the text.
+        let sides = |d: Div| match in_panel {
+            true => d.px(px(PART_X)),
+            false => d.mx(px(size::PAD)),
+        };
+        let part = || {
+            sides(div())
+                .py(px(PART_Y))
+                .flex()
+                .flex_col()
+                .gap(px(EDITOR_GAP))
+        };
         let body = div()
-            // The panel has its own room around what it holds.
-            .when(!in_panel, |d| d.p(px(size::PAD)))
             .flex()
             .flex_col()
-            .gap(px(EDITOR_GAP))
             .child(
-                div()
-                    .debug_selector(|| "scheduled-prompt".into())
-                    .child(self.fields.prompt.clone()),
+                part()
+                    .child(
+                        div()
+                            .debug_selector(|| "scheduled-prompt".into())
+                            .child(self.fields.prompt.clone()),
+                    )
+                    .child(self.targets(&t, &form, cx)),
             )
-            .child(self.targets(&t, &form, cx))
-            .when(in_panel, |d| d.child(self.quick_times(&t, cx)))
-            .when(!in_panel || self.quick.is_none(), |d| {
-                d.child(self.when(&t, &form.schedule, cx))
-            });
-        let verb = if form.id.is_some() {
-            "Save"
-        } else if form.copy_of.is_some() {
-            "Save copy"
-        } else {
-            "Schedule"
-        };
-        let footer = div()
-            .when(!in_panel, |d| {
-                d.mx(px(size::PAD))
-                    .py(px(size::PAD))
+            .child(
+                part()
                     .border_t_1()
                     .border_color(t.divider)
-            })
-            .flex()
-            .items_center()
-            .gap(px(size::PAD))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(self.read_back(&t, &form)),
-            )
-            // A popup is left with Escape; the panel stays, so its draft is
-            // let go here.
-            .when(in_panel && self.is_held(), |d| {
-                d.child(
-                    kit::button(&t, "form-cancel", "Cancel", Kind::Quiet)
-                        .debug_selector(|| "form-cancel".into())
-                        .on_click(cx.listener(|editor, _, _, cx| editor.cancel(cx))),
-                )
-            })
-            .child(
-                kit::button(&t, "form-save", verb, Kind::Primary)
-                    .debug_selector(|| "form-save".into())
-                    .tooltip(kit::tip("Ctrl+Enter"))
-                    .when(busy, |b| b.opacity(BUSY))
-                    .on_click(cx.listener(|editor, _, _, cx| editor.save(cx))),
+                    .child(self.time(&t, &form, window, cx))
+                    .when(form.schedule.mode == Mode::Once, |d| {
+                        d.child(self.quick_times(&t, &form.schedule, cx))
+                    })
+                    .when(self.shows_repeat(&form.schedule), |d| {
+                        d.child(self.repeats(&t, &form.schedule, window, cx))
+                    }),
             );
+        let footer = sides(self.footer(&t, &form, cx))
+            .py(px(EDITOR_GAP))
+            .border_t_1()
+            .border_color(t.divider);
         if in_panel {
+            let edge = if self.has_keys(window, cx) {
+                t.accent
+            } else {
+                t.divider
+            };
             return div()
                 .debug_selector(|| "scheduled-form".into())
                 .flex()
                 .flex_col()
-                .gap(px(EDITOR_GAP))
+                .bg(t.surface)
+                .border_1()
+                .border_color(edge)
+                .rounded(px(size::RADIUS_PANEL))
                 .text_color(t.text)
                 .child(body)
                 .child(footer)
@@ -112,26 +109,72 @@ impl PromptEditor {
             .into_any_element()
     }
 
-    /// The footer's words: what the draft has to say (why it was not
-    /// saved, a word about it), else the schedule in words, else what it
-    /// still needs.
-    fn read_back(&self, t: &Theme, form: &PromptForm) -> Div {
-        let line = |text: String, colour| {
-            let selector = format!("scheduled-banner-{text}");
-            div()
-                .debug_selector(move || selector)
-                .text_color(colour)
-                .child(text)
+    /// The way to a repeat, or once that is open the zone, which a one-off
+    /// here never needs; what the draft has to say; and the verb.
+    fn footer(&self, t: &Theme, form: &PromptForm, cx: &mut Context<Self>) -> Div {
+        let verb = if form.id.is_some() {
+            "Save"
+        } else if form.copy_of.is_some() {
+            "Save copy"
+        } else {
+            "Schedule"
         };
-        match self.draft.said().cloned() {
-            Some(Said::Error(e)) => return line(e, t.error),
-            Some(Said::Note(n)) => return line(n, t.text2),
-            None => {}
-        }
-        match form.schedule.read_back(jiff::Timestamp::now()) {
-            Err(why) => line(why.to_string(), t.error),
-            Ok(words) => line(words, t.text),
-        }
+        let acts = div()
+            .flex()
+            .items_center()
+            .gap(px(TIME_GAP))
+            .when(!self.shows_repeat(&form.schedule), |d| {
+                d.child(
+                    kit::button(t, "form-repeat", "Repeat…", Kind::Quiet)
+                        .debug_selector(|| "form-repeat".into())
+                        // Its words line up with what stands over them.
+                        .ml(px(-QUIET_X))
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            editor.is_repeat_open = true;
+                            cx.notify();
+                        })),
+                )
+            })
+            // "Every" counts minutes, which no zone changes.
+            .when(
+                self.shows_repeat(&form.schedule) && form.schedule.mode != Mode::Every,
+                |d| d.child(self.zone(t, &form.schedule, cx)),
+            )
+            .child(div().flex_1())
+            // A popup is left with Escape; the panel stays, so its draft is
+            // let go here.
+            .when(self.place == Place::Panel && self.is_held(), |d| {
+                d.child(
+                    kit::button(t, "form-cancel", "Cancel", Kind::Quiet)
+                        .debug_selector(|| "form-cancel".into())
+                        .on_click(cx.listener(|editor, _, _, cx| editor.cancel(cx))),
+                )
+            })
+            .child(
+                kit::button(t, "form-save", verb, Kind::Primary)
+                    .debug_selector(|| "form-save".into())
+                    .tooltip(kit::tip("Ctrl+Enter"))
+                    .when(self.draft.busy(), |b| b.opacity(BUSY))
+                    .on_click(cx.listener(|editor, _, _, cx| editor.save(cx))),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(EDITOR_GAP))
+            .children(self.said(t, form))
+            .child(acts)
+    }
+
+    /// What the draft has to say: why it was not saved, a word about it.
+    /// What is wrong with its time is said beside the time.
+    fn said(&self, t: &Theme, form: &PromptForm) -> Option<Div> {
+        let (text, colour) = match self.draft.said()? {
+            Said::Error(e) if form.schedule.error() == Some(e.as_str()) => return None,
+            Said::Error(e) if e == when::PASSED => return None,
+            Said::Error(e) => (e.clone(), t.error),
+            Said::Note(n) => (n.clone(), t.text2),
+        };
+        Some(banner(text).text_color(colour))
     }
 
     /// Who it goes to: the sessions chosen, each let go by its ×, then the
@@ -227,10 +270,69 @@ impl PromptEditor {
             })
     }
 
-    /// The times said in a word, the coming ones only, then Other, which
-    /// shows the time, the day and Repeat.
-    fn quick_times(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let now = jiff::Zoned::now().with_time_zone(crate::page::local());
+    /// When, the largest thing in the editor: the time as it is typed, or
+    /// Every's number or Cron's text where it stands, and beside it what
+    /// that means, as it is typed.
+    fn time(&self, t: &Theme, form: &PromptForm, window: &Window, cx: &mut Context<Self>) -> Div {
+        let fields = &self.fields;
+        let s = &form.schedule;
+        let now = jiff::Timestamp::now();
+        let (field, name) = match s.mode {
+            Mode::Every => (&fields.every, "scheduled-every"),
+            Mode::Cron => (&fields.cron, "scheduled-cron"),
+            _ => (&fields.time, "scheduled-time"),
+        };
+        let (said, is_wrong) = match s.read_back(now) {
+            Ok((words, next)) => (
+                vec![words].into_iter().chain(next).collect(),
+                form.is_over(now),
+            ),
+            Err(why) => (vec![why.to_string()], true),
+        };
+        let letters = field.read(cx).text.chars().count() + 1;
+        let field = underlined(t, field, is_wrong, window, cx).debug_selector(|| name.into());
+        let field = match s.mode {
+            Mode::Cron => field.w_full(),
+            _ => field
+                .flex_none()
+                .max_w_full()
+                .w(px(letters.max(TIME_LETTERS) as f32 * TIME_TEXT * LETTER_W))
+                .on_scroll(cx.listener(|editor, e: &gpui::ScrollEvent, _, cx| {
+                    if editor.draft.form().is_some_and(|f| f.schedule.has_time()) {
+                        let turned = e.delta.pixel_delta(px(size::CONTROL)).y;
+                        editor.turn_time(turned / px(size::CONTROL), cx);
+                        cx.stop_propagation();
+                    }
+                })),
+        };
+        let mut means = div()
+            .flex_1()
+            .min_w(px(MEANS_LEAST))
+            .flex()
+            .flex_col()
+            .whitespace_normal();
+        for (i, line) in said.into_iter().enumerate() {
+            let colour = match (is_wrong, i) {
+                (true, _) => t.error,
+                (false, 0) => t.text,
+                (false, _) => t.text2,
+            };
+            means = means.child(banner(line).text_color(colour));
+        }
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(TIME_GAP))
+            .gap_y(px(TOGGLE_GAP))
+            .child(field)
+            .child(means)
+    }
+
+    /// The times said in a word, the coming ones only. The field shows the
+    /// one pressed, so the buttons do not.
+    fn quick_times(&self, t: &Theme, s: &ScheduleForm, cx: &mut Context<Self>) -> Div {
+        let now = s.clock(jiff::Timestamp::now());
         let mut row = div()
             .debug_selector(|| "scheduled-quick".into())
             .flex()
@@ -246,32 +348,29 @@ impl PromptEditor {
                 Quick::InHour => "In 1 hour".to_string(),
                 Quick::Tonight => format!("Tonight {time}"),
                 Quick::Tomorrow => format!("Tomorrow {time}"),
-                Quick::Reset if at.date() == now.date() => format!("When the limit resets, {time}"),
-                Quick::Reset => format!("When the limit resets, {}", at.strftime("%a %H:%M")),
+                Quick::Reset if at.date() == now.date() => format!("Limit resets {time}"),
+                Quick::Reset => format!("Limit resets {}", at.strftime("%a %H:%M")),
             };
             row = row.child(
-                toggle(t, quick.id().into(), &label, self.quick == Some(quick))
+                kit::button(t, quick.id(), label, Kind::Plain)
                     .debug_selector(move || quick.id().into())
-                    .on_click(
-                        cx.listener(move |editor, _, _, cx| editor.choose_quick(Some(quick), cx)),
-                    ),
+                    .on_click(cx.listener(move |editor, _, _, cx| editor.choose_quick(quick, cx))),
             );
         }
-        row.child(
-            toggle(t, "quick-other".into(), "Other", self.quick.is_none())
-                .debug_selector(|| "quick-other".into())
-                .tooltip(kit::tip("Another time, or again and again"))
-                .on_click(cx.listener(|editor, _, _, cx| editor.choose_quick(None, cx))),
-        )
+        row
     }
 
-    /// When: one Repeat choice in words (Once, Daily, Weekdays, Weekly,
-    /// Monthly, read from the day pressed), with Every and Cron as the
-    /// advanced choices behind the "⋯"; under it the time and what the
-    /// choice needs (Weekly's days, Monthly's day), and the zone, said
-    /// quietly, changed from its menu.
-    pub(crate) fn when(&self, t: &Theme, s: &ScheduleForm, cx: &mut Context<Self>) -> Div {
-        let fields = &self.fields;
+    /// Whether the Repeat choices are shown: asked for, chosen, or needed
+    /// to say which zone's clock the time is on.
+    fn shows_repeat(&self, s: &ScheduleForm) -> bool {
+        self.is_repeat_open || s.mode != Mode::Once || s.zone_name() != form::local_zone()
+    }
+
+    /// One Repeat choice in words (Once, Daily, Weekdays, Weekly, Monthly,
+    /// read from the draft's day), with Every and Cron as the advanced
+    /// choices behind the "⋯"; under it what the choice needs besides the
+    /// time (Weekly's days, Monthly's day, Every's unit).
+    fn repeats(&self, t: &Theme, s: &ScheduleForm, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut repeat = div()
             .debug_selector(|| "scheduled-repeat".into())
             .flex()
@@ -288,7 +387,7 @@ impl PromptEditor {
             );
         }
         let mode = s.mode;
-        // Filled while an advanced choice is on; the row under it says
+        // Filled while an advanced choice is on; the time over it says
         // which, so the Repeat row keeps to one line.
         let advanced = matches!(mode, Mode::Every | Mode::Cron);
         let tip = match mode {
@@ -309,35 +408,8 @@ impl PromptEditor {
                 ),
         );
 
-        // In a narrow window the days go on under the time; the zone stays
-        // at the right.
-        let mut row = div()
-            .flex_1()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(TOGGLE_GAP));
-        let time = || {
-            div()
-                .debug_selector(|| "scheduled-time".into())
-                .flex_none()
-                .w(px(TIME_FIELD))
-                .child(fields.time.clone())
-        };
-        match s.mode {
-            // No day was pressed on a week, so the day is asked for too.
-            Mode::Once if self.place == Place::Panel => {
-                row = row
-                    .child(
-                        div()
-                            .debug_selector(|| "scheduled-date".into())
-                            .flex_none()
-                            .w(px(DATE_FIELD))
-                            .child(fields.date.clone()),
-                    )
-                    .child(time());
-            }
-            Mode::Once | Mode::Daily | Mode::Weekdays => row = row.child(time()),
+        let row = || div().flex().flex_wrap().items_center().gap(px(TOGGLE_GAP));
+        let needs = match s.mode {
             Mode::Weekly => {
                 let pressed = s.days();
                 let mut days = div().flex().items_center().gap(px(DAY_GAP));
@@ -356,84 +428,78 @@ impl PromptEditor {
                             })),
                     );
                 }
-                row = row.child(time()).child(days);
+                Some(row().child(days))
             }
             Mode::Every => {
-                row = row
-                    .child("Every")
-                    .child(div().w(px(SHORT_FIELD)).child(fields.every.clone()))
-                    .child(unit(t, "minutes", false, s.every_hours, cx))
-                    .child(unit(t, "hours", true, s.every_hours, cx));
+                let units = row().child(unit(t, "minutes", false, s.every_hours, cx));
+                Some(units.child(unit(t, "hours", true, s.every_hours, cx)))
             }
             Mode::Monthly => {
-                row = row
-                    .child(time())
-                    .child("on day")
-                    .child(div().w(px(SHORT_FIELD)).child(fields.day.clone()));
+                let is_wrong = !(1..=31).contains(&s.day_of_month);
+                Some(row().child("On day").child(
+                    underlined(t, &self.fields.day, is_wrong, window, cx).w(px(SHORT_FIELD)),
+                ))
             }
-            Mode::Cron => {
-                row = row.child(
-                    div()
-                        .debug_selector(|| "scheduled-cron".into())
-                        .flex_1()
-                        .child(fields.cron.clone()),
-                );
-            }
-        }
-        let mut rest = div().flex_none().flex().items_center().gap(px(TOGGLE_GAP));
-        // "Every" counts minutes, which no zone changes.
-        if s.mode != Mode::Every {
-            // `Local` is shown as the zone its node names for it.
-            let named = s.zone_name().to_string();
-            let zone = if schedule::is_local(&s.timezone) {
-                match &s.node_zone {
-                    Some(zone) => format!("The node's own zone: {zone}"),
-                    None => "The node's own zone, which it does not say".into(),
-                }
-            } else {
-                named.clone()
-            };
-            rest = rest.child(
-                kit::button(t, "scheduled-zone", zone_short(&named), Kind::Quiet)
-                    .debug_selector(|| "scheduled-zone".into())
-                    .tooltip(kit::tip(zone))
-                    .on_popup(
-                        MouseButton::Left,
-                        self.host
-                            .menu_from(cx.entity().downgrade(), |editor, _, cx| zones(editor, cx)),
-                    ),
-            );
-        }
+            Mode::Once | Mode::Daily | Mode::Weekdays | Mode::Cron => None,
+        };
         div()
             .flex()
             .flex_col()
-            .gap(px(TOGGLE_GAP))
+            .gap(px(EDITOR_GAP))
             .child(repeat)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(TOGGLE_GAP))
-                    .child(row)
-                    .child(rest),
-            )
+            .children(needs)
     }
 
-    /// A Repeat choice made: the form takes its days from the day pressed,
-    /// and the fields it shows follow.
-    pub(crate) fn repeat(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.draft.change(|f| f.schedule.choose(mode));
-        if let Some(f) = self.draft.form() {
-            let pairs = [
-                (self.fields.day.clone(), f.schedule.day_of_month.to_string()),
-                (self.fields.cron.clone(), f.schedule.cron.clone()),
-            ];
-            for (field, text) in pairs {
-                field.update(cx, |f, cx| f.set(&text, false, cx));
+    /// Which zone's clock the time is on, said quietly, changed from its
+    /// menu.
+    fn zone(&self, t: &Theme, s: &ScheduleForm, cx: &mut Context<Self>) -> impl IntoElement {
+        // `Local` is shown as the zone its node names for it.
+        let named = s.zone_name().to_string();
+        let zone = if schedule::is_local(&s.timezone) {
+            match &s.node_zone {
+                Some(zone) => format!("The node's own zone: {zone}"),
+                None => "The node's own zone, which it does not say".into(),
             }
-        }
-        cx.notify();
+        } else {
+            named.clone()
+        };
+        kit::button(t, "scheduled-zone", zone_short(&named), Kind::Quiet)
+            .debug_selector(|| "scheduled-zone".into())
+            .ml(px(-QUIET_X))
+            .tooltip(kit::tip(zone))
+            .on_popup(
+                MouseButton::Left,
+                self.host
+                    .menu_from(cx.entity().downgrade(), |editor, _, cx| zones(editor, cx)),
+            )
     }
+}
+
+/// A line the editor says, found by its words in tests.
+fn banner(text: String) -> Div {
+    let selector = format!("scheduled-banner-{text}");
+    div().debug_selector(move || selector).child(text)
+}
+
+/// A field in the card: a line under it, lit while it has the keyboard.
+fn underlined(
+    t: &Theme,
+    field: &Entity<TextField>,
+    is_wrong: bool,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let line = if is_wrong {
+        t.error
+    } else if field.read(cx).is_focused(window) {
+        t.accent
+    } else {
+        t.divider
+    };
+    div()
+        .border_b(px(FIELD_LINE))
+        .border_color(line)
+        .child(field.clone())
 }
 
 /// The Repeat choices in the order they are offered.

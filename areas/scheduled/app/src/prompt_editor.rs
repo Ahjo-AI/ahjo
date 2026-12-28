@@ -13,13 +13,14 @@ use ahjo_terminals_contract::SessionList;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, WeakEntity, Window,
 };
-use jiff::{Timestamp, Zoned};
+use jiff::Timestamp;
 
 use crate::draft::{DraftId, Editor};
 use crate::editor::target_of;
 use crate::form::{Mode, PromptForm, ScheduleForm};
-use crate::page::{ScheduledPage, local};
+use crate::page::ScheduledPage;
 use crate::quick::Quick;
+use crate::tokens::{CRON_TEXT, TIME_TEXT};
 
 /// The editor's text fields.
 pub(crate) struct Fields {
@@ -28,17 +29,15 @@ pub(crate) struct Fields {
     pub send_to: Entity<Finder>,
     pub every: Entity<TextField>,
     pub time: Entity<TextField>,
-    pub date: Entity<TextField>,
     pub day: Entity<TextField>,
     pub cron: Entity<TextField>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Prompt,
     Every,
     Time,
-    Date,
     Day,
     Cron,
 }
@@ -62,12 +61,12 @@ impl Session {
     }
 }
 
-/// Where an editor stands, which decides how it asks when to send.
+/// Where an editor stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// Beside the time pressed on the week, whose day it takes.
+    /// Beside the time pressed on the week, in the popup's frame.
     Popup,
-    /// In the panel: no time was pressed, so the quick times come first.
+    /// In the panel, as a card, for the session in front.
     Panel,
 }
 
@@ -82,9 +81,13 @@ pub(crate) struct PromptEditor {
     pub fields: Fields,
     pub draft: Editor,
     pub place: Place,
-    /// The quick time chosen, which moves with the clock until it is saved;
-    /// none while the time is picked by hand.
+    /// The quick time the draft goes at; none once a time is typed. In an
+    /// hour moves on with the clock ([`PromptEditor::keep_time`]).
     pub quick: Option<Quick>,
+    /// Repeat was pressed: its choices are shown while it goes once too.
+    pub is_repeat_open: bool,
+    /// How far the wheel turned over the time since its last step.
+    wheel: f32,
     /// When the limit of the draft's session resets, as the panel read it.
     pub reset: Option<Timestamp>,
 }
@@ -120,19 +123,27 @@ impl PromptEditor {
             .detach();
             finder
         };
-        let mut make = |which: Field, placeholder: &str, prose: bool| {
+        let mut make = |which: Field, placeholder: &str| {
             let f = cx.new(|cx| {
-                let f = TextField::new(cx, placeholder);
-                if prose { f.prose() } else { f }
+                // The card draws the field's edge and its focus.
+                let f = TextField::new(cx, placeholder).bare();
+                match which {
+                    Field::Prompt => f.prose(),
+                    Field::Time | Field::Every => f.text_size(TIME_TEXT),
+                    Field::Cron => f.text_size(CRON_TEXT),
+                    Field::Day => f,
+                }
             });
             cx.subscribe_in(&f, window, move |editor, f, ev, window, cx| match ev {
                 FieldEvent::Changed => {
                     let text = f.read(cx).text.clone();
+                    if which == Field::Time {
+                        editor.quick = None;
+                    }
                     editor.draft.change(|form| match which {
                         Field::Prompt => form.prompt = text,
                         Field::Every => form.schedule.every_value = text,
-                        Field::Time => form.schedule.time = text,
-                        Field::Date => form.schedule.date = text,
+                        Field::Time => form.schedule.type_time(&text, Timestamp::now()),
                         Field::Day => form.schedule.day_of_month = text.trim().parse().unwrap_or(0),
                         Field::Cron => form.schedule.cron = text,
                     });
@@ -143,19 +154,24 @@ impl PromptEditor {
                 FieldEvent::SubmitAlt | FieldEvent::Submit => editor.save(cx),
                 FieldEvent::Tab => editor.step_field(f, false, window, cx),
                 FieldEvent::TabBack => editor.step_field(f, true, window, cx),
+                // Come to by a click too, what is typed replaces it.
+                FieldEvent::Focused if which == Field::Time => {
+                    f.update(cx, |f, cx| f.select_everything(cx))
+                }
+                FieldEvent::Up if which == Field::Time => editor.step_time(true, true, cx),
+                FieldEvent::Down if which == Field::Time => editor.step_time(false, true, cx),
                 _ => {}
             })
             .detach();
             f
         };
         let fields = Fields {
-            prompt: make(Field::Prompt, "What should they be told?", true),
+            prompt: make(Field::Prompt, "What should they be told?"),
             send_to,
-            every: make(Field::Every, "30", false),
-            time: make(Field::Time, "HH:MM", false),
-            date: make(Field::Date, "YYYY-MM-DD", false),
-            day: make(Field::Day, "1", false),
-            cron: make(Field::Cron, "minute hour day month weekday", false),
+            every: make(Field::Every, "30"),
+            time: make(Field::Time, "9:00"),
+            day: make(Field::Day, "1"),
+            cron: make(Field::Cron, "minute hour day month weekday"),
         };
         let sessions = host.model::<SessionList>(cx);
         if let Some(sessions) = &sessions {
@@ -169,6 +185,8 @@ impl PromptEditor {
             draft: Editor::new(place == Place::Panel),
             place,
             quick: None,
+            is_repeat_open: false,
+            wheel: 0.,
             reset: None,
         }
     }
@@ -189,7 +207,6 @@ impl PromptEditor {
             &f.prompt,
             &f.every,
             &f.time,
-            &f.date,
             &f.day,
             &f.cron,
             &f.send_to.read(cx).query,
@@ -208,6 +225,7 @@ impl PromptEditor {
     ) -> Option<(DraftId, Option<DraftId>)> {
         cx.notify();
         let opened = self.draft.open(form, now_ms())?;
+        self.is_repeat_open = false;
         self.set_quick(quick);
         self.fill(cx);
         Some(opened)
@@ -246,10 +264,9 @@ impl PromptEditor {
         cx.notify();
     }
 
-    /// The quick time chosen, or a time to be picked by hand, which starts
-    /// from the one that was.
-    pub fn choose_quick(&mut self, quick: Option<Quick>, cx: &mut Context<Self>) {
-        if !self.set_quick(quick) {
+    /// A quick time chosen: the draft goes then.
+    pub fn choose_quick(&mut self, quick: Quick, cx: &mut Context<Self>) {
+        if !self.set_quick(Some(quick)) {
             self.draft
                 .say("That time has passed. Choose another.".into());
             cx.notify();
@@ -263,8 +280,8 @@ impl PromptEditor {
         cx.notify();
     }
 
-    /// The draft goes at `quick`, or at a time picked by hand from the one
-    /// it had. False where `quick` has no time now, and nothing changed.
+    /// The draft goes at `quick`, or at the time it has. False where
+    /// `quick` has no time now, and nothing changed.
     fn set_quick(&mut self, quick: Option<Quick>) -> bool {
         if let Some(quick) = quick {
             let Some(schedule) = self.schedule_at(quick) else {
@@ -276,16 +293,20 @@ impl PromptEditor {
         true
     }
 
+    /// The draft's schedule sent once at `quick`, on the clock its times
+    /// are read on.
     fn schedule_at(&self, quick: Quick) -> Option<ScheduleForm> {
-        let now = Zoned::now().with_time_zone(local());
-        Some(ScheduleForm::at_slot(&quick.at(&now, self.reset)?))
+        let mut schedule = self.draft.form()?.schedule.clone();
+        let now = schedule.clock(Timestamp::now());
+        schedule.set_once(quick.at(&now, self.reset)?.datetime());
+        Some(schedule)
     }
 
     /// In an hour moves on with the clock. Every other quick time stays the
     /// one that was chosen: where its button now means another time, or is
-    /// gone, the draft keeps its time as one picked by hand. So no prompt
-    /// goes at a time its user was not shown.
-    pub fn keep_quick(&mut self) {
+    /// gone, the draft keeps its time as one typed. So no prompt goes at a
+    /// time its user was not shown.
+    fn keep_quick(&mut self) {
         let Some(quick) = self.quick else {
             return;
         };
@@ -296,11 +317,91 @@ impl PromptEditor {
         }
     }
 
+    /// Brings the time up to the clock, and writes it in its field while
+    /// nobody is typing there. What could not be read stays as typed.
+    pub fn keep_time(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.keep_quick();
+        let Some(schedule) = self.draft.form().map(|f| &f.schedule) else {
+            return;
+        };
+        let time = &self.fields.time;
+        let is_typed = time.read(cx).is_focused(window) && self.quick.is_none();
+        if schedule.unread.is_none() && !is_typed {
+            let shown = schedule.time_shown(Timestamp::now());
+            self.write_time(&shown, window, cx);
+        }
+    }
+
+    fn write_time(&self, shown: &str, window: &Window, cx: &mut Context<Self>) {
+        let time = &self.fields.time;
+        if time.read(cx).text != shown {
+            // Selected where the keyboard is, so typing replaces it.
+            let select = time.read(cx).is_focused(window);
+            time.update(cx, |f, cx| f.set(shown, select, cx));
+        }
+    }
+
+    /// The time a quarter on, or back; `select`ed where the keyboard did it,
+    /// so that typing replaces it.
+    fn step_time(&mut self, later: bool, select: bool, cx: &mut Context<Self>) {
+        let now = Timestamp::now();
+        let Some(mut schedule) = self.draft.form().map(|f| f.schedule.clone()) else {
+            return;
+        };
+        if !schedule.step_time(later, now) {
+            return;
+        }
+        let shown = schedule.time_shown(now);
+        self.quick = None;
+        self.draft.change(|f| f.schedule = schedule);
+        self.fields
+            .time
+            .update(cx, |f, cx| f.set(&shown, select, cx));
+        cx.notify();
+    }
+
+    /// The wheel turned over the time, `lines` up or down: a quarter for
+    /// each line, which a touchpad reaches by small moves.
+    pub fn turn_time(&mut self, lines: f32, cx: &mut Context<Self>) {
+        self.wheel += lines;
+        // One turn of a wheel is several lines, and one quarter.
+        if self.wheel.abs() >= 1. {
+            let later = self.wheel > 0.;
+            self.wheel = 0.;
+            self.step_time(later, false, cx);
+        }
+    }
+
+    /// A Repeat choice made: the form takes its days from the day it had,
+    /// and the fields follow.
+    pub fn repeat(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        let now = Timestamp::now();
+        self.quick = None;
+        let typed = self.fields.time.read(cx).text.clone();
+        self.draft.change(|f| {
+            f.choose(mode, now);
+            // What one choice could not read, another may.
+            if f.schedule.unread.is_some() {
+                f.schedule.type_time(&typed, now);
+            }
+        });
+        if let Some(f) = self.draft.form() {
+            let pairs = [
+                (self.fields.day.clone(), f.schedule.day_of_month.to_string()),
+                (self.fields.cron.clone(), f.schedule.cron.clone()),
+            ];
+            for (field, text) in pairs {
+                field.update(cx, |f, cx| f.set(&text, false, cx));
+            }
+        }
+        cx.notify();
+    }
+
     /// Saves the draft: the page asks the node, and tells this editor how
     /// it went ([`PromptEditor::answered`]).
     pub fn save(&mut self, cx: &mut Context<Self>) {
         self.keep_quick();
-        if let Some((draft, node, save)) = self.draft.submit() {
+        if let Some((draft, node, save)) = self.draft.submit(Timestamp::now()) {
             let me = cx.entity().downgrade();
             let _ = self
                 .page
@@ -345,8 +446,7 @@ impl PromptEditor {
         let pairs = [
             (fields.prompt.clone(), f.prompt.clone()),
             (fields.every.clone(), f.schedule.every_value.clone()),
-            (fields.time.clone(), f.schedule.time.clone()),
-            (fields.date.clone(), f.schedule.date.clone()),
+            (fields.time.clone(), f.schedule.time_shown(Timestamp::now())),
             (fields.day.clone(), f.schedule.day_of_month.to_string()),
             (fields.cron.clone(), f.schedule.cron.clone()),
         ];
@@ -376,10 +476,6 @@ impl PromptEditor {
         }
         order.extend(match form.schedule.mode {
             Mode::Every => vec![&fields.every],
-            Mode::Once if self.place == Place::Panel => match self.quick {
-                Some(_) => vec![],
-                None => vec![&fields.date, &fields.time],
-            },
             Mode::Once | Mode::Daily | Mode::Weekdays | Mode::Weekly => vec![&fields.time],
             Mode::Monthly => vec![&fields.time, &fields.day],
             Mode::Cron => vec![&fields.cron],

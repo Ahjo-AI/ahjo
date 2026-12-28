@@ -7,8 +7,8 @@ use jiff::civil::{Time, time};
 use jiff::{SignedDuration, Timestamp, Unit, Zoned, ZonedRound};
 
 /// When tonight and tomorrow morning are.
-const TONIGHT: Time = time(20, 0, 0, 0);
-const MORNING: Time = time(9, 0, 0, 0);
+pub const TONIGHT: Time = time(20, 0, 0, 0);
+pub const MORNING: Time = time(9, 0, 0, 0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
