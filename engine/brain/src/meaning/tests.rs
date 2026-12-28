@@ -171,6 +171,33 @@ fn a_question_finds_a_page_that_holds_none_of_its_words() {
 }
 
 #[test]
+fn a_piece_is_read_after_the_names_it_stands_under() {
+    let page = "# Log\n\n## Which glue for the keel?\n\n### Answer\n\nTar.\n";
+    let home = Home::new(&[("log.md", page)]);
+    ready(&home.open());
+    let made = home.embedded();
+    let piece = "Log\nWhich glue for the keel?\nAnswer\nTar.";
+    assert!(made.iter().any(|text| text == piece), "{made:?}");
+}
+
+#[test]
+fn a_page_named_in_full_is_no_weak_match_though_only_its_meaning_is_near() {
+    let home = Home::new(&[
+        ("vessel-care.md", "# Upkeep\n\nPaint the ship.\n"),
+        ("mast.md", "# Mast\n\nTall.\n"),
+    ]);
+    let brain = home.open();
+    ready(&brain);
+    let asked = Search {
+        words: "vessel care".into(),
+        ..Search::default()
+    };
+    let found = brain.search(&asked).unwrap().found;
+    assert_eq!(found[0].page.slug, "vessel-care");
+    assert!(!found[0].is_weak && found[1].is_weak);
+}
+
+#[test]
 fn a_few_words_that_no_page_matches_closely_are_looked_for_by_meaning() {
     let home = Home::new(&[
         ("hull.md", "# Hull\n\nPaint each vessel in spring.\n"),

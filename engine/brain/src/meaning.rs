@@ -1,8 +1,8 @@
-//! Finding pages by what a question means. A thread keeps a vector of every
+//! Finding pages by what is asked means. A thread keeps a vector of every
 //! part of every page that holds, in a file of its own, so the words can be
 //! indexed again without working the vectors out again: that takes a model
-//! milliseconds for each part, and a large brain an hour. Whoever asks
-//! meanwhile is told how far it is.
+//! milliseconds for each part, some minutes for 3,000 pages and hours for a
+//! hundred times as many. Whoever asks meanwhile is told how far it is.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,9 +25,9 @@ use crate::vectors::{Key, Vectors, key};
 pub const FILE: &str = "meaning.vectors";
 /// How much of a page's beginning is read for its meaning.
 const LETTERS: usize = 1000;
-/// How long a piece of a page is at most: what the model takes, after the
-/// names it begins with. A longer one would be cut without a word, and what
-/// a long page says at its end never be found (ahjo-lbaq).
+/// How long a piece of a page is at most. With the names it begins with it is
+/// within what the model reads (`MOST_TOKENS`) in nearly all text, so that
+/// what a long page says at its end is found too (ahjo-lbaq).
 const PIECE: usize = 700;
 /// How much of its title and of its heading a piece begins with.
 const TITLE: usize = 150;
@@ -41,7 +41,7 @@ const MARKED_WORDS: usize = 4;
 const QUESTION_WORDS: usize = 6;
 const QUESTION_LETTERS: usize = 500;
 
-/// Why a question was not answered by meaning, or not from every page.
+/// Why a search did not go by meaning, or not by that of every page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NotReady {
     /// So many pages have their vectors.
@@ -81,7 +81,7 @@ fn is_early(done: usize, of: usize) -> bool {
     done * 10 < of * 9
 }
 
-/// A page near to a question, by its path.
+/// A page near to what is asked, by its path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Near {
     pub path: String,
@@ -483,7 +483,12 @@ fn parts(page: &Page, body: &str) -> Vec<String> {
         cut(body, LETTERS),
     ];
     let title = cut(&page.title, TITLE);
-    let of_piece = |piece: Piece| lines(&[title, cut(piece.heading, HEADING), piece.text]);
+    let of_piece = |piece: Piece| {
+        // What a nested heading is about is often said by its section's.
+        let section = (piece.section).filter(|section| *section != piece.heading);
+        let section = cut(section.unwrap_or_default(), HEADING);
+        lines(&[title, section, cut(piece.heading, HEADING), piece.text])
+    };
     std::iter::once(lines(&beginning))
         .chain(pieces(body, PIECE).into_iter().map(of_piece))
         .collect()

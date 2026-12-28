@@ -63,8 +63,8 @@ pub struct Results {
     /// words come near them.
     pub unmended: Vec<String>,
     pub partial: Option<Partial>,
-    /// Why a question was answered by its words alone, or by the meaning of
-    /// some pages only.
+    /// Why a search that goes by meaning went by its words alone, or by the
+    /// meaning of some pages only.
     pub not_by_meaning: Option<NotReady>,
 }
 
@@ -248,7 +248,7 @@ impl View {
                         return Ok(Found {
                             excerpt,
                             section,
-                            is_weak: true,
+                            is_weak: found.is_weak,
                             coverage: found.coverage,
                             superseded_by: replaced_by(&found.page),
                             page: found.page,
@@ -392,7 +392,7 @@ impl View {
     }
 }
 
-/// How the part of a page that a question is near to begins, after its own
+/// How the part of a page that the words asked are near to begins, after its own
 /// heading, with the name of its section.
 fn beginning(db: &Connection, names: Tables, found: &Match) -> Result<(Option<String>, String)> {
     let table = names.pages;
@@ -408,7 +408,8 @@ fn beginning(db: &Connection, names: Tables, found: &Match) -> Result<(Option<St
         !heading.is_empty() && *heading != found.page.title && Some(*heading) != section
     });
     let text = near.map_or(&*body, |near| near.text);
-    let said = (text.lines()).filter(|line| !line.trim_start().starts_with('#'));
+    // Of the whole page, whose headings a piece no longer has.
+    let said = (text.lines()).filter(|line| near.is_some() || !line.trim_start().starts_with('#'));
     let mut words = said.flat_map(str::split_whitespace);
     let mut excerpt = words.by_ref().take(20).collect::<Vec<_>>().join(" ");
     if words.next().is_some() {

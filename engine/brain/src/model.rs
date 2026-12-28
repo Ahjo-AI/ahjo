@@ -33,7 +33,7 @@ pub const MADE_BY: &str = MODEL.1;
 /// What the model was taught to find passages by.
 const ASKED: &str = "Represent this sentence for searching relevant passages: ";
 /// More of a text adds time and little meaning.
-const MOST_TOKENS: usize = 192;
+const MOST_TOKENS: usize = 400;
 /// What a unit vector is multiplied by: its numbers are rarely over a third.
 const SCALE: f32 = 256.0;
 
