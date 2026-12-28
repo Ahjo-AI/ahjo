@@ -245,9 +245,77 @@ pub(crate) fn is_inline(line: &str) -> bool {
 }
 
 fn places(body: &str) -> Vec<(&str, Range<usize>)> {
-    static HEADING: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^ {0,3}(#{1,2})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$").unwrap());
     let (mut found, mut open) = (Vec::new(), None::<(&str, usize)>);
+    for heading in headings(body).into_iter().filter(|one| one.level <= 2) {
+        if let Some((name, from)) = open.take() {
+            found.push((name, from..heading.line.start));
+        }
+        open = (heading.level == 2 && !heading.name.is_empty())
+            .then_some((heading.name, heading.line.start));
+    }
+    if let Some((name, from)) = open {
+        found.push((name, from..body.len()));
+    }
+    found
+}
+
+/// A piece of a page, short enough to be read whole for its meaning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Piece<'a> {
+    /// The section of the second level it is in, as [`sections`] names it.
+    pub section: Option<&'a str>,
+    /// The nearest heading above it, of any level.
+    pub heading: &'a str,
+    pub text: &'a str,
+}
+
+/// All of `body` but its headings, in pieces of up to `most` letters: a new
+/// one at each heading, and in a long text between two words.
+pub(crate) fn pieces<'a>(body: &'a str, most: usize) -> Vec<Piece<'a>> {
+    let (mut found, mut section, mut heading, mut from) = (Vec::new(), None, "", 0);
+    let mut add = |section, heading, mut text: &'a str| {
+        loop {
+            text = text.trim();
+            if text.is_empty() {
+                return;
+            }
+            let end = match text.char_indices().nth(most) {
+                None => text.len(),
+                Some((end, next)) if next.is_whitespace() => end,
+                // A word longer than a piece is cut.
+                Some((end, _)) => text[..end].rfind(char::is_whitespace).unwrap_or(end),
+            };
+            let (piece, rest) = text.split_at(end);
+            found.push(Piece {
+                section,
+                heading,
+                text: piece,
+            });
+            text = rest;
+        }
+    };
+    for next in headings(body) {
+        add(section, heading, &body[from..next.line.start]);
+        if next.level <= 2 {
+            section = (next.level == 2 && !next.name.is_empty()).then_some(next.name);
+        }
+        (heading, from) = (next.name, next.line.end);
+    }
+    add(section, heading, &body[from..]);
+    found
+}
+
+struct Heading<'a> {
+    level: usize,
+    name: &'a str,
+    line: Range<usize>,
+}
+
+/// The headings of `body`. One inside code is an example.
+fn headings(body: &str) -> Vec<Heading<'_>> {
+    static HEADING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$").unwrap());
+    let mut found = Vec::new();
     let (mut at, mut fence) = (0, None::<&str>);
     for line in body.split_inclusive('\n') {
         let said = line.trim_end();
@@ -266,18 +334,15 @@ fn places(body: &str) -> Vec<(&str, Range<usize>)> {
             None if is_mark => fence = Some(mark),
             None => {
                 if let Some(heading) = HEADING.captures(said) {
-                    if let Some((name, from)) = open.take() {
-                        found.push((name, from..at));
-                    }
-                    let name = heading.get(2).map_or("", |name| name.as_str().trim());
-                    open = (heading[1].len() == 2 && !name.is_empty()).then_some((name, at));
+                    found.push(Heading {
+                        level: heading[1].len(),
+                        name: heading.get(2).map_or("", |name| name.as_str().trim()),
+                        line: at..at + line.len(),
+                    });
                 }
             }
         }
         at += line.len();
-    }
-    if let Some((name, from)) = open {
-        found.push((name, from..body.len()));
     }
     found
 }
@@ -340,6 +405,30 @@ fn relations(fields: &mut Fields) -> Vec<(Relation, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pieces_hold_all_of_a_page_under_their_headings() {
+        let body =
+            "# T\nintro\n## One\naa bb cc\n### Q\n```sh\n# not\n```\n## Two\nääääää\n# U\nd\n";
+        let all: Vec<_> = (pieces(body, 5).into_iter())
+            .map(|one| (one.section, one.heading, one.text))
+            .collect();
+        assert_eq!(
+            all,
+            [
+                (None, "T", "intro"),
+                (Some("One"), "One", "aa bb"),
+                (Some("One"), "One", "cc"),
+                (Some("One"), "Q", "```sh"),
+                (Some("One"), "Q", "# not"),
+                (Some("One"), "Q", "```"),
+                (Some("Two"), "Two", "äääää"),
+                (Some("Two"), "Two", "ä"),
+                (None, "U", "d"),
+            ]
+        );
+        assert!(pieces("# T\n\n## Bare\n", 5).is_empty());
+    }
 
     #[test]
     fn a_section_is_what_stands_under_a_second_level_heading() {

@@ -18,19 +18,25 @@ use crate::folder::Moment;
 use crate::front::split;
 use crate::memory::{self, Busy};
 use crate::model::{Embed, Vector};
-use crate::page::{Page, sections};
+use crate::page::{Page, Piece, pieces};
 use crate::pages::{self, Files, Read};
 use crate::vectors::{Key, Vectors, key};
 
 pub const FILE: &str = "meaning.vectors";
-/// How much of a part is read for its meaning: about what the model takes.
+/// How much of a page's beginning is read for its meaning.
 const LETTERS: usize = 1000;
+/// How long a piece of a page is at most: what the model takes, after the
+/// names it begins with. A longer one would be cut without a word, and what
+/// a long page says at its end never be found (ahjo-lbaq).
+const PIECE: usize = 700;
+/// How much of its title and of its heading a piece begins with.
+const TITLE: usize = 150;
+const HEADING: usize = 200;
 /// How much of a page's other names each part begins with.
 const NAMES: usize = 350;
 /// How soon a page that did not read is tried again.
 const AGAIN: Duration = Duration::from_secs(1);
 /// Words of a question: of one with a question mark, and of one without.
-/// Fewer are looked for as they are.
 const MARKED_WORDS: usize = 4;
 const QUESTION_WORDS: usize = 6;
 const QUESTION_LETTERS: usize = 500;
@@ -79,8 +85,9 @@ fn is_early(done: usize, of: usize) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Near {
     pub path: String,
-    /// The section, from 0, that is nearest; none for the page's beginning.
-    pub section: Option<usize>,
+    /// The piece of its body, from 0, that is nearest; none for the page's
+    /// beginning.
+    pub piece: Option<usize>,
 }
 
 pub type Open = dyn Fn() -> Result<Box<dyn Embed>, String> + Send;
@@ -201,7 +208,7 @@ impl Meaning {
                 let near = (near.into_iter())
                     .map(|(page, part)| Near {
                         path: held.pages[&page].path.clone(),
-                        section: (part as usize).checked_sub(1),
+                        piece: (part as usize).checked_sub(1),
                     })
                     .collect();
                 (near, why)
@@ -222,6 +229,12 @@ impl Drop for Meaning {
             let _ = thread.join();
         }
     }
+}
+
+/// Whether `asked` is worth looking for by meaning where no page matches its
+/// words closely. One word alone is a name, or says too little.
+pub fn is_phrase(asked: &str) -> bool {
+    asked.split_whitespace().nth(1).is_some() && asked.chars().count() <= QUESTION_LETTERS
 }
 
 /// Whether `asked` is a question in words, whose meaning says more than they.
@@ -458,19 +471,35 @@ fn stamp(read: &Read) -> Key {
     read.stamp().map_or(0, |stamp| key(&stamp.to_text()))
 }
 
-/// The texts of a page that get a vector each: its beginning and its
-/// sections, each after what the page says it is.
+/// The texts of a page that get a vector each: its beginning after all it
+/// says it is, then every piece of it after its title and heading alone, so
+/// that a long summary does not drown what the piece says.
 fn parts(page: &Page, body: &str) -> Vec<String> {
     let names = page.aliases.join(", ");
-    let about: Vec<&str> = [&page.title, &page.summary, cut(&names, NAMES)]
-        .into_iter()
+    let beginning = [
+        &page.title,
+        &page.summary,
+        cut(&names, NAMES),
+        cut(body, LETTERS),
+    ];
+    let title = cut(&page.title, TITLE);
+    let of_piece = |piece: Piece| lines(&[title, cut(piece.heading, HEADING), piece.text]);
+    std::iter::once(lines(&beginning))
+        .chain(pieces(body, PIECE).into_iter().map(of_piece))
+        .collect()
+}
+
+/// Piece `at` of `body`, as [`Near`] counts them.
+pub fn piece(body: &str, at: usize) -> Option<Piece<'_>> {
+    pieces(body, PIECE).into_iter().nth(at)
+}
+
+/// Each on a line, but for the empty.
+fn lines(all: &[&str]) -> String {
+    let all: Vec<&str> = (all.iter().copied())
         .filter(|one| !one.is_empty())
         .collect();
-    let about = about.join("\n");
-    std::iter::once(body)
-        .chain(sections(body).into_iter().map(|(_, text)| text))
-        .map(|text| format!("{about}\n{}", cut(text, LETTERS)))
-        .collect()
+    all.join("\n")
 }
 
 /// The first `most` letters.

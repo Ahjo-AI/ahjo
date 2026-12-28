@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::model::{MADE_BY, SIZE, Vector};
 
 /// Raise it with any change to a record, or to what text a part is.
-const FORMAT: &str = "ahjo brain vectors 1";
+const FORMAT: &str = "ahjo brain vectors 2";
 /// A record is whose it is and its check, then its vector.
 const HEAD: usize = 64;
 const RECORD: usize = HEAD + SIZE;

@@ -33,6 +33,8 @@ usage:
                                           the pages that hold the words, best first; in one
                                           folder at the top, such as --notes, or in the archive;
                                           Among hits, exact page names follow numbered records.
+                                          A question, or words that no page matches closely, also
+                                          finds pages by meaning, shown as weak.
                                           With only weak leads, text shortens entries after the third.
                                           --brief: a line each, and what else is said on error output
   brain show PAGE [--section NAME]        a page, what it names and what names it; or only the section

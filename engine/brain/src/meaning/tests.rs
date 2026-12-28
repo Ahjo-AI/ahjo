@@ -136,9 +136,12 @@ fn ready(brain: &Brain) {
 
 #[test]
 fn a_question_finds_a_page_that_holds_none_of_its_words() {
-    // Longer than what is read of a page's beginning.
+    // Longer than what is read of a page's beginning, or of any piece of it.
     let tools = "Planes and saws. ".repeat(80);
-    let bench = format!("# Bench\n\n{tools}\n\n## Pots\n\n### Keeping\n\nAdhesive stays warm.\n");
+    let bench = format!(
+        "# Bench\n\n{tools}\n\n## Pots\n\n{tools}\n\n### Keeping\n\nAdhesive stays warm.\n\n\
+         ## Pay\n\n{tools} The salary comes last.\n"
+    );
     let home = Home::new(&[
         ("hull.md", "# Hull\n\nPaint each vessel in spring.\n"),
         ("bench.md", &bench),
@@ -159,9 +162,39 @@ fn a_question_finds_a_page_that_holds_none_of_its_words() {
     let found = find("what do they do with their glue?");
     assert_eq!(found[0].page.slug, "bench");
     assert_eq!(found[0].section.as_deref(), Some("Pots"));
-    assert_eq!(found[0].excerpt, "Adhesive stays warm.");
-    // A few words are looked for as they are.
+    assert_eq!(found[0].excerpt, "Keeping: Adhesive stays warm.");
+    let found = find("what is the wage of somebody new?");
+    assert_eq!(found[0].page.slug, "bench");
+    assert_eq!(found[0].section.as_deref(), Some("Pay"));
+    // One word is looked for as it is.
     assert!(find("ship").is_empty());
+}
+
+#[test]
+fn a_few_words_that_no_page_matches_closely_are_looked_for_by_meaning() {
+    let home = Home::new(&[
+        ("hull.md", "# Hull\n\nPaint each vessel in spring.\n"),
+        ("oars.md", "# Old oars\n\nOld oars are mended.\n"),
+    ]);
+    let brain = home.open();
+    ready(&brain);
+    let first = |words: &str| {
+        let asked = Search {
+            words: words.into(),
+            ..Search::default()
+        };
+        let found = brain.search(&asked).unwrap().found;
+        (found[0].page.slug.clone(), found[0].is_weak, found.len())
+    };
+    // By its words alone nothing at all would be found.
+    assert_eq!(first("ship qqqqqqqq"), ("hull".into(), true, 2));
+    home.embedded();
+    assert_eq!(first("old oars"), ("oars".into(), false, 1));
+    let asked = home.embedded();
+    assert!(
+        asked.is_empty(),
+        "words that match need no model: {asked:?}"
+    );
 }
 
 #[test]
@@ -172,7 +205,7 @@ fn an_edited_page_has_only_its_changed_parts_made_again() {
     ]);
     let brain = home.open();
     ready(&brain);
-    assert_eq!(home.embedded().len(), 4);
+    assert_eq!(home.embedded().len(), 5);
 
     home.write(
         "hull.md",
@@ -226,7 +259,8 @@ fn while_vectors_are_made_words_answer_and_it_says_how_far_it_is() {
         ("mast.md", "# Mast\n\nLook after it.\n"),
         ("pay.md", "# Pay\n\nEvery month.\n"),
     ]);
-    home.told.left.store(1, Ordering::SeqCst);
+    // Its beginning and its one piece.
+    home.told.left.store(2, Ordering::SeqCst);
     let brain = home.open();
     brain.caught_up();
     until("one page has its vectors", || {
@@ -326,7 +360,7 @@ fn without_its_model_it_finds_by_word_and_says_what_is_wrong() {
     home.write("mast.md", "# Mast\n\nTall.\n");
     ready(&brain);
     assert_eq!(brain.meaning_fault(), None);
-    assert_eq!(home.embedded().len(), 2);
+    assert_eq!(home.embedded().len(), 4);
 }
 
 #[test]

@@ -12,8 +12,8 @@ use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Result};
 
 use crate::expiry::today;
-use crate::index::{Db, Tables, View, WordList, page_of, row_of, tables};
-use crate::meaning::{Meaning, Near, NotReady, is_question, join};
+use crate::index::{Db, Tables, View, WordList, page_of, tables};
+use crate::meaning::{Meaning, Near, NotReady, is_phrase, is_question, join, piece};
 use crate::page::Page;
 use crate::policy::{Lift, Policy, is_inside, retired_words};
 use crate::relation::Relation;
@@ -105,6 +105,8 @@ struct Match {
     is_weak: bool,
     /// It was found by what it means, and need not hold a word.
     is_meant: bool,
+    /// The piece of it that means so; none for its beginning.
+    piece: Option<usize>,
     coverage: f64,
     rank: f64,
 }
@@ -207,10 +209,13 @@ impl View {
         best.sort_by(|a, b| (b.is_named.cmp(&a.is_named)).then_with(|| b.rank.total_cmp(&a.rank)));
         // Who names a record wants that one.
         let is_named = best.iter().any(|found| found.is_named);
+        // A few words that a page matches closely are looked for as they are;
+        // where none does, what they mean may still name the page.
+        let is_unmatched = best.first().is_none_or(|found| found.is_weak);
         if let Some(meaning) = meaning
             && !asked.is_archive
             && !is_named
-            && is_question(&asked.words)
+            && (is_question(&asked.words) || is_unmatched && is_phrase(&asked.words))
         {
             let (near, why) = meaning.nearest(&asked.words, POOL, is_asked);
             answer.not_by_meaning = why;
@@ -297,12 +302,13 @@ impl View {
                     && is_asked(page)
                 {
                     found.push(Match {
-                        row: row_of(id, one.section),
+                        row: id,
                         page: page.clone(),
-                        is_section: one.section.is_some(),
+                        is_section: false,
                         is_named: false,
                         is_weak: true,
                         is_meant: true,
+                        piece: one.piece,
                         coverage: 0.0,
                         rank: 0.0,
                     });
@@ -386,30 +392,32 @@ impl View {
     }
 }
 
-/// How the part of a page that a question is near to begins, with its name.
+/// How the part of a page that a question is near to begins, after its own
+/// heading, with the name of its section.
 fn beginning(db: &Connection, names: Tables, found: &Match) -> Result<(Option<String>, String)> {
-    let (table, name) = match found.is_section {
-        true => (names.sections, "name"),
-        false => (names.pages, "NULL"),
-    };
-    let shown = db
-        .prepare_cached(&format!(
-            "SELECT {name}, substr(body, 1, 600) FROM {table} WHERE rowid = ?"
-        ))?
-        .query_row([found.row], |row| {
-            Ok((row.get(0)?, row.get::<_, String>(1)?))
-        })
+    let table = names.pages;
+    let body: Option<String> = db
+        .prepare_cached(&format!("SELECT body FROM {table} WHERE rowid = ?"))?
+        .query_row([found.row], |row| row.get(0))
         .optional()?;
-    let Some((name, text)) = shown else {
-        return Ok((None, String::new()));
-    };
+    let body = body.unwrap_or_default();
+    let near = found.piece.and_then(|at| piece(&body, at));
+    let section = near.and_then(|near| near.section);
+    // The page's and the section's own names are told beside it.
+    let heading = (near.map(|near| near.heading)).filter(|heading| {
+        !heading.is_empty() && *heading != found.page.title && Some(*heading) != section
+    });
+    let text = near.map_or(&*body, |near| near.text);
     let said = (text.lines()).filter(|line| !line.trim_start().starts_with('#'));
     let mut words = said.flat_map(str::split_whitespace);
     let mut excerpt = words.by_ref().take(20).collect::<Vec<_>>().join(" ");
     if words.next().is_some() {
         excerpt.push_str(" …");
     }
-    Ok((name, excerpt))
+    if let Some(heading) = heading {
+        excerpt = format!("{heading}: {excerpt}");
+    }
+    Ok((section.map(str::to_owned), excerpt))
 }
 
 /// Runs the two at once, each on a connection of its own.
@@ -571,6 +579,7 @@ fn weigh(
                 is_named,
                 is_weak: !(is_named || is_strong),
                 is_meant: false,
+                piece: None,
                 coverage,
                 rank: score * weight * share * share * part,
             }
