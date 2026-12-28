@@ -554,27 +554,30 @@ mod tests {
     fn codexs_question_is_reported_once_also_over_a_restart() {
         let dir = scratch("asked");
         let h = hooks(&dir);
-        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+        // The session is a second old: a file's time comes from a clock some
+        // milliseconds behind this one, so one written now may be of the
+        // second before.
+        let made = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64 - 1;
         assert!(
-            !h.codex_asks("$7", Some(now), "Go on?"),
+            !h.codex_asks("$7", Some(made), "Go on?"),
             "not launched to notify"
         );
         flags(&h, "codex", "", "$7").unwrap();
-        assert!(h.codex_asks("$7", Some(now), "Go on?"));
+        assert!(h.codex_asks("$7", Some(made), "Go on?"));
         let kept = dir.join("agent-hooks").join("codex-%247.asked");
         let kept = std::fs::read_to_string(kept).unwrap();
         assert!(!kept.is_empty() && !kept.contains("Go on"), "{kept:?}");
         // As after a restart: nothing but the file knows.
         let again = hooks(&dir);
-        assert!(!again.codex_asks("$7", Some(now), "Go on?"));
-        assert!(again.codex_asks("$7", Some(now), "Which one?"));
+        assert!(!again.codex_asks("$7", Some(made), "Go on?"));
+        assert!(again.codex_asks("$7", Some(made), "Which one?"));
         again.codex_answered("$7");
-        assert!(again.codex_asks("$7", Some(now), "Which one?"));
+        assert!(again.codex_asks("$7", Some(made), "Which one?"));
         // A question a narrow pane cut is one too.
         again.codex_answered("$7");
-        assert!(again.codex_asks("$7", Some(now), ""));
+        assert!(again.codex_asks("$7", Some(made), ""));
         assert!(
-            !again.codex_asks("$7", Some(now + 60), "Go on?"),
+            !again.codex_asks("$7", Some(made + 60), "Go on?"),
             "a later session with the same id"
         );
         let path = dir.join("agent-hooks").join("codex-%247.asked");
