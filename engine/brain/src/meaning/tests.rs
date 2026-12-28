@@ -172,12 +172,16 @@ fn a_question_finds_a_page_that_holds_none_of_its_words() {
 
 #[test]
 fn a_piece_is_read_after_the_names_it_stands_under() {
-    let page = "# Log\n\n## Which glue for the keel?\n\n### Answer\n\nTar.\n";
-    let home = Home::new(&[("log.md", page)]);
+    let tools = "Planes and saws. ".repeat(80);
+    let page =
+        format!("# Log\n\n## Which glue for the keel?\n\n{tools}\n\n### Answer\n\n#1 is tar.\n");
+    let home = Home::new(&[("log.md", &page), ("tar.md", "# Tar\n\nBlack.\n")]);
     ready(&home.open());
     let made = home.embedded();
-    let piece = "Log\nWhich glue for the keel?\nAnswer\nTar.";
+    let piece = "Log\nWhich glue for the keel?\nAnswer\n#1 is tar.";
     assert!(made.iter().any(|text| text == piece), "{made:?}");
+    let of_tar = made.iter().filter(|text| text.contains("Black")).count();
+    assert_eq!(of_tar, 1, "its beginning holds all of it");
 }
 
 #[test]
@@ -226,18 +230,18 @@ fn a_few_words_that_no_page_matches_closely_are_looked_for_by_meaning() {
 
 #[test]
 fn an_edited_page_has_only_its_changed_parts_made_again() {
+    // Two pieces, so that its beginning ends before the wood.
+    let red = "Red. ".repeat(300);
+    let hull = |wood: &str| format!("# Hull\n\n## Paint\n\n{red}\n\n## Wood\n\n{wood}\n");
     let home = Home::new(&[
-        ("hull.md", "# Hull\n\n## Paint\n\nRed.\n\n## Wood\n\nOak.\n"),
+        ("hull.md", &hull("Oak.")),
         ("pay.md", "# Pay\n\nEvery month.\n"),
     ]);
     let brain = home.open();
     ready(&brain);
     assert_eq!(home.embedded().len(), 5);
 
-    home.write(
-        "hull.md",
-        "# Hull\n\n## Paint\n\nRed.\n\n## Wood\n\nA ship of oak.\n",
-    );
+    home.write("hull.md", &hull("A ship of oak."));
     until("the changed section is found", || {
         ask(&brain, ASKED)
             .0
@@ -246,10 +250,7 @@ fn an_edited_page_has_only_its_changed_parts_made_again() {
     });
     ready(&brain);
     let again = home.embedded();
-    assert!(
-        again.iter().all(|text| text.contains("A ship of oak")) && again.len() == 2,
-        "the page's beginning and the section: {again:?}"
-    );
+    assert_eq!(again, ["Hull\nWood\nA ship of oak."]);
 
     // A deleted page is not found, and the next start makes none again.
     std::fs::remove_file(home.places().pages.join("pay.md")).unwrap();
@@ -276,7 +277,7 @@ fn an_edited_page_has_only_its_changed_parts_made_again() {
     let brain = home.open();
     ready(&brain);
     assert_eq!(ask(&brain, ASKED).0[0], "hull");
-    assert_eq!(home.embedded().len(), 3);
+    assert_eq!(home.embedded().len(), 4);
 }
 
 #[test]
@@ -286,8 +287,7 @@ fn while_vectors_are_made_words_answer_and_it_says_how_far_it_is() {
         ("mast.md", "# Mast\n\nLook after it.\n"),
         ("pay.md", "# Pay\n\nEvery month.\n"),
     ]);
-    // Its beginning and its one piece.
-    home.told.left.store(2, Ordering::SeqCst);
+    home.told.left.store(1, Ordering::SeqCst);
     let brain = home.open();
     brain.caught_up();
     until("one page has its vectors", || {
@@ -387,7 +387,7 @@ fn without_its_model_it_finds_by_word_and_says_what_is_wrong() {
     home.write("mast.md", "# Mast\n\nTall.\n");
     ready(&brain);
     assert_eq!(brain.meaning_fault(), None);
-    assert_eq!(home.embedded().len(), 4);
+    assert_eq!(home.embedded().len(), 2);
 }
 
 #[test]

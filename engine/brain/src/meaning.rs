@@ -1,4 +1,4 @@
-//! Finding pages by what is asked means. A thread keeps a vector of every
+//! Finding pages by what the words asked mean. A thread keeps a vector of every
 //! part of every page that holds, in a file of its own, so the words can be
 //! indexed again without working the vectors out again: that takes a model
 //! milliseconds for each part, some minutes for 3,000 pages and hours for a
@@ -26,8 +26,8 @@ pub const FILE: &str = "meaning.vectors";
 /// How much of a page's beginning is read for its meaning.
 const LETTERS: usize = 1000;
 /// How long a piece of a page is at most. With the names it begins with it is
-/// within what the model reads (`MOST_TOKENS`) in nearly all text, so that
-/// what a long page says at its end is found too (ahjo-lbaq).
+/// within what the model reads (`MOST_TOKENS`) in most text, so that what a
+/// long page says at its end is found too (ahjo-lbaq).
 const PIECE: usize = 1200;
 /// How much of its title and of its heading a piece begins with.
 const TITLE: usize = 150;
@@ -473,7 +473,9 @@ fn stamp(read: &Read) -> Key {
 
 /// The texts of a page that get a vector each: its beginning after all it
 /// says it is, then every piece of it after its title and heading alone, so
-/// that a long summary does not drown what the piece says.
+/// that a long summary does not drown what the piece says. A page that its
+/// beginning holds whole has no pieces: they would only stand before pages
+/// whose summary says what is asked.
 fn parts(page: &Page, body: &str) -> Vec<String> {
     let names = page.aliases.join(", ");
     let beginning = [
@@ -482,6 +484,10 @@ fn parts(page: &Page, body: &str) -> Vec<String> {
         cut(&names, NAMES),
         cut(body, LETTERS),
     ];
+    let rest = match cut(body, LETTERS).len() < body.trim_end().len() {
+        true => pieces(body, PIECE),
+        false => Vec::new(),
+    };
     let title = cut(&page.title, TITLE);
     let of_piece = |piece: Piece| {
         // What a nested heading is about is often said by its section's.
@@ -490,7 +496,7 @@ fn parts(page: &Page, body: &str) -> Vec<String> {
         lines(&[title, section, cut(piece.heading, HEADING), piece.text])
     };
     std::iter::once(lines(&beginning))
-        .chain(pieces(body, PIECE).into_iter().map(of_piece))
+        .chain(rest.into_iter().map(of_piece))
         .collect()
 }
 
