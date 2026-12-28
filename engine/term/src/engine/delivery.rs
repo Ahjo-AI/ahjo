@@ -64,6 +64,12 @@
 //! Enter as one that waited does; its waiter hears [`Asked`], with nothing
 //! typed. An answer meant for the question does not look
 //! ([`super::Engine::deliver_answer`]), and a person's keys never do.
+//!
+//! A text from an agent or from Ahjo itself would also be glued to what the
+//! user has half written in the harness's composer, and its Enter would send
+//! both. So that send looks for a draft too, before its text goes in, and its
+//! waiter hears [`Drafted`]. It does not wait for the draft to go: keys typed
+//! meanwhile would wait behind it, the draft's own Enter among them.
 
 use std::collections::{HashSet, VecDeque};
 use std::pin::Pin;
@@ -79,6 +85,7 @@ use tokio::time::Instant;
 
 use super::{LineReader, Pending, Start, send, shell_reads};
 use crate::control::{self, PaneId};
+use crate::waiting::harness::Harness;
 
 /// How long a paste settles before Enter: CHROTE's proven delay.
 pub(super) const SUBMIT_SETTLE: Duration = Duration::from_millis(1200);
@@ -197,6 +204,8 @@ pub(super) enum Heard {
     Blocked(PaneInputBlocked),
     /// The pane asks this, which the Enter would answer: nothing went in.
     Asked(String),
+    /// The user has something half written in the composer: nothing went in.
+    Drafted,
     /// The pane never got ready for the paste: nothing went in.
     NotReady,
     /// The harness a brief was for has exited: nothing went in.
@@ -360,6 +369,22 @@ impl std::fmt::Display for Asked {
 
 impl std::error::Error for Asked {}
 
+/// The error of a send that found something the user has half written in the
+/// composer, which its Enter would have sent too. Nothing went in.
+#[derive(Debug)]
+pub struct Drafted;
+
+impl std::fmt::Display for Drafted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "nothing was sent: a half-written message is in the composer, and Enter would send \
+             it too. Leave it to the user, and send again once it is gone",
+        )
+    }
+}
+
+impl std::error::Error for Drafted {}
+
 /// The error of a brief whose harness exited before it went in: its shell
 /// is at its prompt again. Nothing was pasted.
 #[derive(Debug)]
@@ -380,6 +405,8 @@ pub(super) enum Readiness {
     Ready,
     /// The screen asks the user this; a paste would answer it.
     Asking(String),
+    /// The user has something half written in its composer.
+    Drafted,
     /// It is the shell that reads, where a harness should.
     Shell,
     /// Bracketed paste is off.
@@ -400,6 +427,8 @@ pub(super) struct Delivery {
     pub ready: Option<Duration>,
     /// Do not wait, but let nothing in where the screen asks something.
     pub looks: bool,
+    /// Let nothing in either where this harness's composer holds a draft.
+    pub spares: Option<Harness>,
     /// For a harness's text, the pane's first process: the shell it runs in.
     pub shell: Option<String>,
     pub pace: Pace,
@@ -470,6 +499,7 @@ impl Delivery {
                 enter,
                 ready,
                 looks: false,
+                spares: None,
                 shell: None,
                 pace,
                 done,
@@ -557,6 +587,7 @@ impl Future for Delivering {
                 ))
             }
             Ok(Heard::Asked(question)) => Err(Asked(question).into()),
+            Ok(Heard::Drafted) => Err(Drafted.into()),
             Ok(Heard::NotReady) => Err(NotReady.into()),
             Ok(Heard::HarnessGone) => Err(HarnessGone.into()),
             Err(_) => bail!("the connection to the session has ended"),
@@ -604,6 +635,8 @@ struct Current {
     waited: Option<Instant>,
     /// See [`Delivery::looks`].
     looks: bool,
+    /// See [`Delivery::spares`].
+    spares: Option<Harness>,
     /// See [`Delivery::shell`].
     shell: Option<String>,
     /// A brief's harness has been seen reading.
@@ -987,6 +1020,11 @@ impl Deliveries {
         }
     }
 
+    /// The harness whose composer the delivery in flight looks at for a draft.
+    pub fn spares(&self) -> Option<Harness> {
+        self.current.as_ref()?.spares
+    }
+
     /// `pane` wrote at `now`: if a delivery waits on it, it is not quiet.
     pub fn heard_output(&mut self, pane: PaneId, now: Instant) {
         let Some(current) = self.current.as_mut().filter(|c| c.pane == pane) else {
@@ -1052,6 +1090,7 @@ impl Deliveries {
         let heard = match readiness {
             Readiness::Gone => Heard::Refused,
             Readiness::Asking(question) if current.looks => Heard::Asked(question),
+            Readiness::Drafted => Heard::Drafted,
             Readiness::Ready if quiet && starts(&current.turn) => {
                 current.begin(
                     session,
@@ -1266,6 +1305,7 @@ impl Deliveries {
                 enter,
                 ready,
                 looks,
+                spares,
                 shell,
                 pace,
                 done,
@@ -1290,6 +1330,7 @@ impl Deliveries {
                 enter,
                 waited: None,
                 looks,
+                spares,
                 shell,
                 harness_seen: false,
                 pace,

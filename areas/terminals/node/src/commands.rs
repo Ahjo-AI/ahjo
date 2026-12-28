@@ -67,6 +67,7 @@ where
 fn failed(error: anyhow::Error) -> Error {
     let code = if error.is::<ahjo_term::engine::PaneInputBlocked>()
         || error.is::<ahjo_term::engine::Asked>()
+        || error.is::<ahjo_term::engine::Drafted>()
     {
         PANE_INPUT_BLOCKED
     } else if error.is::<ahjo_term::engine::NotSubmitted>() {
@@ -696,6 +697,9 @@ async fn send_text(ctx: Arc<Ctx>, args: SessionSend) -> Result<SessionSent> {
     // Text left unsubmitted is a draft for whoever finishes it, unnamed.
     let to_agent = enter && agent::runs_agent(&ctx, pane).await?;
     let text = agent::said(args.text, args.issue.as_deref(), to_agent)?;
+    if to_agent {
+        agent::draft_gone(&ctx, pane).await?;
+    }
     ctx.hub.deliver(pane, text, enter).await?.await?;
     Ok(SessionSent {
         node: ctx.node.clone(),

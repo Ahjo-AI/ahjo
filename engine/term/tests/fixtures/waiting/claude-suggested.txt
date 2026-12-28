@@ -1,0 +1,12 @@
+     ?? sub.py
+
+[97m● [39mThe test passed: [94msub(5, 3) [39mreturns 2 and [94msub(3, 5) [39mreturns -2. I only checked those two integer cases. The test left
+  no extra files behind, and [94msub.py [39mis uncommitted, like [94madd.py [39mand [94mhello.py[39m.
+
+[2m[37m✻ Baked for 2s · done 9:08 PM[0m
+
+[37m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m❯ [2mcommit the files[0m
+[37m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [2m[37m/work · Opus 5.6 Med · main * · 29k[0m
+  [91m⏵⏵ bypass permissions on [2m[37m(shift+tab to cycle)[0m

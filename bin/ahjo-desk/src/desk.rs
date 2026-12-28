@@ -651,7 +651,8 @@ async fn call(
 }
 
 /// The node's code for a session that takes no words now: its Enter would
-/// answer what the session asks him, or tmux has its keys. Nothing was typed.
+/// answer what the session asks him or send what he has half written there, or
+/// tmux has its keys. Nothing was typed.
 pub const TAKES_NOTHING: &str = "pane_input_blocked";
 
 /// Types `note` into session `session` through the node at `node` and

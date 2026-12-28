@@ -48,9 +48,9 @@ pub trait SeatSide: Send + Sync + 'static {
     fn tokens(&self, _id: &str) -> Result<Option<i64>, crate::Error> {
         Ok(None)
     }
-    /// Whether a dispatch's seat asks something, so that [`Self::notify`]
-    /// would paste nothing. One that begins to ask meanwhile refuses it
-    /// still.
+    /// Whether a dispatch's seat asks something, or holds something the user
+    /// has half written, so that [`Self::notify`] would paste nothing. One
+    /// that begins to meanwhile refuses it still.
     fn asks(&self, _id: &str) -> bool {
         false
     }

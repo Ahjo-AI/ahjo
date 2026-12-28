@@ -34,3 +34,10 @@ comes from:
   - `freehand-thinking.txt`: mid-turn, `● Writing… · esc to interrupt` over the composer and `enter queues a message` in the footer.
   - `freehand-working.txt`: mid-turn, a running command's row hanging under the status.
 - **Written by hand** in the shapes above, for `src/waiting/choices.rs`: `unnumbered-wrapped.txt` (an option without a number over two rows), `numbered-scrolled.txt` (the first options out of sight), `numbered-nested.txt` (numbers inside an option's text) and `numbered-ten.txt` (ten options).
+- **Composers, captured** with `capture-pane -p -e` at 120x40, 2026-12-28 (ahjo-nr47), in throwaway sessions: the bottom of each screen, the scratch folder shortened to `/work`. Claude Code 2.1.358, Codex 0.180.0, Pi 1.10.0 and Grok 2.0.30 in minimal mode:
+  - `claude-named.txt`, `codex-empty.txt`, `pi-empty.txt` and `grok-minimal-empty.txt`: nothing written. Claude Code's upper rule ends in the session's name; Codex shows its dim placeholder. Codex's end by putting the cursor back where it was, which plain text loses.
+  - `claude-suggested.txt`: Claude Code's grey suggestion of what to say next, dim.
+  - `claude-typed.txt` and `codex-typed.txt`: a message half written.
+  - `claude-paragraphs.txt`, `codex-paragraphs.txt`, `pi-typed.txt` and `grok-minimal-typed.txt`: one with an empty line in it.
+  - `claude-shell-mode.txt` and `codex-shell-mode.txt`: the mode that `!` opens, with nothing after it.
+  - `codex-filled-*.txt` and `codex-bare-*.txt`: the same composer in its other two styles. Codex 0.180.0 fills it where the terminal answers at start what its background colour is (here a tmux `window-style`), draws rules where it does not, and draws neither with `TERM=screen`, which has 16 colours.

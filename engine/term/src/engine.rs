@@ -43,14 +43,15 @@ use tokio::task::JoinHandle;
 use crate::backend::Backend;
 use crate::control::{self, Event, Notification, PaneId};
 use crate::utf8::Utf8Gate;
+use crate::waiting::harness::Harness;
 
 mod answering;
 mod delivery;
 use answering::Answering;
 pub use answering::Unanswered;
 pub use delivery::{
-    Asked, Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, SCREEN_WAIT, Typed,
-    Typist, Untaken,
+    Asked, Delivering, Drafted, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, SCREEN_WAIT,
+    Typed, Typist, Untaken,
 };
 use delivery::{Deliveries, Delivery, Left, Readiness, Withheld};
 
@@ -1027,6 +1028,22 @@ impl Engine {
     pub async fn deliver(&self, pane: PaneId, text: String, enter: bool) -> Result<Delivering> {
         let (mut delivery, delivering) = Delivery::new(pane, text, enter, None);
         delivery.looks = enter;
+        self.queue((delivery, delivering)).await
+    }
+
+    /// As [`Engine::deliver`] with Enter, from an agent or Ahjo itself to the
+    /// `harness` that runs in the pane: where the user has something half
+    /// written in its composer nothing goes in, and it resolves to
+    /// [`Drafted`].
+    pub async fn deliver_sparing_draft(
+        &self,
+        pane: PaneId,
+        text: String,
+        harness: Harness,
+    ) -> Result<Delivering> {
+        let (mut delivery, delivering) = Delivery::new(pane, text, true, None);
+        delivery.looks = true;
+        delivery.spares = Some(harness);
         self.queue((delivery, delivering)).await
     }
 
@@ -2744,6 +2761,11 @@ async fn follow_inner(
                     {
                         readiness = Readiness::Shell;
                     }
+                    if matches!(readiness, Readiness::Ready | Readiness::NotYet)
+                        && deliveries.spares().is_some_and(|harness| drafted(shared, pane, harness))
+                    {
+                        readiness = Readiness::Drafted;
+                    }
                     deliveries.looked(session, readiness, tokio::time::Instant::now(), &mut out, &mut pending);
                 }
             }
@@ -2962,6 +2984,14 @@ fn readiness(shared: &Shared, pane: PaneId) -> Readiness {
         shared.bump();
     }
     readiness
+}
+
+/// Whether the composer of `pane`'s `harness` holds a draft now.
+fn drafted(shared: &Shared, pane: PaneId, harness: Harness) -> bool {
+    let state = shared.state.lock().unwrap();
+    (state.panes.get(&pane)).is_some_and(|pane| {
+        crate::waiting::harness::drafted(harness, &crate::Screen::from_vt(pane.screen.screen()))
+    })
 }
 
 /// What the pane shows now that a delivery's Enter must not meet.

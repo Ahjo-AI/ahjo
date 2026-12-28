@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, timeout, timeout_at};
 
+use crate::agent::kind_of;
 use crate::agent_events::hooks::Hooks;
 use crate::agent_events::{Answer, Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
@@ -27,6 +28,7 @@ use ahjo_term::control::PaneId;
 use ahjo_term::engine::{
     Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail, Typed, Typist, Untaken,
 };
+use ahjo_term::waiting::harness;
 use ahjo_terminals_contract::commands::UnlistedServer;
 
 /// Bits of a pane id that are tmux's own; the rest say which server.
@@ -107,8 +109,11 @@ pub struct WindowInfo {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Meets {
     /// A program that reads: with Enter, nothing goes in where it asks
-    /// something.
+    /// something. For what the user sends.
     Open,
+    /// As `Open`, and with Enter nothing goes in where the user has something
+    /// half written. For what an agent or Ahjo itself sends.
+    Composer,
     /// One that may still be starting: the text waits until it is ready.
     Starting,
     /// The question that the text answers, always with Enter.
@@ -813,10 +818,23 @@ impl Hub {
         Ok(())
     }
 
-    /// Pastes `text` into the pane, then presses Enter if asked; text
+    /// Pastes `text` from an agent or from Ahjo itself into the pane, then
+    /// presses Enter if asked, which spares the user's draft; text
     /// longer than the node's threshold goes as a file ([`LongSends`]).
     pub async fn deliver(&self, pane: PaneId, text: String, enter: bool) -> Result<Delivering> {
-        self.deliver_as(pane, text, enter, Meets::Open, None).await
+        self.deliver_as(pane, text, enter, Meets::Composer, None)
+            .await
+    }
+
+    /// Whether the user has something half written in the pane's composer,
+    /// as far as its screen has been read.
+    pub async fn is_drafted(&self, pane: PaneId) -> Result<bool> {
+        let Some(harness) = kind_of(&self.foreground(pane).await?) else {
+            return Ok(false);
+        };
+        let (server, own) = self.pane(pane).context("unknown pane")?;
+        let screen = server.engine.read_screen(own);
+        Ok(screen.is_some_and(|screen| harness::drafted(harness, &screen)))
     }
 
     /// As [`Hub::deliver`] with Enter, into the question the pane asks.
@@ -876,13 +894,25 @@ impl Hub {
             true => self.new_turn(pane).await,
             false => None,
         };
+        // An empty text is a press of Enter, meant for what is there.
+        let spares = match meets {
+            Meets::Composer if enter && !text.is_empty() => kind_of(&self.foreground(pane).await?),
+            _ => None,
+        };
         let delivering = match meets {
             Meets::Starting => {
                 (server.engine)
                     .deliver_when_ready(own, text, enter, ahjo_term::engine::READY_WAIT)
                     .await
             }
-            Meets::Open => server.engine.deliver(own, text, enter).await,
+            Meets::Open | Meets::Composer => match spares {
+                Some(harness) => {
+                    (server.engine)
+                        .deliver_sparing_draft(own, text, harness)
+                        .await
+                }
+                None => server.engine.deliver(own, text, enter).await,
+            },
             Meets::Question => server.engine.deliver_answer(own, text).await,
         }?;
         Ok(match turn {

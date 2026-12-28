@@ -1417,6 +1417,97 @@ async fn a_send_names_its_agent_only_to_an_agent_and_only_in_words() {
     h.node.stop().await;
 }
 
+/// A stand-in Claude Code with its composer: what is typed or pasted stands
+/// between two rules, and Enter writes it to `claude.said`, a line a message.
+const COMPOSING_CLAUDE: &str = r#"
+use std::io::{self, Read, Write};
+
+fn main() {
+    let _ = std::process::Command::new("stty").args(["raw", "-echo"]).status();
+    let said = std::env::current_exe().unwrap().with_file_name("claude.said");
+    let mut said = std::fs::OpenOptions::new().create(true).append(true).open(said).unwrap();
+    print!("\x1b[?2004h");
+    let (mut draft, mut pasting) = (String::new(), false);
+    let mut bytes = [0; 4096];
+    loop {
+        let rule = "\u{2500}".repeat(40);
+        let shown = draft.replace('\n', "\r\n  ");
+        print!("\x1b[2J\x1b[H{rule}\r\n\u{276f} {shown}\r\n{rule}");
+        io::stdout().flush().unwrap();
+        let read = io::stdin().read(&mut bytes).unwrap();
+        if read == 0 {
+            return;
+        }
+        let typed = String::from_utf8_lossy(&bytes[..read]);
+        // A pasted line break comes as Enter does.
+        for c in typed.replace("\x1b[200~", "\x01").replace("\x1b[201~", "\x02").chars() {
+            match c {
+                '\x01' | '\x02' => pasting = c == '\x01',
+                '\r' if pasting => draft.push('\n'),
+                '\r' => writeln!(said, "{:?}", std::mem::take(&mut draft)).unwrap(),
+                c => draft.push(c),
+            }
+        }
+    }
+}
+"#;
+
+/// ahjo-nr47: an agent's send was pasted behind what the user had half
+/// written, and its Enter sent both as one message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_leaves_the_users_draft_and_goes_in_once_it_is_sent() {
+    use ahjo_node_kit::from::META;
+    let Some(h) = Agents::start("agent-send-draft").await else {
+        return;
+    };
+    let dir = h.tmux.dir().canonicalize().unwrap();
+    compile_program(&dir.join("claude"), COMPOSING_CLAUDE);
+    h.call(
+        "session_launch",
+        json!({ "folder": "kauri", "harness": "claude", "name": "busy" }),
+    )
+    .await
+    .unwrap();
+    let screen = || h.tmux.run(&["capture-pane", "-p", "-t", "=busy:"]);
+    eventually("the composer", || screen().contains('❯').then_some(())).await;
+    h.tmux
+        .run(&["send-keys", "-t", "=busy:", "-l", "does this get in"]);
+    eventually("the draft", || {
+        screen().contains("does this get in").then_some(())
+    })
+    .await;
+
+    // Ahjo's own notice, as from Desk, is refused at once, to be sent again.
+    let note = json!({ "session": "busy", "text": "An answer." });
+    let refused = h.node.call("session_send", note).await.unwrap_err();
+    assert_eq!(refused.code, "pane_input_blocked", "{refused:?}");
+    assert!(refused.message.contains("half-written"), "{refused:?}");
+
+    // An agent's waits, and the user writes on and sends.
+    let meta = json!({ META: { "name": "lead", "id": "$1", "harness": "claude-code" } });
+    let send = json!({ "session": "busy", "text": "Look at this." });
+    let sent = h.node.call_with_meta("session_send", send, meta);
+    let user = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!screen().contains("Look at this."), "{}", screen());
+        h.tmux
+            .run(&["send-keys", "-t", "=busy:", "-l", " your way?"]);
+        h.tmux.run(&["send-keys", "-t", "=busy:", "Enter"]);
+    };
+    let (sent, ()) = tokio::join!(sent, user);
+    assert_eq!(sent.unwrap()["sent"], true);
+    let said = eventually("both messages", || {
+        let said = std::fs::read_to_string(dir.join("claude.said")).ok()?;
+        (said.lines().count() == 2).then_some(said)
+    })
+    .await;
+    assert_eq!(
+        said,
+        "\"does this get in your way?\"\n\"[from lead ($1) · claude-code]\\nLook at this.\"\n"
+    );
+    h.node.stop().await;
+}
+
 /// A Python stand-in for Freehand: its composer, and a running turn once a
 /// line comes in. Run through its `#!` line, it shows as `python3` in tmux,
 /// as Freehand does.

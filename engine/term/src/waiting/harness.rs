@@ -226,7 +226,7 @@ fn grok_lines(screen: &Screen) -> Vec<String> {
 /// Grok's composer. Fullscreen draws it as the last boxed `❯` row
 /// (`│ ❯`); history draws the same glyph in the first cell, so there an
 /// unboxed `❯` is never the composer. Minimal mode (`[ui] screen_mode`)
-/// draws it unboxed, wrapped rows indented under it, right above the
+/// draws it unboxed, its other rows indented under it, right above the
 /// status row (`Grok 4.7 (low) · always-approve · 0 / 256k`), which is the
 /// last row on screen; the last unboxed `❯` above that row is the composer.
 fn grok_editor_row(rows: &[String]) -> Option<usize> {
@@ -242,14 +242,18 @@ fn grok_editor_row(rows: &[String]) -> Option<usize> {
         let editor = status.checked_sub(1)?;
         let top = rows[..=editor]
             .iter()
-            .rposition(|line| !line.starts_with("  "))?;
+            .rposition(|line| !line.is_empty() && !line.starts_with("  "))?;
         rows[top].starts_with('❯').then_some(top)
     })
 }
 
-/// Minimal mode's status row: the model, then `·`-separated mode and context.
+/// Minimal mode's status row: the model, whatever its name, then
+/// `·`-separated the mode and the context used (`0 / 256k`).
 fn grok_minimal_status(line: &str) -> bool {
-    line.starts_with("Grok ") && line.contains(" · ") && line.contains(" / ")
+    let is_count = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+    line.split(" · ").skip(1).any(|part| {
+        (part.split_once(" / ")).is_some_and(|(used, of)| is_count(used) && is_count(of))
+    })
 }
 
 fn box_drawing(c: char) -> bool {
@@ -441,6 +445,57 @@ pub fn rendered(text: &str) -> String {
         .collect()
 }
 
+/// Whether the composer holds something the user has written and not sent.
+/// A grey suggestion or placeholder is nothing written; the shell mode that
+/// `!` opens is, even empty, since Enter would run what is pasted there.
+/// False where no composer shows.
+pub fn drafted(harness: Harness, screen: &Screen) -> bool {
+    let first = |row: usize| {
+        let cell = screen.rows[row].first();
+        cell.map_or("", |cell| cell.text.as_str())
+    };
+    let composer = match harness {
+        Harness::Claude => claude_composer(screen, first),
+        // Codex draws its composer between rules, on a fill or bare, by what
+        // it knows of the terminal's colours, but always keeps the cursor in
+        // it, and hides that in a menu.
+        Harness::Codex => {
+            let cursor = usize::from(screen.cursor.row);
+            (screen.cursor.visible && cursor < screen.rows.len())
+                .then(|| {
+                    (0..=cursor)
+                        .rev()
+                        .find(|&row| ["›", "!"].contains(&first(row)))
+                })
+                .flatten()
+                .map(|top| top..cursor + 1)
+        }
+        Harness::Pi | Harness::Grok | Harness::Antigravity | Harness::Freehand => {
+            return input(harness, screen).is_some_and(|text| !text.is_empty());
+        }
+    };
+    composer.is_some_and(|composer| {
+        first(composer.start) == "!"
+            || (screen.rows[composer].iter().enumerate()).any(|(row, cells)| {
+                (cells.iter().skip(usize::from(row == 0)))
+                    .any(|cell| !cell.dim && !cell.text.trim().is_empty())
+            })
+    })
+}
+
+/// The rows of Claude Code's composer: from its prompt, right under a rule
+/// that may end in the session's name, to the last rule on screen.
+fn claude_composer<'a>(
+    screen: &Screen,
+    first: impl Fn(usize) -> &'a str,
+) -> Option<std::ops::Range<usize>> {
+    let close = lines(screen).iter().rposition(|line| rule(line))?;
+    let top = (1..close)
+        .rev()
+        .find(|&row| ["❯", "!"].contains(&first(row)) && first(row - 1) == "─")?;
+    Some(top..close)
+}
+
 /// Whether a pointer can be pasted without overwriting a user's input.
 pub fn input_clear(harness: Harness, screen: &Screen) -> bool {
     if !ready(harness, screen) || input(harness, screen).as_deref() != Some("") {
@@ -619,6 +674,38 @@ mod tests {
         let codex = fixture("codex-working.txt");
         assert!(working(Harness::Codex, &codex));
         assert!(!ready(Harness::Codex, &codex));
+    }
+    /// ahjo-nr47: a send submitted what the user had half written.
+    #[test]
+    fn a_draft_is_told_from_an_empty_composer_and_a_grey_suggestion() {
+        for (name, harness, is_drafted) in [
+            ("claude-named.txt", Harness::Claude, false),
+            ("claude-suggested.txt", Harness::Claude, false),
+            ("claude-agents.txt", Harness::Claude, false),
+            ("claude-typed.txt", Harness::Claude, true),
+            ("claude-paragraphs.txt", Harness::Claude, true),
+            ("claude-shell-mode.txt", Harness::Claude, true),
+            ("codex-empty.txt", Harness::Codex, false),
+            ("codex-typed.txt", Harness::Codex, true),
+            ("codex-paragraphs.txt", Harness::Codex, true),
+            ("codex-shell-mode.txt", Harness::Codex, true),
+            ("codex-filled-empty.txt", Harness::Codex, false),
+            ("codex-filled-typed.txt", Harness::Codex, true),
+            ("codex-filled-paragraphs.txt", Harness::Codex, true),
+            ("codex-filled-shell-mode.txt", Harness::Codex, true),
+            ("codex-bare-empty.txt", Harness::Codex, false),
+            ("codex-bare-typed.txt", Harness::Codex, true),
+            ("codex-background-wait.txt", Harness::Codex, false),
+            ("pi-empty.txt", Harness::Pi, false),
+            ("pi-typed.txt", Harness::Pi, true),
+            ("grok-minimal-empty.txt", Harness::Grok, false),
+            ("grok-minimal-typed.txt", Harness::Grok, true),
+            ("antigravity-fresh.txt", Harness::Antigravity, false),
+            ("freehand-idle.txt", Harness::Freehand, false),
+            ("freehand-typed.txt", Harness::Freehand, true),
+        ] {
+            assert_eq!(drafted(harness, &fixture(name)), is_drafted, "{name}");
+        }
     }
     /// `claude-agents.txt` with its rows changed.
     fn claude_agents(change: impl Fn(&mut Vec<String>)) -> Screen {

@@ -4,6 +4,7 @@ use super::{
     side::{DispatchId, SeatFuture, SeatSide},
 };
 use crate::{AgentSeat, Dispatch, DispatchResult, PublishedTurn, SeatEvent, SeatId, TurnWorkspace};
+use ahjo_term::waiting::harness;
 use serde_json::json;
 use std::{io, path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 use tokio::sync::mpsc;
@@ -184,8 +185,15 @@ impl SeatSide for LocalSeats {
             return false;
         };
         let pane = seat.session.pane_id;
+        // What the user has half written there holds a note back too.
+        let is_drafted = || {
+            let dispatch = self.records().dispatch(id).ok()?;
+            let (harness, _) = super::local::adapter(&dispatch.harness).ok()?;
+            Some(harness::drafted(harness, &self.engine().screen(pane)?))
+        };
         (self.engine().list().iter())
             .any(|session| session.waiting.iter().any(|(asks, _)| *asks == pane))
+            || is_drafted().unwrap_or(false)
     }
     fn notify(&self, id: &str, text: &str) -> SeatFuture<'_, ()> {
         let id = id.to_owned();
@@ -208,7 +216,9 @@ impl SeatSide for LocalSeats {
                     .map_err(|e| e.to_string())?
                     .await
                     .map_err(|e| {
-                        if e.is::<ahjo_term::engine::Asked>() {
+                        if e.is::<ahjo_term::engine::Asked>()
+                            || e.is::<ahjo_term::engine::Drafted>()
+                        {
                             code = super::SEAT_ASKS;
                         } else if e.is::<ahjo_term::engine::NotSubmitted>() {
                             code = super::SEAT_UNSENT;

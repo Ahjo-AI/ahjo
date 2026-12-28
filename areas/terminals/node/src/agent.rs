@@ -41,6 +41,9 @@ const MAX_WAIT: u64 = 90;
 
 /// How long `session reply` waits to see the agent take the reply.
 const REPLY_WAIT: Duration = Duration::from_secs(20);
+/// How long an agent's send waits for the user to send or clear what they
+/// have half written.
+const DRAFT_WAIT: Duration = Duration::from_secs(60);
 
 /// How long after Ahjo typed or sent into a pane an idle screen does not
 /// end a wait: the agent has not yet drawn what it made of the input
@@ -264,6 +267,23 @@ fn last_output(info: &SessionInfo) -> Option<u64> {
 /// is first.
 async fn next_look(ctx: &Ctx, changed: &mut tokio::sync::watch::Receiver<u64>) {
     let _ = timeout(ctx.timings.agent.look_every, changed.changed()).await;
+}
+
+/// Waits, at most [`DRAFT_WAIT`], while the user has something half written
+/// in the pane's composer, so that most sends of an agent need no second try.
+/// Anyone else is told at once: Desk says so to the user and tries again.
+pub(crate) async fn draft_gone(ctx: &Ctx, pane: PaneId) -> Result<()> {
+    if ahjo_node_kit::from::sender().is_none() {
+        return Ok(());
+    }
+    let _follow = ctx.hub.subscribe(pane);
+    let _ = visible(ctx, pane).await;
+    let mut changed = ctx.hub.watch();
+    let deadline = Instant::now() + DRAFT_WAIT;
+    while ctx.hub.is_drafted(pane).await? && Instant::now() < deadline {
+        next_look(ctx, &mut changed).await;
+    }
+    Ok(())
 }
 
 /// The newest `lines` lines of a screen.
@@ -1180,6 +1200,7 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
         }
         _ => {
             let text = said(text, args.issue.as_deref(), runs_agent(&ctx, pane).await?)?;
+            draft_gone(&ctx, pane).await?;
             ctx.hub.deliver(pane, text, true).await?.await?;
             false
         }
