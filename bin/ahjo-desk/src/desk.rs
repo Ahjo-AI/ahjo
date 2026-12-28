@@ -16,7 +16,7 @@ use ahjo_app_kit::Error;
 use ahjo_app_kit::connection::{ConnectionEdit, ConnectionListed};
 use ahjo_app_kit::link::http;
 use ahjo_app_kit::link::server::{MAYBE_SENT, Product, is_away};
-pub use ahjo_app_kit::link::server::{off, runtime};
+pub use ahjo_app_kit::link::server::{OLDER, off, runtime};
 use ahjo_app_kit::profile::{App, Profile};
 use ahjo_app_kit::settings_file::SettingsFile;
 use ahjo_desk_contract::{Discussion, StoredRef};
@@ -656,16 +656,38 @@ async fn call(
 pub const TAKES_NOTHING: &str = "pane_input_blocked";
 
 /// Types `note` into session `session` through the node at `node` and
-/// presses Enter (the node's `session_send`).
+/// presses Enter (the node's `session_send`), only while an agent runs there:
+/// it is refused with [`NO_AGENT`] otherwise.
 pub async fn tell(node: String, session: String, note: String) -> Result<(), Error> {
-    let arguments = serde_json::json!({"session": session, "text": note, "enter": true});
-    call(&node, "session_send", arguments, Duration::from_secs(10)).await?;
-    Ok(())
+    let arguments = serde_json::json!({
+        "session": session, "text": note, "enter": true, "agent_only": true,
+    });
+    match call(&node, "session_send", arguments, Duration::from_secs(10)).await {
+        // It refuses what it does not know, and nothing is sent.
+        Err(e) if e.code == "invalid_argument" && e.message.contains("agent_only") => {
+            let words = "the node is older than this Desk and cannot keep a note out of a shell: \
+                         upgrade Ahjo there";
+            Err(Error::new(OLDER, words))
+        }
+        sent => sent.map(drop),
+    }
+}
+
+/// The node's code for a session that runs no agent now. Nothing was typed.
+pub const NO_AGENT: &str = "no_agent";
+
+/// The node's code for a note that it typed without the Enter.
+pub const NOT_SUBMITTED: &str = "not_submitted";
+
+/// Whether `e` says that the node was away or is too old, and that it typed
+/// nothing.
+pub fn is_unsent(e: &Error) -> bool {
+    e.code == OLDER || (is_away(e) && !may_have_arrived(e))
 }
 
 /// Whether a note that failed with `e` may be in its session all the same.
 pub fn may_have_arrived(e: &Error) -> bool {
-    [MAYBE_SENT, "not_submitted"].contains(&e.code.as_str())
+    [MAYBE_SENT, NOT_SUBMITTED].contains(&e.code.as_str())
 }
 
 /// A session running on a node: its id there, which it is sent to by, and its
@@ -677,15 +699,19 @@ pub struct Running {
     pub name: String,
     /// It asks him something, which an Enter would answer.
     pub asks: bool,
+    /// An agent that the node knows runs in it. In a shell, as its agent
+    /// leaves one behind, a note would run as a command.
+    pub runs_agent: bool,
 }
 
 /// The sessions running on a node.
 #[derive(Debug, Default)]
 pub struct Live {
     pub sessions: Vec<Running>,
-    /// A tmux server there could not be listed: a session that is not among
-    /// these may run all the same. What the node last knew of that server's
-    /// sessions is left out, as nothing reaches them now.
+    /// A tmux server there could not be listed, or the node, just started, has
+    /// not read yet what a session runs: one that is not among these may run
+    /// all the same. What the node last knew of that server's sessions is left
+    /// out, as nothing reaches them now.
     pub is_partial: bool,
 }
 
@@ -705,8 +731,10 @@ impl Live {
         found.next().is_none().then_some(first)
     }
 
-    pub fn names(&self) -> Vec<String> {
-        self.sessions.iter().map(|it| it.name.clone()).collect()
+    /// The names of the sessions that run an agent.
+    pub fn agents(&self) -> Vec<String> {
+        let agents = self.sessions.iter().filter(|it| it.runs_agent);
+        agents.map(|it| it.name.clone()).collect()
     }
 }
 
@@ -723,21 +751,26 @@ pub async fn live(node: String) -> Result<Live, Error> {
     let unlisted: Vec<&serde_json::Value> = unlisted.into_iter().flatten().collect();
     // The node's own server has no user, in both lists.
     let is_away = |s: &serde_json::Value| unlisted.iter().any(|it| it["user"] == s["user"]);
+    let runs_agent = |s: &serde_json::Value| s["harness"] != "none";
+    // It says both once it has read the session.
+    let is_unread = |s: &serde_json::Value| !runs_agent(s) && s["created"].is_null();
     let running = |s: &serde_json::Value| {
         Some(Running {
             id: s["id"].as_str()?.to_owned(),
             created: s["created"].as_i64().unwrap_or_default(),
             name: s["name"].as_str()?.to_owned(),
             asks: s["state"] == "needs-input",
+            runs_agent: runs_agent(s),
         })
     };
     let sessions = listed["sessions"].as_array();
+    let sessions: Vec<&serde_json::Value> = sessions.into_iter().flatten().collect();
     Ok(Live {
-        sessions: (sessions.into_iter().flatten())
-            .filter(|s| !is_away(s))
+        is_partial: !unlisted.is_empty() || sessions.iter().any(|s| is_unread(s)),
+        sessions: (sessions.into_iter())
+            .filter(|s| !is_away(s) && !is_unread(s))
             .filter_map(running)
             .collect(),
-        is_partial: !unlisted.is_empty(),
     })
 }
 

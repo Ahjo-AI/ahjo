@@ -259,6 +259,52 @@ fn discussing_tells_one_session_and_leaves_the_answers_stored(cx: &mut gpui::Tes
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// What he discusses goes to an agent alone: a session at its shell is not
+/// among those he picks from, and one that a discussion from the browser page
+/// names is typed nothing (ahjo-umxu).
+#[gpui::test]
+fn a_discussion_never_goes_to_a_shell(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-discuss-shell");
+    let server = asked(&dir, &["Which wood?"]);
+    let node = FakeNode::start(&["lamp-maker", "at-a-shell"], &[]);
+    node.state.lock().unwrap().shells = vec!["at-a-shell".into()];
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    store(&app, cx, "L1", "Oak");
+    click(cx, "tick-L1");
+    click(cx, "discuss-with");
+    until(cx, "the agent's row", |cx| {
+        cx.run_until_parked();
+        cx.debug_bounds("discuss-$0").is_some()
+    });
+    assert!(cx.debug_bounds("discuss-$1").is_none());
+    press(cx, "escape");
+
+    let listed = server.call(&StoredList {
+        desk: Some("lamps".into()),
+        askers: false,
+    });
+    server.call(&StoredDiscuss {
+        asks: vec![StoredRef {
+            desk: "lamps".into(),
+            id: listed.stored[0].id.clone(),
+            change: listed.stored[0].change,
+        }],
+        session: "at-a-shell".into(),
+        note: "Too dim?".into(),
+        tells: false,
+    });
+    app.update(cx, |a, cx| a.refresh_all(cx));
+    until(cx, "that it was not told", |cx| {
+        app.read_with(cx, |a, cx| {
+            let said = a.frame.read(cx).status_shown().map(|it| it.text.clone());
+            said.is_some_and(|it| it.contains("at-a-shell was not told what you want to discuss"))
+        })
+    });
+    assert!(node.sent().is_empty(), "{:?}", node.sent());
+    assert_eq!(on_the_desk(&server).len(), 1, "it stays stored");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn words_stored_for_an_ask_since_withdrawn_are_shown_until_dropped(cx: &mut gpui::TestAppContext) {
     let dir = scratch("stored-withdrawn");

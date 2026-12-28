@@ -512,6 +512,18 @@ pub struct NodeState {
     pub asking: Vec<String>,
     /// Its list has not seen yet that they ask.
     pub hides_asking: bool,
+    /// Sessions whose agent has quit: what is sent to one its shell runs.
+    pub shells: Vec<String>,
+    /// Its list has not seen yet that they have quit.
+    pub hides_shells: bool,
+    /// Agents that quit once a note is typed, before its Enter, and when one
+    /// did: the list sees it a second later.
+    pub quits_at_enter: Vec<String>,
+    pub quit_at: Option<std::time::Instant>,
+    /// It is older than `agent_only`, and refuses a send that has it.
+    pub is_old: bool,
+    /// It has not read yet what its sessions run, as just after its start.
+    pub is_unread: bool,
     /// It takes a send and its answer is lost.
     pub loses_answers: bool,
     /// How many of the next launches fail.
@@ -638,6 +650,17 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             if !s.live.contains(&session) {
                 return failed("session_failed", format!("no session named {session}"));
             }
+            if s.is_old && args.get("agent_only").is_some() {
+                let words = "unknown arguments: agent_only; accepted fields: session, text, pane, enter, issue";
+                return failed("invalid_argument", words.into());
+            }
+            if args["agent_only"] == true && s.shells.contains(&session) {
+                return failed("no_agent", "no agent runs in the pane now".into());
+            }
+            if s.quits_at_enter.contains(&session) {
+                s.quit_at = Some(std::time::Instant::now());
+                return failed("not_submitted", "the text is in the pane, unsent".into());
+            }
             if s.asking.contains(&session) {
                 return failed("pane_input_blocked", "the pane asks something".into());
             }
@@ -658,8 +681,17 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
         "session_list" => {
             let listed = |(i, name): (usize, &String)| {
                 let is_seen = s.asking.contains(name) && !s.hides_asking;
+                let has_quit =
+                    (s.quit_at).is_some_and(|at| at.elapsed() > std::time::Duration::from_secs(1));
+                let is_shell = s.is_unread
+                    || (s.shells.contains(name) && !s.hides_shells)
+                    || (s.quits_at_enter.contains(name) && has_quit);
                 let mut session = json!({"id": format!("${i}"), "name": name, "created": 7,
+                    "harness": if is_shell { "none" } else { "claude-code" },
                     "state": if is_seen { "needs-input" } else { "idle" }});
+                if s.is_unread {
+                    session["created"] = Value::Null;
+                }
                 if s.on_alice.contains(name) {
                     session["user"] = json!("alice");
                 }

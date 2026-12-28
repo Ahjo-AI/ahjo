@@ -297,6 +297,38 @@ fn the_window_closes_once_the_agent_is_told(cx: &mut gpui::TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// He closes the window while his answer is on its way, and the session then
+/// asks something for hours: he hears that the desk has the answer, and that
+/// only the session is not told if he leaves now (ahjo-7wo3).
+#[gpui::test]
+fn what_he_leaves_without_is_said_as_it_is(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("tell-close-waits");
+    let mut ask = picture_ask("AH1");
+    ask["session"] = "cc-lamps".into();
+    let desk = FakeDesk::start(vec![ask]);
+    let node = FakeNode::start(&["cc-lamps"], &[]);
+    node.state.lock().unwrap().asking = vec!["cc-lamps".into()];
+    let (app, cx) = open_told(&desk, &node, &dir, cx);
+    let said = |cx: &VisualTestContext| {
+        app.read_with(cx, |a, cx| {
+            let said = a.frame.read(cx).status_shown().map(|s| s.text.clone());
+            said.unwrap_or_default()
+        })
+    };
+    desk.hold(true);
+    app.update(cx, |a, cx| a.send(Verdict::LooksGood, cx));
+    assert!(!cx.simulate_close());
+    let words = said(cx);
+    assert!(words.starts_with("Finishing with your last"), "{words}");
+    desk.hold(false);
+    until(cx, "that the desk has it", |cx| {
+        said(cx).starts_with("The desk has your answers. Closing once")
+    });
+    assert_eq!(cx.windows().len(), 1);
+    assert!(cx.simulate_close(), "a second close leaves");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn a_read_of_the_desk_cuts_no_throw_short(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![picture_ask("AH1")]);

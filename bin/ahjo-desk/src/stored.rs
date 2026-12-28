@@ -519,8 +519,8 @@ impl DeskApp {
         let said = match &discuss.live {
             None => Some(("Reading which sessions run…".to_owned(), t.dim)),
             Some(Err(e)) => Some((e.message.clone(), t.error)),
-            Some(Ok(live)) if live.sessions.is_empty() => {
-                Some(("No session is running.".to_owned(), t.dim))
+            Some(Ok(live)) if live.agents().is_empty() => {
+                Some(("No agent is running.".to_owned(), t.dim))
             }
             Some(Ok(_)) => None,
         };
@@ -535,6 +535,7 @@ impl DeskApp {
         let choices: Vec<_> = live
             .iter()
             .flat_map(|it| &it.sessions)
+            .filter(|it| it.runs_agent)
             .map(running)
             .collect();
         let name = live.and_then(|it| {
@@ -618,7 +619,8 @@ impl DeskApp {
         live: &Live,
         cx: &mut gpui::AsyncApp,
     ) -> bool {
-        let to = live.sessions.iter().find(|to| to.name == it.session);
+        let named = |to: &&Running| to.runs_agent && to.name == it.session;
+        let to = live.sessions.iter().find(named);
         // One that asks him something is told once that is answered.
         if to.map_or(live.is_partial, |to| to.asks) {
             return true;
@@ -628,7 +630,7 @@ impl DeskApp {
         };
         let base = base.to_owned();
         let told = match to {
-            None => Err(Error::new("not_running", "it is not running")),
+            None => Err(Error::new("not_running", "no agent runs in it now")),
             Some(to) => {
                 let (at, node, to) = (base.clone(), node.to_owned(), to.id.clone());
                 desk::off(async move {
