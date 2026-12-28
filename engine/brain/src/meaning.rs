@@ -28,7 +28,7 @@ const LETTERS: usize = 1000;
 /// How long a piece of a page is at most. With the names it begins with it is
 /// within what the model reads (`MOST_TOKENS`) in nearly all text, so that
 /// what a long page says at its end is found too (ahjo-lbaq).
-const PIECE: usize = 700;
+const PIECE: usize = 1200;
 /// How much of its title and of its heading a piece begins with.
 const TITLE: usize = 150;
 const HEADING: usize = 200;
