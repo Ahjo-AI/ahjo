@@ -15,5 +15,6 @@ git push origin HEAD:main
 systemd-run --user --collect --unit "ahjo-land-$(git rev-parse --short=7 HEAD)" \
   -E TMUX="${TMUX:-}" -E TMUX_PANE="${TMUX_PANE:-}" "$here/deploy" --landed
 if [ "$(git -C "$shared" branch --show-current)" = main ]; then
-  git -C "$shared" merge -q --ff-only origin/main
+  git -C "$shared" merge -q --ff-only origin/main ||
+    echo "land: landed, and the install goes on; only $shared is not up to main" >&2
 fi

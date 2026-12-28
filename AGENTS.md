@@ -41,8 +41,8 @@ reaches, or who can reach a node, goes to the user.
 ## Owning a piece
 
 You own an outcome, such as a page being good on its journeys, and keep going
-until it is. Fix what the assigned outcome requires, wherever the cause lives. Push to main
-when the change passes the checks; CI runs the whole workspace on main too, and a
+until it is. Fix what the assigned outcome requires, wherever the cause lives. Land it
+(`skills/change-ahjo/SKILL.md`, Land) when the change passes the checks; CI runs the whole workspace on main too, and a
 red main is fixed forward by whoever broke it. Tell the other owners only when
 you change a `contract` or `kit/` interface they use. The `beads` skill says which
 findings become a Bead.
@@ -58,7 +58,7 @@ is good.
 
 ## Checks
 
-Before pushing to main, one full set of checks passes: GitHub's CI on your
+Before landing, one full set of checks passes: GitHub's CI on your
 branch, or the local checklist, source guards included even for a single-crate
 change (`skills/change-ahjo/SKILL.md`, Build and check).
 Write a test for behaviour that could break again, not for how something looks.

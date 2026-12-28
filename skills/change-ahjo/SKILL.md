@@ -103,7 +103,7 @@ git fetch origin && git rebase origin/main && skills/change-ahjo/land
 
 `land` pushes, starts the install and returns. The install waits for other
 deploys and for running relay runs. Sessions live on. You get a message only
-when your commit was not installed: find the cause and land a fix, or pass a
+when something failed or waits for the lead: find the cause and land a fix, or pass a
 `By-hand` message to the lead.
 
 Then look at the CI run for your commit (`gh run list -R Ahjo-AI/ahjo`).

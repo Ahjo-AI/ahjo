@@ -168,8 +168,9 @@ stop() { WHY=$1; echo "deploy: $1" >&2; exit 1; }
 # Waits while a relay run is running: a command the upgrade cuts off is not run
 # again by itself.
 wait_for_runs() {
-  while ahjo run list --from "$(date +%s%3N)" --json |
-    jq -e 'any(.runs[]; .status == "running")' >/dev/null; do sleep 5; done
+  local runs
+  while runs=$(ahjo run list --from "$(date +%s%3N)" --json) || stop "the node does not say which runs are running"
+    jq -e 'any(.runs[]; .status == "running")' <<< "$runs" >/dev/null; do sleep 5; done
 }
 
 # Tells the session that landed why its commit was not installed.
@@ -276,7 +277,7 @@ scripts/brain-model target/release/brain-model 9>&-
 HOST_STATE_DIR=/srv/data/host
 knows_hosts_ledger() {
   [ ! -e "$HOST_STATE_DIR/settings.toml" ] || target/release/ahjo host room --state "$HOST_STATE_DIR" >/dev/null ||
-    { echo "deploy: the new ahjo cannot read Host's ledger; give admission back to heavy first (/srv/ops/host-admission/switch off), deploy, and switch on again" >&2; exit 1; }
+    stop "the new ahjo cannot read Host's ledger; give admission back to heavy first (/srv/ops/host-admission/switch off), deploy, and switch on again"
 }
 knows_hosts_ledger
 # A Windows clone of its own, made again if it was removed.
