@@ -297,7 +297,9 @@ pub fn citation(
     quote: String,
     chats: &[String],
 ) -> Result<wire::Citation, Error> {
-    let said = brain.said(&page.path, &quote, &|name| is_chat(name, chats))?;
+    let account = std::env::var("USER").ok();
+    let is_chat = |name: &str| is_chat(name, chats);
+    let said = brain.said(&page.path, &quote, &is_chat, account.as_deref())?;
     Ok(wire::Citation {
         page: line(page),
         quote,

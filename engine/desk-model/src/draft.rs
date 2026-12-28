@@ -28,6 +28,7 @@ pub struct Draft {
     /// The desk's name when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Who asks. Left out of an ask's first round, its session, or "an agent" without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<String>,
     /// The tmux session to tell of the answer.

@@ -5,8 +5,9 @@ use std::path::Path;
 
 use ahjo_core::Error;
 use ahjo_desk_model::{
-    Ask, Choice, Compare, Copied, Doc, Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion,
-    DraftReply, Ending, KINDS, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,
+    AN_AGENT, Ask, Choice, Compare, Copied, Doc, Draft, DraftChoice, DraftDoc, DraftMedia,
+    DraftQuestion, DraftReply, Ending, KINDS, Media, Notice, Posted, Question, Reply, Round,
+    Status, Tmux,
 };
 
 use crate::copies::is_hash;
@@ -136,7 +137,8 @@ impl Around<'_> {
                 .unwrap_or_else(|| self.desk.name.clone()),
             asked_by: (draft.asked_by)
                 .or(before.map(|before| before.asked_by.clone()))
-                .unwrap_or_else(|| "agent".into()),
+                .or(session.clone().filter(|name| !name.trim().is_empty()))
+                .unwrap_or_else(|| AN_AGENT.into()),
             session,
             tmux,
             media,

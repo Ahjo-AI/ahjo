@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 
 use ahjo_desk_model::{
-    Answer, Ask, Choice, Mark, MarkKind, Media, Question, Round, Verdict, one_line, option_text,
+    AN_AGENT, Answer, Ask, Choice, Mark, MarkKind, Media, Question, Round, Verdict, one_line,
+    option_text,
 };
 use serde_json::Value;
 
@@ -131,7 +132,7 @@ fn add_round(ask: &Ask, round: &Round, user: &str, lines: &mut Vec<String>) {
     };
     add(format!("## Round {number}: {}", one_line(&posted.title)));
     let by = match posted.asked_by.is_empty() {
-        true => "an agent",
+        true => AN_AGENT,
         false => &posted.asked_by,
     };
     add(format!(

@@ -31,6 +31,9 @@ pub use option::{label, letter, recommended};
 pub use stored::{Discussion, Stored, StoredRef, StoredRefused};
 pub use text::ReadBy;
 
+/// Who asked, where neither a name nor a session says so.
+pub const AN_AGENT: &str = "an agent";
+
 /// Every word of `text`, on one line.
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")

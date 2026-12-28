@@ -434,6 +434,27 @@ fn refused(home: &Home, flags: &[&str], said: &str) {
     assert_eq!(home.run(&args), expected, "{flags:?}");
 }
 
+/// An ask names who asks: as told, or by its session. The computer's account,
+/// `robin` here, asked nothing (ahjo-uoxx).
+#[test]
+fn an_ask_never_says_that_the_computers_account_asked() {
+    let home = Home::new("");
+    let _server = home.serve();
+    let asker = |id: &str| {
+        let ask: serde_json::Value =
+            serde_json::from_str(&home.desk(&["show", id, "--json"])).unwrap();
+        ask["asked_by"].clone()
+    };
+    home.desk(ASK);
+    assert_eq!(asker("Q1"), "an agent");
+    home.desk(&[ASK, &["--session", "shed"]].concat());
+    assert_eq!(asker("Q2"), "shed");
+    home.desk(&[ASK, &["--session", "shed", "--asked-by", "kim"]].concat());
+    assert_eq!(asker("Q3"), "kim");
+    home.desk(&["ask", "--round", "Q3", "--title", "T"]);
+    assert_eq!(asker("Q3"), "kim");
+}
+
 /// A file made elsewhere says how its session is found once renamed.
 #[test]
 fn a_file_keeps_the_session_it_names() {

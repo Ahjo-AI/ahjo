@@ -77,8 +77,8 @@ desk ask takes
   --ending finished|failed|blocked  --outcome TEXT  --evidence TEXT  --retro TEXT
                                           how the work on a Bead ended, with --kind completion
   --folder FOLDER                         the job's, with in/ and out/ in it, with --kind hands
-  --asked-by NAME                         --session NAME: the tmux session to tell
-                                          (default: the one this runs in)
+  --asked-by NAME                         who asks (default: the session)
+  --session NAME                          the tmux session to tell (default: the one this runs in)
   --no-review                             post without the check, where the desk has one
 
 A grilling round, several questions at once, goes in a --file: \"questions\" is a list of objects

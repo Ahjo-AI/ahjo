@@ -73,11 +73,7 @@ pub fn read(args: &Args) -> Result<AskCreate, Failed> {
         }
     }
     let round_of = args.value("--round");
-    let mut ask = draft(&fields)?;
-    // A round keeps the one who asked.
-    if ask.asked_by.is_none() && round_of.is_none() {
-        ask.asked_by = std::env::var("USER").ok();
-    }
+    let ask = draft(&fields)?;
     Ok(AskCreate {
         desk: None,
         round_of: round_of.map(str::to_owned),

@@ -15,6 +15,9 @@ use crate::inbox::signer;
 use crate::quote::{has, plain};
 use crate::{Brain, expiry, past};
 
+/// What the desk says of an asker without a name.
+const AN_AGENT: &str = "an agent";
+
 /// How long after its date an entry may have come onto its page. A list of
 /// what happened when starts its lines with dates too, and those say nothing
 /// of when the line was written.
@@ -52,12 +55,15 @@ struct Part {
 
 impl Brain {
     /// What is recorded of the words `quote` on the page `name`, which has
-    /// them. `is_chat` knows the names that chats sign their commits with.
+    /// them. `is_chat` knows the names that chats sign their commits with, and
+    /// `account` is the computer's: older desk records say that it asked, where
+    /// an agent gave no name.
     pub fn said(
         &self,
         name: &str,
         quote: &str,
         is_chat: &dyn Fn(&str) -> bool,
+        account: Option<&str>,
     ) -> Result<Said, Error> {
         let (_, page, text) = self.text(name)?;
         let quote = plain(quote);
@@ -66,7 +72,7 @@ impl Brain {
         let on_page_since = (brought.as_ref()).map(|(at, _)| versions[*at].time[..10].to_owned());
         let split = front::split(&text);
         let parts = if page.origin == "desk" {
-            of_desk(split.body)
+            of_desk(split.body, account)
         } else {
             let handed = brought.filter(|(at, _)| {
                 at + 1 == versions.len() && versions[*at].message.starts_with("Inbox: ")
@@ -161,7 +167,7 @@ fn handed_on(body: &str, chat: Option<&str>) -> Option<Part> {
 
 /// The words on a page that Ahjo Desk wrote (`engine/desk`, page.rs): each
 /// round has what an agent asked, then what the user answered.
-fn of_desk(body: &str) -> Vec<Part> {
+fn of_desk(body: &str, account: Option<&str>) -> Vec<Part> {
     static INTRO: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?m)^(.+?)'s answers on the ").unwrap());
     static ROUND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^## Round \d+: ").unwrap());
@@ -172,11 +178,11 @@ fn of_desk(body: &str) -> Vec<Part> {
     // What is before the first round is the desk's own.
     let rounds = lines.chunk_by(|_, next| !ROUND.is_match(next)).skip(1);
     rounds
-        .flat_map(|round| of_round(round, &user[1]).unwrap_or_default())
+        .flat_map(|round| of_round(round, &user[1], account).unwrap_or_default())
         .collect()
 }
 
-fn of_round(lines: &[&str], user: &str) -> Option<Vec<Part>> {
+fn of_round(lines: &[&str], user: &str, account: Option<&str>) -> Option<Vec<Part>> {
     static ASKED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^Asked ([\d-]{10}) by (.+) \([^()]*\); answered ([\d-]{10})\.$").unwrap()
     });
@@ -199,9 +205,14 @@ fn of_round(lines: &[&str], user: &str) -> Option<Vec<Part>> {
             || line.starts_with("Follows round ")
             || line.starts_with("**Document to mark:**")
     };
-    // Where an agent gives no name the desk puts the computer's account there,
-    // so with the user's name it is not known who asked.
+    // An older record has the computer's account there where an agent gave no
+    // name, so with the user's name it is not known who asked.
     let is_agents = &head[2] != user;
+    let is_name = |asker: &str| {
+        let is = |other: &str| asker.eq_ignore_ascii_case(other);
+        !is(user) && !account.is_some_and(is) && !is(AN_AGENT) && !is("agent")
+    };
+    let asker = head[2].split(" (").next().filter(|asker| is_name(asker));
     let of_user = |text: String, day: Option<&String>| Part {
         text,
         whose: Whose::User,
@@ -214,7 +225,7 @@ fn of_round(lines: &[&str], user: &str) -> Option<Vec<Part>> {
         parts.extend(own.map(|lines| Part {
             text: lines.join("\n"),
             whose: Whose::Agent,
-            name: None,
+            name: asker.map(str::to_owned),
             day: Some(asked.clone()),
         }));
         from = at + 1;

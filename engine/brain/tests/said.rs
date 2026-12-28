@@ -54,7 +54,9 @@ impl Home {
         })
         .unwrap();
         assert!(brain.quoted(page, quote).unwrap().is_ok(), "{quote}");
-        brain.said(page, quote, &|name| name == "pine").unwrap()
+        brain
+            .said(page, quote, &|name| name == "pine", Some("robin-pc"))
+            .unwrap()
     }
 
     /// Commits `record` as Desk does, a round at a time.
@@ -117,13 +119,12 @@ fn a_desk_record_tells_the_users_answer_from_what_an_agent_asked() {
     user("Mind the budget this winter.", Some("2031-02-09"));
     user("And say what the tar costs.", Some("2031-02-09"));
     user("Pine rots, think again please.", Some("2031-02-04"));
-    // Not who asked: where an agent gave no name, the desk has the computer's
-    // account there, which reads as the user's.
-    let asked = |quote, on| agent(quote, None, Some(on));
-    asked("Two matters are open on the hull.", "2031-02-08");
-    asked("Larch, as it does not rot so soon", "2031-02-08");
-    asked("Shall the mast be made of one spruce?", "2031-02-08");
-    asked("Shall the whole hull be of pine wood?", "2031-02-03");
+    let asked = |quote| agent(quote, Some("hull-lead"), Some("2031-02-08"));
+    asked("Two matters are open on the hull.");
+    asked("Larch, as it does not rot so soon");
+    asked("Shall the mast be made of one spruce?");
+    let unnamed = "Shall the whole hull be of pine wood?";
+    agent(unnamed, None, Some("2031-02-03"));
     // The desk keeps no day of what is said under a round.
     agent("the tar costs forty a barrel", Some("hull-lead"), None);
     user("then buy only two barrels of it", None);
@@ -222,6 +223,27 @@ fn in_the_users_answer_only_the_users_words_are_the_users() {
         None,
         None,
     );
+}
+
+/// The asker of a round is named where the record has a name, a session's or a
+/// label's: not the user's, and not the computer's account, which older records
+/// have for an agent that gave none (ahjo-uoxx).
+#[test]
+fn who_asked_is_named_only_where_the_record_has_a_name() {
+    let home = Home::new();
+    let of = |asker: &str| {
+        let text = RECORD.replace("by hull-lead (grill)", &format!("by {asker} (grill)"));
+        home.file("ab12", &text);
+        let said = home.said("ab12", "Two matters are open on the hull.");
+        (said.whose, said.name)
+    };
+    let agent = |name: Option<&str>| (Whose::Agent, name.map(str::to_owned));
+    assert_eq!(of("hull-4"), agent(Some("hull-4")));
+    assert_eq!(of("hull-4.1 (Pine)"), agent(Some("hull-4.1")));
+    for unnamed in ["robin-pc", "an agent", "agent"] {
+        assert_eq!(of(unnamed), agent(None), "{unnamed}");
+    }
+    assert_eq!(of("Robin"), (Whose::Unknown, None));
 }
 
 #[test]

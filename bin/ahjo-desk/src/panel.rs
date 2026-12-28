@@ -53,7 +53,7 @@ fn readable_styled(
 }
 
 /// Who asked, as the recommendation is signed: the agent's session,
-/// which names it, before `asked_by`, which the desk fills with the
+/// which names it, before `asked_by`, which in an older ask may be the
 /// machine's user and so read as if he had asked himself.
 pub fn asker(ask: &Ask) -> String {
     named_asker(ask).unwrap_or("the agent").to_string()
@@ -64,7 +64,7 @@ pub fn named_asker(ask: &Ask) -> Option<&str> {
     [&ask.session, &ask.asked_by]
         .into_iter()
         .map(|s| s.trim())
-        .find(|s| !s.is_empty())
+        .find(|s| !s.is_empty() && *s != ahjo_desk_contract::AN_AGENT)
 }
 
 /// Words to read, in the theme's reading face at its size.
@@ -1113,8 +1113,8 @@ impl DeskApp {
 mod tests {
     use super::*;
 
-    /// The desk fills `asked_by` with the machine's user, so the session
-    /// that posted the ask names the agent; without either, "the agent".
+    /// The session that posted the ask names the agent, before `asked_by`;
+    /// without either, "the agent".
     #[test]
     fn the_asker_is_the_agents_session() {
         let mut ask = Ask {
@@ -1125,7 +1125,9 @@ mod tests {
         assert_eq!(asker(&ask), "claude-korpi-lead");
         ask.session = " ".into();
         assert_eq!(asker(&ask), "perttu");
-        ask.asked_by.clear();
-        assert_eq!(asker(&ask), "the agent");
+        for unnamed in ["", ahjo_desk_contract::AN_AGENT] {
+            ask.asked_by = unnamed.into();
+            assert_eq!(asker(&ask), "the agent");
+        }
     }
 }

@@ -68,7 +68,7 @@ fn whose(more: &Value, quote: &str) -> (Whose, Option<String>) {
         brain.quoted("ab12", quote).unwrap().is_ok(),
         "{quote}\n{text}"
     );
-    let said = brain.said("ab12", quote, &|_| false).unwrap();
+    let said = brain.said("ab12", quote, &|_| false, None).unwrap();
     (said.whose, said.name)
 }
 
@@ -82,7 +82,11 @@ fn what_an_agent_asked_is_the_agents_and_the_answer_is_the_users() {
     let notice = json!({"kind": "completion", "ending": "finished", "outcome": ASKED,
                         "evidence": "It stands.", "retro": "None."});
     for more in [json!({"question": ASKED}), notice, grill] {
-        assert_eq!(whose(&more, ASKED), (Whose::Agent, None), "{more}");
+        assert_eq!(
+            whose(&more, ASKED),
+            (Whose::Agent, Some("pine".into())),
+            "{more}"
+        );
         assert_eq!(whose(&more, ANSWERED), (Whose::User, None), "{more}");
     }
 }
