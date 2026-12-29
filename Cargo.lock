@@ -208,6 +208,7 @@ dependencies = [
  "ahjo-desk-contract",
  "ahjo-desk-server",
  "ahjo-node-kit",
+ "ahjo-terminals-contract",
  "ahjo-testkit",
  "async-channel",
  "cpal",

@@ -453,6 +453,19 @@ fn an_ask_never_says_that_the_computers_account_asked() {
     assert_eq!(asker("Q3"), "kim");
     home.desk(&["ask", "--round", "Q3", "--title", "T"]);
     assert_eq!(asker("Q3"), "kim");
+    home.desk(&[
+        "ask",
+        "--round",
+        "Q3",
+        "--title",
+        "T",
+        "--session",
+        "garden",
+    ]);
+    assert_eq!(asker("Q3"), "garden");
+    home.desk(&[ASK, &["--session", "shed", "--asked-by", "robin"]].concat());
+    home.desk(&["ask", "--round", "Q4", "--title", "T"]);
+    assert_eq!(asker("Q4"), "shed");
 }
 
 /// A file made elsewhere says how its session is found once renamed.

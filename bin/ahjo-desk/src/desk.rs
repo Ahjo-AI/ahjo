@@ -19,7 +19,9 @@ use ahjo_app_kit::link::server::{MAYBE_SENT, Product, is_away};
 pub use ahjo_app_kit::link::server::{OLDER, off, runtime};
 use ahjo_app_kit::profile::{App, Profile};
 use ahjo_app_kit::settings_file::SettingsFile;
-use ahjo_desk_contract::{Discussion, StoredRef};
+use ahjo_desk_contract::{Discussion, StoredRef, TypedCommand};
+use ahjo_terminals_contract::commands::SessionSend;
+pub use ahjo_terminals_contract::{NO_AGENT, NOT_SUBMITTED, PANE_INPUT_BLOCKED as TAKES_NOTHING};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -650,19 +652,20 @@ async fn call(
     }
 }
 
-/// The node's code for a session that takes no words now: its Enter would
-/// answer what the session asks him or send what he has half written there, or
-/// tmux has its keys. Nothing was typed.
-pub const TAKES_NOTHING: &str = "pane_input_blocked";
-
 /// Types `note` into session `session` through the node at `node` and
 /// presses Enter (the node's `session_send`), only while an agent runs there:
 /// it is refused with [`NO_AGENT`] otherwise.
 pub async fn tell(node: String, session: String, note: String) -> Result<(), Error> {
-    let arguments = serde_json::json!({
-        "session": session, "text": note, "enter": true, "agent_only": true,
-    });
-    match call(&node, "session_send", arguments, Duration::from_secs(10)).await {
+    let send = SessionSend {
+        session,
+        text: note,
+        pane: None,
+        enter: Some(true),
+        agent_only: Some(true),
+        issue: None,
+    };
+    let arguments = serde_json::json!(send);
+    match call(&node, SessionSend::NAME, arguments, Duration::from_secs(10)).await {
         // It refuses what it does not know, and nothing is sent.
         Err(e) if e.code == "invalid_argument" && e.message.contains("agent_only") => {
             let words = "the node is older than this Desk and cannot keep a note out of a shell: \
@@ -672,12 +675,6 @@ pub async fn tell(node: String, session: String, note: String) -> Result<(), Err
         sent => sent.map(drop),
     }
 }
-
-/// The node's code for a session that runs no agent now. Nothing was typed.
-pub const NO_AGENT: &str = "no_agent";
-
-/// The node's code for a note that it typed without the Enter.
-pub const NOT_SUBMITTED: &str = "not_submitted";
 
 /// Whether `e` says that the node was away or is too old, and that it typed
 /// nothing.

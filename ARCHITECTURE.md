@@ -86,7 +86,7 @@ These boundaries hold across them:
 - **The Desk app talks to Ahjo Desk's server**, or to the program before it
   (`/srv/desk`) until the user's desks have moved, and to a node only for
   the sessions its asks are about. It tells the session an answer is for,
-  and when the session is gone it sends the answer to the live session that
+  and when the session or its agent is gone it offers the live session that
   works on the ask's project, or starts one there (ahjo-vr6w). Close work on
   a Completion notice has the node end the sessions started for its issue
   that the user was shown (AH161). The desk owns its store: Desk keeps marks

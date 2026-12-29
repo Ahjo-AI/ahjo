@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 ahjo-app-kit = { path = "../../kit/app-kit" }
 ahjo-desk-contract = { path = "../../areas/desk/contract" }
+ahjo-terminals-contract = { path = "../../areas/terminals/contract" }
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12" }
 serde = { version = "1", features = ["derive"] }

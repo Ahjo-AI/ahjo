@@ -117,12 +117,23 @@ impl Around<'_> {
             .map(|(at, question)| numbers.question(at, question))
             .collect::<Result<Vec<_>, Error>>()?;
         // A round that names another session drops what found the one before.
+        let draft_session_named = draft.session.is_some();
         let (session, tmux) = match draft.session {
             Some(session) => (Some(session), draft.tmux),
             None => before.map_or((None, None), |before| {
                 (before.session.clone(), before.tmux.clone())
             }),
         };
+        // The session posting this round may have taken over from another.
+        // Old rounds used the login as a default. Never carry that label on.
+        let asked_by = draft.asked_by.or_else(|| {
+            if draft_session_named {
+                return None;
+            }
+            let last = &before?.asked_by;
+            let login = std::env::var("USER").ok();
+            (login.as_ref() != Some(last) && last != AN_AGENT).then(|| last.clone())
+        });
         let mut posted = Posted {
             // A hands job may ask questions beside what is to be made.
             kind: match is_grill && folder.is_none() {
@@ -135,8 +146,7 @@ impl Around<'_> {
             project: (draft.project)
                 .or(before.map(|before| before.project.clone()))
                 .unwrap_or_else(|| self.desk.name.clone()),
-            asked_by: (draft.asked_by)
-                .or(before.map(|before| before.asked_by.clone()))
+            asked_by: asked_by
                 .or(session.clone().filter(|name| !name.trim().is_empty()))
                 .unwrap_or_else(|| AN_AGENT.into()),
             session,
