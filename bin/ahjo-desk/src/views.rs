@@ -69,7 +69,7 @@ impl Render for DeskApp {
             // A desk waits for the word on its project before it shows.
             let is_reading = !self.desks.is_empty() && !self.statuses_known();
             let said = match is_reading {
-                true => pane::empty(&t, READING_DESKS, None).into_any_element(),
+                true => pane::vacant(&t, READING_DESKS, None).into_any_element(),
                 false => no_desks(&t),
             };
             with_notices(self.notices(cx), said)
