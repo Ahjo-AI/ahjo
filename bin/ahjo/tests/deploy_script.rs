@@ -27,8 +27,15 @@ const TOOLS: &[&str] = &[
 
 /// The build: the checkout's commit, in an `ahjo` that upgrades to it. While
 /// `held` is there it waits, having said so in `building`; where `lingers` is,
-/// it leaves a program running, as a build leaves its compiler cache.
+/// it leaves a program running, as a build leaves its compiler cache. The
+/// node's fails where `node-fails` is, well before the Windows apps are built,
+/// and theirs where `windows-fails` is.
 const HEAVY: &str = r#"#!/bin/sh
+case $3 in
+  9) [ ! -e "$TRIAL/node-fails" ] || exit 1 ;;
+  8) [ ! -e "$TRIAL/windows-fails" ] || exit 1
+    [ ! -e "$TRIAL/node-fails" ] || { sleep 1; echo built > "$TRIAL/windows-built"; } ;;
+esac
 echo building > "$TRIAL/building"
 while [ -e "$TRIAL/held" ]; do sleep 0.02; done
 [ ! -e "$TRIAL/lingers" ] || { sleep 60 >/dev/null 2>&1 & echo $! > "$TRIAL/lingering"; }
@@ -535,6 +542,24 @@ fn a_second_deploy_stops_and_names_the_first() {
     assert!(is_running(), "it ended before the next deploy did");
     let killed = Command::new("kill").arg(lingering.trim()).status();
     assert!(killed.unwrap().success());
+}
+
+/// Both are built at once (ahjo-gpnl). A deploy that ended while the Windows
+/// apps are still being built would let the next one check out another commit
+/// under that build.
+#[test]
+fn a_build_that_fails_installs_nothing_and_leaves_none_running() {
+    let trial = Trial::new(2);
+    for fails in ["node-fails", "windows-fails"] {
+        std::fs::write(trial.dir.join(fails), "").unwrap();
+        let ran = trial.deploy(1);
+        std::fs::remove_file(trial.dir.join(fails)).unwrap();
+        assert!(!ran.is_ok, "{fails}: {}", ran.out);
+        assert_eq!(trial.node(), 0, "{fails}");
+        assert_eq!(trial.tagged("deploy", "v2"), None, "{fails}");
+        assert!(trial.dir.join("windows-built").exists(), "it still ran");
+    }
+    trial.deploys(1, 2);
 }
 
 /// ahjo-71uv: a version's tag says which session made it, and its notes, which
