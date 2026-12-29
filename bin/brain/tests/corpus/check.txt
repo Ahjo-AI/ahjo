@@ -36,11 +36,12 @@ knowledge/twins/ has no topic page twins.md
 projects/skiff/project-skiff.md: a page of projects/ must be kind topic
 self/grilling/one.md: self/grilling/ is retired; original records go in evidence/
 self/habits/unreadable.md: summary: unquoted value contains ": " or " #"; quote it
-warning: knowledge/boats/hosted.md: links /home/no-such-place/a b.md, which does not exist
-warning: knowledge/boats/hosted.md: links /srv/no-such-place/C.md, which does not exist
 warning: knowledge/boats/overdue.md: body line 3 expired 2024-02-28; renew it or move it to expired/
 warning: knowledge/boats/overdue.md: expired 2024-02-29; renew it or move it to expired/
 warning: knowledge/crew/ada-two.md: declares a person named "ada lark", as does knowledge/crew/ada.md
 warning: knowledge/crew/ada.md: declares a person named "ada lark", as does knowledge/crew/ada-two.md
 warning: projects/skiff/plans.md: no reader finds it: the one page of projects/skiff/ is project-skiff.md; fold it into that page or move it to another collection
-38 problem(s), 7 warning(s)
+2 link(s) to files that are gone:
+  knowledge/boats/hosted.md: links /home/no-such-place/a b.md, which does not exist
+  knowledge/boats/hosted.md: links /srv/no-such-place/C.md, which does not exist
+38 problem(s), 5 warning(s), 2 link(s) to files that are gone

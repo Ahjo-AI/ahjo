@@ -1,10 +1,10 @@
 //! The server's answers in words.
 
 use ahjo_brain_contract::pages::{
-    Became, BrainStatus, Citation, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles,
-    PageLine, PageShown, PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound,
-    PagesPulled, QuestionAnswered, RelationsListed, SignsListed, SpanShown, SpanSummed, Statement,
-    TendingShown, UnsupportedClaim, Whose,
+    Became, BrainStatus, Citation, Direction, EntityShown, Finding, FoundPage, KeptCleared,
+    KeptFiles, PageLine, PageShown, PageVersions, PageWritten, PagesChecked, PagesCommitted,
+    PagesFound, PagesPulled, QuestionAnswered, RelationsListed, SignsListed, SpanShown, SpanSummed,
+    Statement, TendingShown, UnsupportedClaim, Whose,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -645,19 +645,29 @@ pub fn cleared(cleared: &KeptCleared) -> String {
         .join("\n")
 }
 
+/// What the check found: the problems, then the warnings somebody can act on,
+/// and last the links to files that are gone, which there are many of.
 pub fn checked(checked: &PagesChecked) -> String {
+    let (gone, others): (Vec<_>, Vec<_>) =
+        (checked.warnings.iter()).partition(|found| found.text.ends_with(", which does not exist"));
     let problems = checked.problems.iter().map(|found| found.text.clone());
-    let warnings = (checked.warnings.iter()).map(|found| format!("warning: {}", found.text));
+    let warned = |found: &&Finding| format!("warning: {}", found.text);
+    let heading = format!("{} link(s) to files that are gone:", gone.len());
     let count = match checked.problems.len() {
         0 => "ok".to_owned(),
         count => format!("{count} problem(s)"),
     };
-    let warned = match checked.warnings.len() {
-        0 => String::new(),
-        count => format!(", {count} warning(s)"),
+    let count = match (others.len(), gone.len()) {
+        (0, 0) => count,
+        (others, 0) => format!("{count}, {others} warning(s)"),
+        (others, gone) => {
+            format!("{count}, {others} warning(s), {gone} link(s) to files that are gone")
+        }
     };
-    (problems.chain(warnings))
-        .chain([format!("{count}{warned}")])
+    (problems.chain(others.iter().map(warned)))
+        .chain((!gone.is_empty()).then_some(heading))
+        .chain(gone.iter().map(|found| format!("  {}", found.text)))
+        .chain([count])
         .collect::<Vec<_>>()
         .join("\n")
 }
