@@ -212,7 +212,10 @@ fn on_path<T>(
             Err(error @ FilesError::Withheld) => return error.into(),
             Err(_) => roots,
         };
-        Error::new(error.code, format!("nothing at {}; {next}", at.display()))
+        Error::new(
+            error.code,
+            format!("{} ({}); {next}", error.message, at.display()),
+        )
     })
 }
 
@@ -441,6 +444,30 @@ fn unchanged_since(files: &Files, at: &str, base: &str) -> Result<String, Error>
 /// agent's call asked for it: the app's own are the user's.
 fn guard(files: &Files, at: &str) -> Result<(), Error> {
     if ahjo_node_kit::mcp::transport() == Some(Transport::Mcp) {
+        // The guard runs in the destination folder. If it is missing,
+        // starting even a working guard would fail with ENOENT.
+        match files.roots.place(at) {
+            Ok(_) => {}
+            Err(FilesError::NotFound) => {
+                // Check the intended destination even when only an ancestor exists.
+                files.roots.gone(at)?;
+                let local = files.roots.local(at);
+                let parent = Path::new(local.as_ref()).parent().ok_or(FilesError::Root)?;
+                let create = if ahjo_node_kit::mcp::through_connectors() {
+                    "file_create_folder"
+                } else {
+                    "ahjo file create-folder"
+                };
+                return Err(Error::new(
+                    NOT_FOUND,
+                    format!(
+                        "Missing parent folder {}; use {create} for each missing folder, starting at the top",
+                        parent.display()
+                    ),
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        }
         files.guards.check(Path::new(at))
     } else {
         Ok(())

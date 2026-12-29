@@ -141,6 +141,38 @@ async fn a_guard_pauses_an_agents_writes_and_not_the_apps() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_missing_parent_is_reported_before_starting_a_guard() {
+    let scratch = ahjo_testkit::fresh_dir("files-missing-parent");
+    let root = scratch.join("root");
+    std::fs::create_dir(&root).unwrap();
+    let allow = script(&scratch.join("allow"), "cat > /dev/null");
+    let node = node(&root, &[allow]).await;
+    let parent = root.join("bundle");
+    let file = parent.join("report.md");
+    let write = json!({"path": file, "text": "report"});
+    for (name, args) in [
+        ("file_write", write.clone()),
+        ("file_create_folder", json!({"path": parent.join("notes")})),
+    ] {
+        let error = node.call(name, args).await.unwrap_err();
+        assert_eq!(error.code, "not_found", "{error}");
+        assert!(error.message.contains(parent.to_str().unwrap()), "{error}");
+        assert!(
+            error.message.contains("create-folder") || error.message.contains("file_create_folder"),
+            "{error}"
+        );
+        assert!(!parent.exists());
+    }
+    node.call("file_create_folder", json!({"path": parent}))
+        .await
+        .unwrap();
+    node.call("file_write", write).await.unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "report");
+    node.stop().await;
+    std::fs::remove_dir_all(scratch).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_guard_that_cannot_answer_stops_the_write() {
     let scratch = ahjo_testkit::fresh_dir("files-broken-guards");
     let root = scratch.join("root");

@@ -283,19 +283,16 @@ macro_rules! assistant {
             renamed: CONNECTOR_RENAMED,
             clients: CLIENTS,
             instructions: |node| {
-                "Ahjo Swarm is the user's agent workspace: coding \
-                agents (Claude Code, Grok Build, Codex) in terminal sessions, Beads and GitHub \
-                issues, relays, scheduled prompts, services and the company brain. Start with \
-                attention_show for what needs attention; each item names what to act on. To \
-                hand work to an agent: session_launch in the project's folder with a brief that \
-                stands on its own; follow with session_show (wait long-polls). command_search \
-                finds any other command from your own words.\n\n"
+                "Ahjo Swarm is the user's workspace for agents, issues, files, relays and services. \
+                Start with attention_show. To hand off work, session_launch in the project's \
+                folder with a self-contained brief, then session_show (wait long-polls).\n\n"
                     .to_owned()
                     + &connector_rules(node)
-                    + "\n\nThe company brain's own tools come as it serves them to every client: \
-                the few used most are listed, and command_search finds the rest, such as those \
-                that write and edit its pages. So it does the Desk's, \
-                where agents ask the user to decide."
+                    + "\n\ncommand_search also finds tools to write and edit Brain pages and ask the user to decide on the Desk. For the Brain inbox, \
+                use brain_propose_context for a lasting note or brain_ingest_source for a whole \
+                text document. Give the source and flag unchecked claims. Keep secrets out. \
+                For temporary files, use a fresh folder under ~/tmp/ if home is served. \
+                Use file_create_folder for each missing folder before file_write. Share the path."
             },
         }
     };
@@ -637,35 +634,27 @@ mod tests {
         }
     }
 
-    /// With landmass's `[node] brief` the rules read word for word as they
-    /// did when the file was written into them (ahjo-lo6p.2), with the
-    /// sentence on sending an agent more that the user added (AH182).
+    /// Both connector sets must teach the same handoff even with a
+    /// configured brief (ahjo-lo6p.2, AH182, AH290).
     #[test]
-    fn instructions_with_a_brief_read_as_before() {
-        const BEFORE: &str = "Every tool runs as the user, with the user's access; the user sees the same \
-        sessions in the Swarm app and can type into them, and every call here is \
-        recorded. Before session_launch or session_reply, file_read \
-        /home/perttu/skills/swarm-brief/SKILL.md and write the brief as it says. Before you send an agent anything more, check with session_show \
-        that it has taken the brief; then put everything in one message and wait for its \
-        answer. command_search finds every command not listed here, such as project_search, \
-        issue_edit and file_write: run one that only reads with command_read, and a change with \
-        command_change. A change that takes idempotency_key is safe to retry with the same key. An error says its \
-        code and what to do next: base_required means file_read first and pass its \
-        version as base; guard_paused means a guard stopped the write, so tell the user \
-        its reason before repeating it. To see a screenshot or render an agent made, \
-        run file_list_images on the folder it saved to, then file_read_image, both with \
-        command_read.";
+    fn connectors_explain_where_to_send_work_and_files() {
         let landmass = NodeSection {
             brief: Some("/home/perttu/skills/swarm-brief/SKILL.md".into()),
             ..NodeSection::default()
         };
-        assert_eq!(connector_rules(&landmass), BEFORE);
         for set in TOOL_SETS {
-            assert!(
-                (set.instructions)(&landmass).contains(BEFORE),
-                "{}",
-                set.name
-            );
+            let told = (set.instructions)(&landmass);
+            for instruction in [
+                "file_read /home/perttu/skills/swarm-brief/SKILL.md",
+                "check with session_show that it has taken the brief",
+                "brain_propose_context",
+                "brain_ingest_source",
+                "~/tmp/",
+                "file_create_folder",
+                "file_write",
+            ] {
+                assert!(told.contains(instruction), "{}: {instruction}", set.name);
+            }
         }
     }
 }

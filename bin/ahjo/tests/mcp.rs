@@ -2643,6 +2643,19 @@ async fn a_common_refusal_names_a_next_step_that_works() {
     let listed = read("file_list", json!({ "path": folder })).await;
     assert_eq!(listed["isError"], false, "{refused}: {listed}");
 
+    // A chat writing there can follow the advice without guessing a CLI command.
+    let write = json!({"path": missing, "text": "report"});
+    let refused = says(&change(door, set, "file_write", write.clone()).await);
+    assert!(refused.contains("file_create_folder"), "{refused}");
+    for folder in ["no", "no/such"] {
+        let args = json!({"path": tmux.dir().join(folder)});
+        let made = change(door, set, "file_create_folder", args).await;
+        assert_eq!(made["isError"], false, "{made}");
+    }
+    let written = change(door, set, "file_write", write).await;
+    assert_eq!(written["isError"], false, "{written}");
+    assert_eq!(std::fs::read_to_string(missing).unwrap(), "report");
+
     let refused = says(&read("issue_show", json!({ "ref": "nowhere-1" })).await);
     assert!(refused.contains("issue_search finds"), "{refused}");
     let found = read("issue_search", json!({ "query": "nowhere" })).await;
