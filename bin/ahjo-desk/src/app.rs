@@ -3564,13 +3564,13 @@ impl DeskApp {
         if asker.is_none() && live.is_partial && waits_for_list {
             return Tried::Unlisted;
         }
-        // One restored after a restart of the machine has only its name. That is
-        // not enough for an answer given elsewhere: another Desk may have it. Nor
-        // for one told again: the session that may have heard is meant.
-        let goes_by_name = to.is_none() && way.again.is_none() && !is_elsewhere(ask);
-        let named = live.asker(&ask.session, None).filter(|_| goes_by_name);
+        // An ask that says no more than its session's name goes by that; not one
+        // answered elsewhere, as another Desk may have it, nor one told again,
+        // as the session that may have heard is meant.
+        let goes_by_name =
+            ask.tmux.is_none() && to.is_none() && way.again.is_none() && !is_elsewhere(ask);
         let asked_by = (ask.session.clone(), ask.tmux.clone());
-        let seen = asker.or(named).cloned();
+        let seen = asker.cloned();
         let session = match &seen {
             Some(now) => {
                 ask.session = now.name.clone();
@@ -3781,8 +3781,11 @@ impl DeskApp {
         let gone = ask.session.clone();
         let asker = live.asker(&gone, ask.tmux.as_ref());
         let via = ask.answer.as_ref().and_then(|answer| answer.via.as_ref());
-        // One sent from here goes by the name too.
-        let asker = asker.or_else(|| via.is_none().then(|| live.asker(&gone, None)).flatten());
+        // Another has its name: the same agent brought back after a restart, or
+        // one that knows nothing of the ask. Only he can say.
+        let namesake = (asker.is_none().then(|| live.asker(&gone, None)).flatten())
+            .filter(|it| via.is_none() || it.runs_agent);
+        let asker = asker.or(namesake);
         // One answered elsewhere may have its session on another node.
         let is_away = match (via, asker) {
             (_, Some(it)) if it.runs_agent => "is another session now",
@@ -3795,6 +3798,11 @@ impl DeskApp {
             Some(via) => format!("{} answered on {via}, but {gone} {is_away}", ask.id),
             None => format!("{} sent, but {gone} {is_away}", ask.id),
         };
+        if let Some(it) = namesake.filter(|it| it.runs_agent) {
+            let words = format!("{said}. It may be the same agent, brought back after a restart");
+            let (key, to) = ((d, ask.id.clone()), Handing::Owner(it.name.clone()));
+            return Self::hands(Status::failure(words), key, to, doubt, cx);
+        }
         let Some(project) = desk::project_of(&ask.bead, projects) else {
             let words = format!(
                 "{said}, and no project on this node keeps {}: start its session by hand",

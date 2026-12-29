@@ -1568,10 +1568,8 @@ fn a_session_the_node_has_not_read_is_waited_for(cx: &mut gpui::TestAppContext) 
 /// answer can go (ahjo-umxu).
 #[gpui::test]
 fn a_note_that_waits_is_not_for_the_next_session_of_its_id(cx: &mut gpui::TestAppContext) {
-    for (tmux, why) in [
-        (Some("$0"), "lamp-maker is not on this node"),
-        (None, "lamp-maker is another session now"),
-    ] {
+    let why = "lamp-maker is another session now";
+    for tmux in [Some("$0"), None] {
         let dir = scratch("server-id-again");
         let server = Server::start(&dir, DESKS);
         server.post("lamps", None, from_the_maker("Which wood?", tmux));
@@ -1642,23 +1640,39 @@ fn a_session_offered_that_is_not_listed_can_be_sent_to_again(cx: &mut gpui::Test
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Another session bears the name of the one that asked: it is told nothing,
-/// and he is offered where the answer can go (ahjo-gno1).
+/// Another session bears the name of the one that asked, as after a restart of
+/// the machine: it is told nothing by itself, wherever he answered, and his
+/// press sends it there (ahjo-gno1, ahjo-29rz).
 #[gpui::test]
-fn another_session_of_the_same_name_is_not_told(cx: &mut gpui::TestAppContext) {
-    let dir = scratch("server-namesake");
-    let server = Server::start(&dir, DESKS);
-    server.post("lamps", None, from_the_maker("Which wood?", Some("$9")));
-    let projects = [("/work/lamps", "lamps", "lamps")];
-    let node = FakeNode::start(&["lamp-maker"], &projects);
-    let (app, cx) = open(&server, Some(&node), &dir, cx);
-    answer_in(&server, "L1", "ChatGPT");
-    let words = offered(&app, cx);
-    assert!(words.contains("lamp-maker is not on this node"), "{words}");
-    settled(&app, cx, 1);
-    assert!(node.sent().is_empty(), "{:?}", node.sent());
-    assert_eq!(untold(&server), ["L1"]);
-    let _ = std::fs::remove_dir_all(dir);
+fn another_session_of_the_same_name_is_told_on_his_word_alone(cx: &mut gpui::TestAppContext) {
+    for is_here in [false, true] {
+        let dir = scratch(&format!("server-namesake-asked-{is_here}"));
+        let server = Server::start(&dir, DESKS);
+        server.post("lamps", None, from_the_maker("Which wood?", Some("$9")));
+        let projects = [("/work/lamps", "lamps", "lamps")];
+        let node = FakeNode::start(&["lamp-maker"], &projects);
+        let (app, cx) = open(&server, Some(&node), &dir, cx);
+        match is_here {
+            true => sends(&app, cx, "L1"),
+            false => answer_in(&server, "L1", "ChatGPT"),
+        }
+        let words = offered(&app, cx);
+        assert!(
+            words.contains("lamp-maker is another session now"),
+            "{words}"
+        );
+        settled(&app, cx, 1);
+        assert!(node.sent().is_empty(), "{:?}", node.sent());
+        assert_eq!(untold(&server), ["L1"]);
+
+        click(cx, "status-action");
+        until(cx, "it sent", |_| node.sent().len() == 1);
+        assert_eq!(node.sent()[0].0, "lamp-maker");
+        assert!(node.launched().is_empty(), "no other is started");
+        until(cx, "it told", |_| untold(&server).is_empty());
+        app.update(cx, |a, _| a.config.tell_session = false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// An answer that comes while another is being told is told too, without
