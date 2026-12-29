@@ -6,6 +6,7 @@ pub mod ask;
 pub mod capture;
 pub mod chords;
 pub mod clock;
+pub mod column;
 pub mod connections;
 pub mod declared;
 pub mod drag;

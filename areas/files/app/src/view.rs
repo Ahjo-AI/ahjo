@@ -1044,12 +1044,7 @@ impl FilesPage {
             .children(nodes)
             .children(side)
             .child(body);
-        let frame = if !self.is_panel && (self.side == Side::Changes || self.finding.get()) {
-            pane::list_wide_frame(t, head, body)
-        } else {
-            pane::list_frame(t, head, body)
-        };
-        frame
+        pane::list_frame(t, head, body)
             .when(self.is_panel, |l| l.flex_1().min_w_0().border_r_0())
             .on_drop(cx.listener(move |p, dropped: &gpui::ExternalPaths, _, cx| {
                 if let Some(folder) = drop_into.clone() {
@@ -1101,6 +1096,7 @@ impl FilesPage {
                     move || id.clone()
                 })
                 .child(measure(self.name_room.clone()))
+                .on_popup(MouseButton::Right, self.path_menu(o.path.clone(), false))
                 .items_center()
                 .when(!folder.is_empty() && folder_fits, |d| {
                     d.child(self.crumbs(&folder, t))
@@ -1853,7 +1849,7 @@ impl Render for FilesPage {
         }
         let page = match self.side {
             Side::Hidden => self.reader_page(&t, cx),
-            Side::Folders | Side::Changes => self.side_page(&t, cx),
+            Side::Folders | Side::Changes => self.side_page(&t, window, cx),
         };
         root.child(page).children(self.switcher(&t))
     }

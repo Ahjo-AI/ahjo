@@ -26,6 +26,7 @@ mod text_panel;
 mod validation;
 mod waiting;
 use crate::store::{Frame, Store, canvas as board, undo};
+use ahjo_app_kit::column::Column;
 use ahjo_app_kit::popup::{self, OpensPopupOnClick, Popup, PopupId, Spot};
 use ahjo_app_kit::{
     Host, Page,
@@ -56,9 +57,23 @@ const APPLY_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
 const READING_SAID: std::time::Duration = std::time::Duration::from_millis(400);
 /// Flow, the relay in words, as a panel beside its board.
 const FLOW_W: f32 = 380.;
+/// The list of relays.
+const LIST: Column = Column::list("relays", size::LIST);
+
+/// The flow beside the board, where the two have `room`.
+fn flow_column(room: f32) -> Column {
+    Column {
+        name: "relays.flow",
+        first: FLOW_W,
+        range: (size::LIST, (room - BOARD_MIN).max(FLOW_W)),
+        edge: kit::GripEdge::Left,
+    }
+}
 /// The least a detail opens with Flow beside the board in: the board keeps
 /// room to show a relay's shape. Narrower, Flow waits behind its toggle.
-const FLOW_AT: f32 = FLOW_W + 680.;
+const FLOW_AT: f32 = FLOW_W + BOARD_MIN;
+/// The least the flow leaves the board.
+const BOARD_MIN: f32 = 680.;
 pub struct RelaysPage {
     host: Host,
     me: gpui::WeakEntity<Self>,
@@ -2879,10 +2894,16 @@ impl Render for RelaysPage {
         let t = theme(cx).clone();
         self.lend_card_panel(cx);
         let side = self.host.side_room(cx);
-        let room = f32::from(window.viewport_size().width) - side - size::LIST;
+        let room = f32::from(window.viewport_size().width)
+            - side
+            - self.host.column_width(LIST, window, cx);
         if !self.state.has_room() {
             // No board has been open yet: the room one would have.
-            let flow = if room >= FLOW_AT { FLOW_W } else { 0. };
+            let flow = if room >= FLOW_AT {
+                self.host.column_width(flow_column(room), window, cx)
+            } else {
+                0.
+            };
             let tall = f32::from(window.viewport_size().height) - size::TAB_BAR * 2.;
             self.state.set_room(canvas::less_margin(room - flow, tall));
         }
@@ -2890,7 +2911,8 @@ impl Render for RelaysPage {
         // A step's panel and the list together can leave what is between
         // them a word wide: the list gives way until the panel closes.
         let list = if !self.is_card_panel_open() || room >= size::PANEL_PAGE_MIN {
-            self.render_navigator(&t, &listing, cx)
+            let list = self.render_navigator(&t, &listing, cx);
+            self.host.column(LIST, list, window, cx)
         } else {
             div()
         };
@@ -2989,15 +3011,13 @@ impl Render for RelaysPage {
                 } else {
                     self.relay_activity(&t, &m, cx)
                 };
-                pane::scroll(gpui::SharedString::from(format!(
+                let flow = pane::scroll(gpui::SharedString::from(format!(
                     "relays-detail-{}",
                     m.slug
                 )))
                 .debug_selector(|| "relays-flow".into())
                 .track_scroll(&self.flow_scroll)
-                .flex_none()
-                .w(px(FLOW_W))
-                .h_full()
+                .size_full()
                 .border_l_1()
                 .border_color(t.divider)
                 .bg(t.surface)
@@ -3008,7 +3028,9 @@ impl Render for RelaysPage {
                         .flex_col()
                         .gap(px(size::SECTION_GAP))
                         .child(body),
-                )
+                );
+                let column = div().h_full().child(flow);
+                (self.host).column(flow_column(room), column, window, cx)
             });
             pane::detail_frame(head, div().size_full().flex().child(board).children(flow))
         } else if let Some(error) = error {

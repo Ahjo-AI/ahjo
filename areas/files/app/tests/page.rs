@@ -1088,6 +1088,26 @@ fn a_breadcrumb_menu_shows_the_folder_and_opens_what_is_in_it(cx: &mut TestAppCo
     until(cx, "the panel's file and its breadcrumb", |cx| {
         cx.debug_bounds("file-view-a.txt").is_some() && cx.debug_bounds("crumb-iris").is_some()
     });
+    // A right click on the path line copies: a step its folder, the rest of
+    // the line the file.
+    for (on, path) in [("crumb-iris", "iris"), ("file-view-a.txt", "iris/a.txt")] {
+        let line = cx.debug_bounds(on).unwrap();
+        let at = match on {
+            "crumb-iris" => line.center(),
+            _ => gpui::point(line.right() - gpui::px(4.), line.center().y),
+        };
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        until(cx, "the path's menu", |cx| {
+            cx.debug_bounds("menu-label-Copy path").is_some()
+        });
+        menu(cx, "Copy path");
+        until(cx, "the menu closed", |cx| {
+            cx.debug_bounds("menu-label-Copy path").is_none()
+        });
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied, Some(root.join(path).display().to_string()));
+    }
     click(cx, "crumb-iris");
     until(cx, "the crumb menu, listed", |cx| {
         cx.debug_bounds("menu-label-Show in the list").is_some()

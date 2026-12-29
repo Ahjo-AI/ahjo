@@ -6,6 +6,7 @@
 
 use crate::shape_state::{self as sh, Load, Pick, Shape};
 use crate::{HarnessPage, tokens};
+use ahjo_app_kit::column::Column;
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::OpensPopup;
@@ -36,6 +37,9 @@ pub(crate) struct Inputs {
     pub value: Entity<TextField>,
     pub find: Entity<TextField>,
 }
+
+/// The list of the Harness page, as wide on Agent as on Skills.
+pub(crate) const SHAPE_LIST: Column = Column::list("harness", size::LIST);
 
 impl Inputs {
     pub fn new(window: &mut Window, cx: &mut Context<HarnessPage>) -> Self {
@@ -891,6 +895,7 @@ impl HarnessPage {
             }
         }
         let list = pane::list(&t, "shape-list", list_head, rows);
+        let list = (self.host).column(SHAPE_LIST, list, window, cx);
         let detail = self.shape_detail(&t, window, cx);
         pane::page(&t, list, detail)
             .text_color(t.text)
@@ -999,7 +1004,9 @@ impl HarnessPage {
         // Too narrow for both columns (a small window, the app zoomed in):
         // one at a time, the part picked read in place of the anatomy.
         let side = self.host.side_room(cx);
-        let room = f32::from(window.viewport_size().width) - side - size::LIST;
+        let room = f32::from(window.viewport_size().width)
+            - side
+            - self.host.column_width(SHAPE_LIST, window, cx);
         if room < tokens::ANATOMY_MIN + tokens::READER_MIN {
             let fit = Fit::of(room, tokens::ROWS_MIN);
             let body = if self.shape.reading {

@@ -480,7 +480,7 @@ fn delete_after_moving_a_card_asks_about_that_card(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     until(cx, "let go again", |cx| cx.debug_bounds("popup").is_none());
     let board = cx.debug_bounds("relay-canvas").unwrap();
-    let empty = point(board.origin.x + px(6.), board.origin.y + px(6.));
+    let empty = point(board.origin.x + px(12.), board.origin.y + px(6.));
     cx.simulate_click(empty, Modifiers::none());
     cx.simulate_keystrokes("delete");
     until(cx, "asked about the relay", |cx| {
@@ -1180,7 +1180,7 @@ fn a_refusal_goes_with_the_relay_it_was_on(cx: &mut TestAppContext) {
         cx.debug_bounds("relays-error").is_some()
     });
     let board = cx.debug_bounds("relay-canvas").unwrap();
-    let empty = point(board.origin.x + px(6.), board.origin.y + px(6.));
+    let empty = point(board.origin.x + px(12.), board.origin.y + px(6.));
     cx.simulate_click(empty, Modifiers::none());
     cx.simulate_keystrokes("delete");
     until(cx, "asked about the relay", |cx| {

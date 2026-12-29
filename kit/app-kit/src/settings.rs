@@ -54,6 +54,10 @@ pub struct Settings {
     /// The panel's width while its content stands in columns
     /// ([`crate::panel::Panel::wide`]), as last dragged.
     pub wide_panel_width: f32,
+    /// The widths of the pages' columns that were dragged, by the column's
+    /// name ([`crate::column::Column`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns: BTreeMap<String, f32>,
     /// The nodes as last seen, by id: what each is called, so one that is
     /// away keeps its name until it answers again, across restarts too.
     pub nodes: BTreeMap<String, KnownNode>,
@@ -128,6 +132,7 @@ impl Default for Settings {
             panel_edge: "right".into(),
             panel_width: crate::theme::size::PANEL,
             wide_panel_width: crate::theme::size::PANEL_WIDE,
+            columns: Default::default(),
             nodes: Default::default(),
             told: Default::default(),
             panels: None,

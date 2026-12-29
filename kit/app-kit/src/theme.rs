@@ -116,6 +116,11 @@ pub mod size {
     /// terminals' session rail; the detail's padding, its widest reading
     /// width and the gap between its sections.
     pub const LIST: f32 = 260.;
+    /// The least and the most a column beside a page's detail is dragged to
+    /// ([`crate::column`]), and the most of the page it takes.
+    pub const COLUMN_MIN: f32 = 180.;
+    pub const COLUMN_MAX: f32 = 900.;
+    pub const COLUMN_SHARE: f32 = 0.5;
     /// A list whose rows are sentences (work items, search results with
     /// their words), which a name's width would cut to a few words.
     pub const LIST_WIDE: f32 = 420.;

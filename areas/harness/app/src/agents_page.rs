@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 
 use ahjo_app_kit::ask::Ask;
+use ahjo_app_kit::column::Column;
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::theme::{size, theme};
@@ -364,7 +365,7 @@ impl AgentsPage {
 }
 
 impl Render for AgentsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let mut rows = div().flex().flex_col();
         for (node, list) in &self.lists {
@@ -405,6 +406,7 @@ impl Render for AgentsPage {
                 })),
         );
         let list = pane::list(&t, "agents-list", head, rows);
+        let list = (self.host).column(Column::list("agents", size::LIST), list, window, cx);
         let mut body = div().flex().flex_col().gap(px(size::HEAD_GAP));
         if let Some(error) = &self.error {
             body = body.child(

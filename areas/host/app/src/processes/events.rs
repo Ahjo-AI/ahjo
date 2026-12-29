@@ -11,6 +11,7 @@ use super::ProcessesPage;
 use crate::tokens;
 use ahjo_app_kit::{
     Ask,
+    column::Column,
     frame::Status,
     popup::{self, CardAct, OpensPopupOnClick, Popup, PopupId, Spot},
     text::fuzzy,
@@ -690,8 +691,9 @@ impl ProcessesPage {
     pub(crate) fn events_panel(
         &mut self,
         t: &Theme,
-        beside: Option<f32>,
+        beside: Option<Column>,
         now: u64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // A node that left the fleet takes its events with it.
@@ -840,7 +842,10 @@ impl ProcessesPage {
             pane::empty(t, words, None)
         });
         let panel = match beside {
-            Some(width) => div().w(px(width)).flex_none().h_full().border_l_1(),
+            Some(column) => {
+                let panel = div().h_full().border_l_1();
+                self.host.column(column, panel, window, cx)
+            }
             None => div().w_full().flex_1().min_h_0().border_t_1(),
         };
         panel

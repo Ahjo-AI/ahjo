@@ -4,6 +4,7 @@
 //! the page's own update is over.
 
 use crate::ask::Ask;
+use crate::column::Column;
 use crate::frame::{AppFrame, Layer, Status, Surface};
 use crate::hub::{Hub, HubEvent};
 use crate::link::client::LinkState;
@@ -904,6 +905,35 @@ impl Host {
             side + h.panel_room(page).unwrap_or(0.)
         })
         .unwrap_or(crate::theme::size::SIDE)
+    }
+
+    /// How wide the page is: the window without [`Host::side_room`].
+    pub fn room(&self, window: &Window, cx: &App) -> f32 {
+        f32::from(window.viewport_size().width) - self.side_room(cx)
+    }
+
+    /// `frame` as the page's column `column`, sized by its edge.
+    pub fn column(
+        &self,
+        column: Column,
+        frame: gpui::Div,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Div {
+        match self.hub.upgrade() {
+            Some(hub) => {
+                let room = self.room(window, cx);
+                column.sized(frame, room, &hub, window, cx)
+            }
+            None => frame,
+        }
+    }
+
+    /// How wide the page's column `column` is now.
+    pub fn column_width(&self, column: Column, window: &Window, cx: &App) -> f32 {
+        let room = self.room(window, cx);
+        self.read(cx, |hub| column.width(hub, room))
+            .unwrap_or(column.first)
     }
 
     /// What commands asked to show on this page while the user typed.

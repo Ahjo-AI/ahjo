@@ -889,6 +889,25 @@ impl Hub {
         cx.notify();
     }
 
+    /// The width of the column `name` as dragged, or its first again; `keep`
+    /// writes it for the next run.
+    pub fn set_column(
+        &mut self,
+        name: &str,
+        width: Option<f32>,
+        keep: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match width {
+            Some(width) => self.settings.columns.insert(name.to_owned(), width),
+            None => self.settings.columns.remove(name),
+        };
+        if keep {
+            self.save(cx);
+        }
+        cx.refresh_windows();
+    }
+
     /// The width the side panel takes from the window: as dragged while
     /// open, the narrow edge while put away.
     pub fn side_room(&self) -> f32 {

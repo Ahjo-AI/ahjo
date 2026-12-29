@@ -330,6 +330,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Side section | a page's part of the shell's left column | `Host::lend_side`, `SideOn` |
 | Drag | the pointer held from a press until it is let go | `widgets::drag::Held`, `drag::held` |
 | Grip | an edge dragged to size what it edges | `kit::grip` |
+| Column | a list or a panel beside a page's detail, dragged by its edge and kept as wide; a double press gives its first width back | `Host::column`, `Host::column_width`, `column::Column` |
 | Scroll area | content that scrolls down, across or both | `pane::scroll`, `pane::scroll_x`, `pane::scroll_both`, `pane::scroll_thumb` |
 | Long list | a scrolling list of rows of equal height | `pane::long_list` |
 | List cursor | the keyboard cursor of a list or a grid | `widgets::cursor::step`, `cursor::Step`, `cursor::page_rows`, `cursor::page_in`, `cursor::grid` |

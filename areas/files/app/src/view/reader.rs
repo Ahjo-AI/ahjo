@@ -4,6 +4,7 @@
 //! what changed grouped by where (Review) and a folder shown as a place.
 use super::*;
 use crate::store::{listing, who};
+use ahjo_app_kit::column::Column;
 use ahjo_app_kit::popup::{OpensPopup, Popup, Spot};
 use ahjo_app_kit::theme::alpha;
 use ahjo_app_kit::widgets::markdown::{self, Block};
@@ -253,6 +254,7 @@ impl FilesPage {
             last = i;
             let crumb = &trail[i];
             let path = crumb.path.clone();
+            let of = path.clone();
             row = row.child(
                 div()
                     .id(SharedString::from(format!("crumb-{}", crumb.path)))
@@ -276,11 +278,26 @@ impl FilesPage {
                             cx.stop_propagation();
                             let _ = me.update(cx, |p, cx| p.open_crumb(path.clone(), spot, cx));
                         }
-                    }),
+                    })
+                    .on_popup(MouseButton::Right, self.path_menu(of, true)),
             );
             row = row.child(div().flex_none().text_color(t.dim).child("/"));
         }
         row
+    }
+
+    /// A right click on the path line: the menu of the file or folder it
+    /// names, Copy path among it.
+    pub(super) fn path_menu(
+        &self,
+        path: String,
+        folder: bool,
+    ) -> impl Fn(Spot, &mut gpui::Window, &mut gpui::App) + 'static {
+        let me = self.me.clone();
+        move |spot, _, cx| {
+            cx.stop_propagation();
+            let _ = me.update(cx, |p, cx| p.row_menu(path.clone(), folder, spot, None, cx));
+        }
     }
 
     /// Opens a step's menu; a folder not read yet is asked for, and the
@@ -807,8 +824,20 @@ impl FilesPage {
 
     /// The side (the folders, or what changed by where) beside the open
     /// files or the place shown.
-    pub(super) fn side_page(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let list = self.list_column(t, cx);
+    pub(super) fn side_page(
+        &self,
+        t: &Theme,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // What changed is read in longer lines than names, so it has a width
+        // of its own: a third of a narrow page until he drags it.
+        let wide = self.host.room(window, cx) / 3.;
+        let column = match self.side == Side::Changes || self.finding.get() {
+            true => Column::list("files.changes", wide.clamp(size::LIST, size::LIST_WIDE)),
+            false => Column::list("files", size::LIST),
+        };
+        let list = (self.host).column(column, self.list_column(t, cx), window, cx);
         let detail = self.main_view(t, cx);
         pane::page(t, list, detail)
     }
@@ -828,12 +857,14 @@ impl FilesPage {
             .children(self.head_lead(t, cx))
             .child(
                 div()
+                    .id("place-path")
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .on_popup(MouseButton::Right, self.path_menu(folder.clone(), true))
                     .child(measure(self.name_room.clone()))
                     .when(!parent.is_empty() && parent != folder, |d| {
                         d.child(self.crumbs(&parent, t))

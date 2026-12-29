@@ -14,6 +14,7 @@ use crate::nodes_table::NodesTable;
 use crate::settings_table::SettingTable;
 use crate::shortcuts;
 use ahjo_app_kit::ask::{Answers, Ask};
+use ahjo_app_kit::column::Column;
 use ahjo_app_kit::connections::{self, Connected};
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
@@ -1061,7 +1062,7 @@ fn plain(value: &Value) -> Vec<String> {
 }
 
 impl Render for SettingsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let query = self.search.read(cx).text.trim().to_lowercase();
         let groups = self.groups();
@@ -1094,6 +1095,10 @@ impl Render for SettingsPage {
             pane::list_head(&t, Some(self.search.clone().into_any_element())),
             rows,
         );
+        let hub = self.hub.read(cx);
+        let taken = hub.side_room() + hub.panel_room(ID).unwrap_or(0.);
+        let room = f32::from(window.viewport_size().width) - taken;
+        let list = Column::list("settings", size::LIST).sized(list, room, &self.hub, window, cx);
         // A slipped letter is forgiven; the settings keep their order.
         let matches = |words: &str| fuzzy::matches(&query, &[words]).is_some();
         let (title, body) = if query.is_empty() {

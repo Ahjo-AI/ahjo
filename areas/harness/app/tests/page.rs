@@ -736,6 +736,48 @@ fn a_file_is_saved_while_a_hook_is_being_saved(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(settings).unwrap();
 }
 
+/// The list beside the detail is dragged wider by its edge, keeps that width,
+/// and takes its first one back with a double press (ahjo-e7re).
+#[gpui::test]
+fn the_list_is_dragged_wider_and_back(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+    let running = start();
+    let settings = fresh_dir("ahjo-harness-page-list-width");
+    let cx = on_the_project(&running, &settings, cx);
+    let grip = "column-grip-harness";
+    until(cx, grip, |cx| cx.debug_bounds(grip).is_some());
+    let first = cx.debug_bounds(grip).unwrap().center();
+    let to = point(first.x + px(120.), first.y);
+    cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let wide = cx.debug_bounds(grip).unwrap().center();
+    assert_eq!(wide.x - first.x, px(120.));
+    until(cx, "the width kept", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(300));
+        std::fs::read_to_string(settings.join("app.json")).is_ok_and(|s| s.contains("columns"))
+    });
+    for count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: wide,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: wide,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: count,
+        });
+    }
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds(grip).unwrap().center().x, first.x);
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
 /// Beside both lists a narrow window leaves the detail a small column: its
 /// rows keep within it, and their words keep a line's width.
 #[gpui::test]

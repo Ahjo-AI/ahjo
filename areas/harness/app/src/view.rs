@@ -11,7 +11,11 @@ use ahjo_app_kit::widgets::pane;
 use gpui::{AnyElement, Context, Div, Hsla, SharedString, Window, div, prelude::*, px};
 
 impl HarnessPage {
-    pub(crate) fn render_agents(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_agents(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx).clone();
         let reports = self.harness_reports();
         let several = reports.len() > 1;
@@ -160,6 +164,7 @@ impl HarnessPage {
         // Below the short groups, so its rows arriving move nothing.
         rows = rows.child(self.catalog_rows(&t, cx));
         let list = pane::list(&t, "agents-list", list_head, rows);
+        let list = (self.host).column(crate::shape_view::SHAPE_LIST, list, window, cx);
 
         let detail = if !errors.is_empty() {
             pane::detail(

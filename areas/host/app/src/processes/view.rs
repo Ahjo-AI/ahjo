@@ -9,10 +9,14 @@ use super::{ProcessesPage, Row};
 use crate::host_store::bytes;
 use crate::tokens;
 use ahjo_app_kit::{
+    column::Column,
     menu::MenuRow,
     popup::OpensPopup,
     theme::{self, Theme, size},
-    widgets::{kit, pane},
+    widgets::{
+        kit::{self, GripEdge},
+        pane,
+    },
 };
 use ahjo_host_contract::ProcessState;
 use gpui::{
@@ -32,7 +36,14 @@ impl Render for ProcessesPage {
         // narrowest; where both would be squeezed, they go below the
         // processes, the window's width.
         let below = content < tokens::CARD_MIN + tokens::EVENTS_MIN;
-        let events_w = (content - tokens::CARD_MIN).clamp(tokens::EVENTS_MIN, tokens::EVENTS_W);
+        let most = (content - tokens::CARD_MIN).max(tokens::EVENTS_MIN);
+        let column = Column {
+            name: "processes.events",
+            first: tokens::EVENTS_W,
+            range: (tokens::EVENTS_MIN, most),
+            edge: GripEdge::Left,
+        };
+        let events_w = self.host.column_width(column, window, cx);
         let room = if below { content } else { content - events_w };
         let (mut running, mut failed) = (0, 0);
         let mut body = div().flex().flex_col().gap(px(size::SECTION_GAP));
@@ -111,8 +122,8 @@ impl Render for ProcessesPage {
                     .tooltip(kit::tip("Read the processes again"))
                     .on_click(cx.listener(|s, _, _, cx| s.read_all(cx))),
             );
-        let beside = (!below).then_some(events_w);
-        let events = self.events_panel(&t, beside, ahjo_app_kit::hub::now_ms(), cx);
+        let beside = (!below).then_some(column);
+        let events = self.events_panel(&t, beside, ahjo_app_kit::hub::now_ms(), window, cx);
         div()
             .id("processes")
             .size_full()
