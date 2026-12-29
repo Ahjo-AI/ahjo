@@ -2775,6 +2775,7 @@ dependencies = [
  "ahjo-node-kit",
  "image",
  "jiff",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

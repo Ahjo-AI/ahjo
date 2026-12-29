@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ahjo_desk_contract::{CLIPS, Copied, Draft, DraftMedia, MEDIA_PATH, MediaCheck};
-use ahjo_desk_server::Copies;
 use ahjo_node_kit::program;
 use tokio::process::Command;
 
@@ -62,33 +61,6 @@ impl Files {
             media.files = vec![self.read(path, &name(path)?)?];
             Ok(())
         }
-    }
-
-    /// Reads a page without its folder, which could not be brought: for one
-    /// posted long ago, that nobody can post again. False when it is no page.
-    pub fn add_alone(&mut self, media: &mut DraftMedia) -> Result<bool, Failed> {
-        let Some(path) = media.path.clone() else {
-            return Ok(false);
-        };
-        let path = Path::new(&path);
-        if !is_page(path) {
-            return Ok(false);
-        }
-        media.files = vec![self.read(path, &name(path)?)?];
-        Ok(true)
-    }
-
-    /// Keeps what `copies` does not have, on the desk's own machine.
-    pub fn keep(&self, copies: &Copies) -> Result<(), Failed> {
-        let hashes: Vec<String> = self.by_hash.keys().cloned().collect();
-        for hash in copies.missing(&hashes) {
-            let path = &self.by_hash[&hash];
-            let mut from = std::fs::File::open(path).map_err(|error| unread(path, &error))?;
-            let mut coming = copies.receive(Some(&hash))?;
-            std::io::copy(&mut from, &mut coming).map_err(|error| unread(path, &error))?;
-            coming.finish()?;
-        }
-        Ok(())
     }
 
     /// Sends what the desk does not have.

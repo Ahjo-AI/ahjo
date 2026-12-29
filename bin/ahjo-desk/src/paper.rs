@@ -1,5 +1,4 @@
-//! A document as a paper to grade, as the web desk draws it
-//! (`/srv/desk/web/app.js`, "Paper"): its Markdown read by the kit's
+//! A document as a paper to grade: its Markdown read by the kit's
 //! document, whose every drawn letter knows its bytes in the agent's text,
 //! so a tap, a drag and every mark convert between the page and the text
 //! exactly; the passage a tap takes (a phrase, a sentence, a paragraph); what

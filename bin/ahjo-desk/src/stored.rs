@@ -150,10 +150,7 @@ impl DeskApp {
     /// Whether the ask in front takes an answer that is stored: a job for his
     /// hands is done, and a notice closed, or they are sent back.
     pub fn stores(&self, ask: &Ask) -> bool {
-        let desk = self.current.as_ref().and_then(|key| self.desks.get(key.0));
-        ask.is_open()
-            && matches!(ask.form(), Form::Open | Form::Grill)
-            && desk.is_some_and(|desk| desk::stores(&desk.place.url))
+        ask.is_open() && matches!(ask.form(), Form::Open | Form::Grill)
     }
 
     /// Takes the answers stored on desk `d` as they are now.

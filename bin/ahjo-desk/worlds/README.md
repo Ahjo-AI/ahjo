@@ -19,7 +19,7 @@ two minutes, and pictures are made side by side.
    lights the painting and becomes the colour of action and focus. Look at the
    worlds there are, and choose a light and a ground none of them has.
    Then choose its colours and faces, the keys of `[world]`
-   (`/srv/desk/README.md`). The light must not be taken for a state: hold it
+   (`World` in `areas/desk/contract/src/world.rs`). The light must not be taken for a state: hold it
    beside `done`, `failed`, `needs` and `running` of every theme
    (`kit/app-kit/src/theme.rs`) and change it if you hesitate. Amber is
    taken: the default theme's `needs` is `#ffbf5a`. Text stands at
@@ -77,7 +77,7 @@ two minutes, and pictures are made side by side.
    desk, the loop as a clip.
 9. **After the pick**, put the pictures in the project's work folder under
    `desk-world/` and name them, with the colours and faces, in its
-   `[world]` (`/srv/desk/README.md`). Keep the `.png` originals there too.
+   `[desk.desks.<key>.world]` in the desk server's settings. Keep the `.png` originals there too.
 
 The app shows `stage.jpg`, and plays the clips over it while someone is there:
 `loop` and `loop-narrow` beside `stage` in the world's `paintings` name them.

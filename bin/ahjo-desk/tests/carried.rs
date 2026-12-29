@@ -197,7 +197,10 @@ fn a_file_still_on_its_way_goes_into_his_answer_to_the_new_round(cx: &mut gpui::
         app.read_with(cx, |a, _| !a.draft().attachments.is_empty())
     });
     app.read_with(cx, |a, _| {
-        assert_eq!(a.draft().file_names["file-1"], "notes.txt");
+        assert_eq!(
+            a.draft().file_names[&sent_file("notes.txt", b"123")],
+            "notes.txt"
+        );
         assert_eq!(a.drafts.len(), 1, "none is left on the old round");
     });
     std::fs::remove_dir_all(dir).unwrap();

@@ -27,8 +27,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::copies::{NEAR, PART, is_hash, place, put, read, synced, written};
-use crate::old::Came;
-use crate::store::{FILE, SCHEMA, Store, failed};
+use crate::store::{Came, FILE, SCHEMA, Store, failed};
 use crate::{Copies, Patient, store, stored};
 
 const OWNER: &str = "ahjo-desk";

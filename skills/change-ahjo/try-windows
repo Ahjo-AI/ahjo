@@ -2,7 +2,7 @@
 # try-windows: shows how a commit looks in the real Windows apps on this
 # machine, before it is deployed. Builds the commit's Windows apps and node
 # in try checkouts of their own, starts a scratch node in WSL with scratch
-# tmux sessions and files, a Brain server, a fake desk, and the Windows apps on the
+# tmux sessions and files, a Brain server, a Desk server, and the Windows apps on the
 # user's desktop with scratch settings, opens the asked pages, captures
 # each window, and stops everything it started.
 set -euo pipefail
@@ -60,16 +60,17 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
               shot <name>        captured as <app>-<name>.png
             Keys with Alt or Ctrl cannot be sent to a window that is not in
             front: run a chord from the Keys panel (click Keys, then its row).
-            The fake desk's asks: a choice (try-pick), a document (try-doc)
-            a published HTML page (try-page), a clip (try-clip, --clip),
-            a grilling round with that page and clip as its own media
-            (try-grill), and two whose sessions
-            are gone (ahjo-vr6w): try-owned, of the project try, whose
-            asks the session 'agent' also works on (answering it offers
-            Send to agent), and try-lone, of the project lone, which no
-            session works on (it offers Start a Claude Code session in lone;
-            the launcher's one agent, claude-code, is a stand-in running
-            cat, started in the scratch folder $S/projects/lone). It keeps answers and ties for the run. The scratch files hold two
+            The desk Try's asks: a choice (T1), a document (T2), a
+            published HTML page (T3), one whose session is gone (T4,
+            ahjo-vr6w), a clip (T5, --clip), a grilling round with that
+            page and clip as its own media (T6), and one of the session
+            'agent' (T7), so answering T4 offers Send to agent. The desk
+            Lone's one ask (N1) has a session that is gone too, and no
+            other works on that project: it offers Start a Claude Code
+            session in lone (the launcher's one agent, claude-code, is a
+            stand-in running cat, started in the scratch folder
+            $S/projects/lone). The desk Quest is off: its project is
+            paused. The scratch files hold two
             HTML prototypes, protos/counter (its own css, js, an asset in
             'my assets', a <dialog>, a custom note Escape hides) and
             protos/cdn (lodash from a CDN), each
@@ -89,8 +90,8 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
   --relays  a folder copied as the scratch node's relays (its relays,
             runs/ and artifacts/, as ~/.config/ahjo/relays keeps them), so
             Relays shows real runs
-  --clip    the MP4 the fake desk's clip ask (try-clip) and its grilling
-            round (try-grill) show, such as a real clip with sound (default
+  --clip    the MP4 the clip ask (T5) and the grilling
+            round (T6) show, such as a real clip with sound (default
             media/big.mp4, silent)
   --root    a folder the scratch node's Files may also read, such as the
             attempt folders of the runs --relays brings (read only by the
@@ -322,13 +323,8 @@ else
 fi
 
 say "building $short: node in $LINUX, apps in $WIN"
-linux_crates=(-p ahjo) win_crates=()
-# Before e220edc0 the Brain app read through a Swarm node alone.
-has_server=
-if wants brain && git -C $REPO merge-base --is-ancestor e220edc0 "$sha"; then
-  has_server=1
-  linux_crates+=(-p brain)
-fi
+linux_crates=(-p ahjo -p brain) win_crates=()
+! wants desk || linux_crates+=(-p desk)
 for a in "${apps[@]}"; do win_crates+=(-p "ahjo-app-$a"); done
 # Without the lock (9>&-): cargo may start sccache's server, which lives on
 # after the try and would keep every later one waiting.
@@ -465,8 +461,6 @@ listen = "127.0.0.1:$port"
 socket = "$S/tmux.sock"
 [files]
 roots = ["$S/files"$(for r in "${roots[@]}"; do printf ', "%s"' "$r"; done)]
-[brain]
-corpus = "$S/brain"
 EOF
 for lines in "${extra[@]}"; do printf '%s\n' "$lines" >> "$S/xdg/ahjo/config.toml"; done
 # One agent in the launcher, so Desk's Start names it; a stand-in that only
@@ -487,175 +481,142 @@ HOME=$S "$TMUX_BIN" -S "$S/tmux.sock" new-session -d -s media -c "$S/files/media
   "printf '%s\\n' 'Media:' '' $(for f in big.mp4 clip.webm voice.mp3 paper.pdf odd.avi letter.docx bundle.zip; do printf "'%s' '' " "$S/files/media/$f"; done); exec bash --norc"
 HOME=$S "$TMUX_BIN" -S "$S/tmux.sock" new-session -d -s models -c "$S/files/models" \
   "printf '%s\\n' 'Models:' '' $(for f in cube.glb textured/scene.gltf crate.obj cube.fbx part.stl missing/scene.gltf; do printf "'%s' '' " "$S/files/models/$f"; done); exec bash --norc"
-# Projects, each a Beads store of its own: try and lone for the asks whose
-# sessions are gone (the node finds an ask's project by its issue's
-# prefix), quest paused in the register for the fake desk's paused sibling.
+# Projects, each a Beads store of its own with the issues the asks are for:
+# try and lone for the asks whose sessions are gone, quest paused in the
+# register for a desk that is off.
+scratch=(env -u BEADS_DIR -u BEADS_DB -u BD_DB -u TMUX -u TMUX_PANE -u DESK_SESSION -u AHJO_DESK
+  "HOME=$S" "XDG_CONFIG_HOME=$S/xdg")
+project() {
+  mkdir -p "$S/projects/$1" && cd "$S/projects/$1" &&
+    "${scratch[@]}" bd init --prefix "$1" --remote="" --skip-agents --non-interactive &&
+    "${scratch[@]}" bd config set custom.project.name "$1" &&
+    "${scratch[@]}" bd create "What the asks are for" --id "$1-1"
+}
 for project in try lone quest; do
-  mkdir -p "$S/projects/$project"
-  (cd "$S/projects/$project" && env -u BEADS_DIR -u BEADS_DB -u BD_DB HOME=$S \
-    bd init --prefix $project --remote="" --skip-agents --non-interactive >/dev/null 2>&1 &&
-    env -u BEADS_DIR -u BEADS_DB -u BD_DB HOME=$S bd config set custom.project.name $project >/dev/null 2>&1) ||
-    say "no Beads store for $S/projects/$project: its ask offers nothing"
+  (project $project) > "$out/beads-$project.log" 2>&1 || die "no Beads store for $project: $out/beads-$project.log"
 done
-(cd "$S/projects/quest" && env -u BEADS_DIR -u BEADS_DB -u BD_DB HOME=$S \
-  bd config set custom.project.status paused >/dev/null 2>&1) ||
-  say "quest is not paused: the Desk shows its desk"
+(cd "$S/projects/quest" && "${scratch[@]}" bd config set custom.project.status paused) > /dev/null ||
+  die "quest could not be paused"
 HOME=$S XDG_CONFIG_HOME=$S/xdg "$AHJO" serve > "$out/node.log" 2>&1 &
 pids+=($!)
 for i in $(seq 1 100); do "$AHJO" version --node $node >/dev/null 2>&1 && break; sleep 0.2; done
 "$AHJO" version --node $node >/dev/null 2>&1 || die "the scratch node did not answer: $out/node.log"
 say "scratch node on $node"
 
-# --- The Brain server, on the pages the node has too -----------------------
-brain=$node
-if [ -n "$has_server" ]; then
-  bport=$(free_port $((port + 20)))
-  brain=http://127.0.0.1:$bport
-  mkdir -p "$S/xdg/ahjo/brain"
-  cat > "$S/xdg/ahjo/brain/main.toml" <<EOF
+# --- The Brain server, which the node reads too ---------------------------
+bport=$(free_port $((port + 20)))
+brain=http://127.0.0.1:$bport
+mkdir -p "$S/xdg/ahjo/brain"
+cat > "$S/xdg/ahjo/brain/main.toml" <<EOF
 [server]
 data = "$S/brain-server"
 listen = "127.0.0.1:$bport"
 [brain]
 pages = "$S/brain"
 EOF
-  # Named, and without what the shell may say of another brain.
-  env -u AHJO_BRAIN -u BRAIN_ROOT HOME=$S XDG_CONFIG_HOME=$S/xdg \
-    "$LINUX/target/release/brain" serve "$S/xdg/ahjo/brain/main.toml" > "$out/brain-server.log" 2>&1 &
-  pids+=($!)
-  for i in $(seq 1 100); do curl -sf "$brain/api/health" >/dev/null && break; sleep 0.2; done
-  curl -sf "$brain/api/health" >/dev/null || die "the Brain server did not answer: $out/brain-server.log"
-  say "Brain server on $brain"
-fi
+# Named, and without what the shell may say of another brain.
+env -u AHJO_BRAIN -u BRAIN_ROOT HOME=$S XDG_CONFIG_HOME=$S/xdg \
+  "$LINUX/target/release/brain" serve "$S/xdg/ahjo/brain/main.toml" > "$out/brain-server.log" 2>&1 &
+pids+=($!)
+for i in $(seq 1 100); do curl -sf "$brain/api/health" >/dev/null && break; sleep 0.2; done
+curl -sf "$brain/api/health" >/dev/null || die "the Brain server did not answer: $out/brain-server.log"
+"$AHJO" connection create brain main --node $node >/dev/null || die "the node was not connected to the Brain server"
+say "Brain server on $brain"
 
-# --- A fake desk for the Desk ----------------------------------------------
+# --- The Desk server, with an ask of each kind ------------------------------
 if wants desk; then
-  dport=$(free_port $((port + 1)))
-  python3 - "$dport" "$S" "${clip:-$S/files/media/big.mp4}" > "$out/desk-server.log" 2>&1 <<'EOF' &
-import json, sys, threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-at = "2026-11-23T09:00:00+00:00"
-def ask(id, kind, title, question, **more):
-    a = {"id": id, "bead": "ahjo-try", "kind": kind, "title": title, "question": question,
-         "status": "open", "round": 1, "revision": 1, "media": [], "options": [],
-         "comments": [], "marks": [], "answer": None, "created_at": at, "updated_at": at}
-    a.update(more)
-    return a
-asks = [
-    ask("try-pick", "decide", "Which panel edge?", "Where should the side panel stand?",
-        options=[{"name": "Right", "why": "Where it is today"},
-                 {"name": "Left", "why": "Nearer the page list"}], recommend="Right: where it is today"),
-    ask("try-doc", "look", "The try-windows step", "Mark what is wrong.",
-        doc={"name": "try.md", "text": "# Try it on Windows\n\nThe lead runs it and looks before every upgrade.\n"}),
-    ask("try-page", "look", "A published page", "Mark what should change on the page.",
-        media=[{"id": "p1", "path": "/try/prototype.html", "caption": "The prototype"}]),
-    # Asks whose sessions are gone (ahjo-vr6w): answering one offers where
-    # the answer goes instead, by its issue's project.
-    ask("try-owned", "decide", "Keep the old index?", "The session that asked this is gone.",
-        bead="try-2", session="gone-after-restart",
-        options=[{"name": "Keep", "why": "It works"}, {"name": "Rebuild", "why": "It is slow"}]),
-    ask("try-lone", "decide", "Ship the lone fix?", "Nobody works on this project now.",
-        bead="lone-1", session="lone-gone",
-        options=[{"name": "Ship", "why": "It is ready"}, {"name": "Wait", "why": "One more look"}]),
-    # A clip, which the Desk plays itself (--clip).
-    ask("try-clip", "look", "A clip", "Mark what is wrong in the clip.",
-        media=[{"id": "c1", "path": "/try/clip.mp4", "caption": "The clip"}]),
-    # A grilling round with media of its own, which come before those of its
-    # second question (ahjo-lz4b).
-    ask("try-grill", "grill", "A round with a page and a clip", "Look at both, then answer.",
-        media=[{"id": "p1", "path": "/try/prototype.html", "caption": "The prototype"},
-               {"id": "c1", "path": "/try/clip.mp4", "caption": "The clip"}],
-        questions=[{"id": "Q1", "title": "Which edge?", "question": "Where should the panel stand?",
-                    "recommend": "Right", "media": [],
-                    "options": [{"name": "Right", "why": "As today"}, {"name": "Left", "why": "Nearer the list"}]},
-                   {"id": "Q2", "title": "Is the page right?", "question": "Does this page say enough?",
-                    "recommend": "Yes", "options": [{"name": "Yes", "why": ""}, {"name": "No", "why": ""}],
-                    "media": [{"id": "p2", "path": "/try/question.html", "caption": "The question's own page"}]}]),
-    # What makes 'agent' the session that works on the project try's asks.
-    ask("try-agent", "look", "The agent's own ask", "Its session is alive.",
-        bead="try-1", session="agent", updated_at="2026-11-24T09:00:00+00:00"),
-]
-page = b"""<!doctype html><html><head><meta charset="utf-8"><title>Try page</title>
+  dport=$(free_port $((port + 40)))
+  desks=http://127.0.0.1:$dport
+  mkdir -p "$S/xdg/ahjo/desk" "$S/asks/page" "$S/asks/question"
+  cat > "$S/xdg/ahjo/desk/main.toml" <<EOF
+[server]
+data = "$S/desk-server"
+listen = "127.0.0.1:$dport"
+[desk]
+user = "Try"
+[desk.desks.try]
+name = "Try"
+prefix = "T"
+repo = "$S/projects/try"
+[desk.desks.lone]
+name = "Lone"
+prefix = "N"
+repo = "$S/projects/lone"
+[desk.desks.quest]
+name = "Quest"
+prefix = "Q"
+repo = "$S/projects/quest"
+EOF
+  DESK=$LINUX/target/release/desk
+  "${scratch[@]}" "$DESK" serve "$S/xdg/ahjo/desk/main.toml" > "$out/desk-server.log" 2>&1 &
+  pids+=($!)
+  for i in $(seq 1 100); do curl -sf "$desks/api/health" >/dev/null && break; sleep 0.2; done
+  curl -sf "$desks/api/health" >/dev/null || die "the Desk server did not answer: $out/desk-server.log"
+  cat > "$S/asks/page/index.html" <<'HTML'
+<!doctype html><html><head><meta charset="utf-8"><title>Try page</title>
 <style>body{font:16px system-ui,sans-serif;margin:0;background:#f4f1ea;color:#222}
 main{padding:32px}h1{margin:0 0 16px}button{font:inherit;padding:12px 20px}
 .card{background:#fff;border:1px solid #ccc;border-radius:8px;padding:24px;margin-top:24px;width:420px}</style></head>
-<body><main><h1 id="title">A published page</h1><p>try-windows serves this page from its fake desk.</p>
-<div class="card"><h2>Choose a plan</h2><p>Two ways to go.</p><button id="go">Go</button></div></main></body></html>"""
-class Desk(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-    def reply(self, code, body):
-        data = json.dumps(body).encode()
-        self.send_response(code)
-        self.send_header("content-type", "application/json")
-        self.send_header("content-length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-    def do_GET(self):
-        path = self.path.split("?")[0]
-        if path == "/api/asks": self.reply(200, asks)
-        elif path == "/api/desks": self.reply(200, siblings)
-        elif path in ("/media/try-page/r1/p1", "/media/try-grill/r1/p1", "/media/try-grill/r1/p2"):
-            self.send_response(200)
-            self.send_header("content-type", "text/html; charset=utf-8")
-            self.send_header("content-length", str(len(page)))
-            self.end_headers()
-            self.wfile.write(page)
-        elif path in ("/media/try-clip/r1/c1", "/media/try-grill/r1/c1"):
-            with open(sys.argv[3], "rb") as f:
-                clip = f.read()
-            self.send_response(200)
-            self.send_header("content-type", "video/mp4")
-            self.send_header("content-length", str(len(clip)))
-            self.end_headers()
-            self.wfile.write(clip)
-        else: self.reply(404, {"error": "not found"})
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("content-length") or 0))
-        path = self.path.split("?")[0]
-        # Marks, answers, drops and ties are kept for the run, as the desk keeps them.
-        for a in asks:
-            sent = json.loads(body or b"{}")
-            if path == f"/api/asks/{a['id']}/marks":
-                a["marks"] = sent["marks"]
-            elif path == f"/api/asks/{a['id']}/answer":
-                a["answer"] = {"verdict": sent.get("verdict", ""), "options": sent.get("options", []),
-                               "answers": sent.get("answers", {}), "comment": sent.get("comment", ""), "at": at}
-                a["status"] = "answered"
-            elif path == f"/api/asks/{a['id']}/drop":
-                a["dropped"] = {"at": at, "comment": sent.get("comment", "")}
-                a["status"] = "dropped"
-            elif path == f"/api/asks/{a['id']}/session":
-                a["session"] = sent.get("session", "")
-            else:
-                continue
-            a["revision"] += 1
-            return self.reply(200, a)
-        self.reply(503, {"error": "This is try-windows' fake desk; it keeps marks, answers, drops and ties"})
-class Server(ThreadingHTTPServer):
-    def handle_error(self, request, address):
-        pass  # the Desk stopping mid-request
-# Two other desks on the host, as /api/desks lists them (ahjo-iwt3): Quest,
-# whose project is paused in the register, and Asleep, behind a proxy with
-# nothing running, which answers 502 as Tailscale serve does.
-quest_asks = [ask("quest-1", "decide", "Keep the old map?", "The paused project's own ask.", bead="quest-1")]
-class Quest(Desk):
-    def do_GET(self):
-        if self.path.split("?")[0] == "/api/asks": self.reply(200, quest_asks)
-        else: self.reply(404, {"error": "not found"})
-class Asleep(Desk):
-    def do_GET(self):
-        self.reply(502, {})
-siblings = []
-for name, handler, repo in [("Quest", Quest, "quest"), ("Asleep", Asleep, "lone")]:
-    server = Server(("127.0.0.1", 0), handler)
-    at_port = server.server_address[1]
-    siblings.append({"name": name, "port": at_port, "url": f"http://127.0.0.1:{at_port}/",
-                     "repo": f"{sys.argv[2]}/projects/{repo}"})
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-Server(("127.0.0.1", int(sys.argv[1])), Desk).serve_forever()
+<body><main><h1 id="title">A published page</h1><p>try-windows posts this page to its Desk server.</p>
+<div class="card"><h2>Choose a plan</h2><p>Two ways to go.</p><button id="go">Go</button></div></main></body></html>
+HTML
+  cp "$S/asks/page/index.html" "$S/asks/question/"
+  printf '# Try it on Windows\n\nThe lead runs it and looks before every upgrade.\n' > "$S/asks/try.md"
+  # Posts the ask on stdin to desk $1, as an agent does.
+  post() {
+    cat > "$S/asks/ask.json"
+    (cd "$S/projects/$1" && "${scratch[@]}" "$DESK" ask --project "$1" --file "$S/asks/ask.json" --no-review) \
+      >> "$out/asks.log" 2>&1 || die "an ask was not posted: $out/asks.log"
+  }
+  page='{"path": "'$S'/asks/page/index.html", "caption": "The prototype"}'
+  shown='{"path": "'${clip:-$S/files/media/big.mp4}'", "caption": "The clip"}'
+  post try <<'EOF'
+{"bead": "try-1", "kind": "decide", "title": "Which panel edge?", "question": "Where should the side panel stand?",
+ "options": [{"name": "Right", "why": "Where it is today"}, {"name": "Left", "why": "Nearer the page list"}],
+ "recommend": "Right: where it is today"}
 EOF
-  pids+=($!)
+  post try <<EOF
+{"bead": "try-1", "kind": "look", "title": "The try-windows step", "question": "Mark what is wrong.",
+ "text": "$S/asks/try.md"}
+EOF
+  post try <<EOF
+{"bead": "try-1", "kind": "look", "title": "A published page", "question": "Mark what should change on the page.",
+ "media": [$page]}
+EOF
+  # Its session is gone (ahjo-vr6w): answering it offers where the answer
+  # goes instead, by its issue's project.
+  post try <<'EOF'
+{"bead": "try-1", "kind": "decide", "title": "Keep the old index?", "question": "The session that asked this is gone.",
+ "session": "gone-after-restart",
+ "options": [{"name": "Keep", "why": "It works"}, {"name": "Rebuild", "why": "It is slow"}]}
+EOF
+  post try <<EOF
+{"bead": "try-1", "kind": "look", "title": "A clip", "question": "Mark what is wrong in the clip.", "media": [$shown]}
+EOF
+  # A grilling round with media of its own, which come before those of its
+  # second question (ahjo-lz4b).
+  post try <<EOF
+{"bead": "try-1", "kind": "grill", "title": "A round with a page and a clip", "question": "Look at both, then answer.",
+ "media": [$page, $shown],
+ "questions": [{"title": "Which edge?", "question": "Where should the panel stand?", "recommend": "Right",
+                "options": [{"name": "Right", "why": "As today"}, {"name": "Left", "why": "Nearer the list"}]},
+               {"title": "Is the page right?", "question": "Does this page say enough?", "recommend": "Yes",
+                "options": [{"name": "Yes"}, {"name": "No"}],
+                "media": [{"path": "$S/asks/question/index.html", "caption": "The question's own page"}]}]}
+EOF
+  # What makes 'agent' the session that works on the project try's asks.
+  post try <<'EOF'
+{"bead": "try-1", "kind": "look", "title": "The agent's own ask", "question": "Its session is alive.", "session": "agent"}
+EOF
+  post lone <<'EOF'
+{"bead": "lone-1", "kind": "decide", "title": "Ship the lone fix?", "question": "Nobody works on this project now.",
+ "session": "lone-gone",
+ "options": [{"name": "Ship", "why": "It is ready"}, {"name": "Wait", "why": "One more look"}]}
+EOF
+  post quest <<'EOF'
+{"bead": "quest-1", "kind": "look", "title": "Keep the old map?", "question": "The paused project's own ask."}
+EOF
+  say "Desk server on $desks"
 fi
 
 # --- The Windows apps, with scratch settings, off screen ------------------
@@ -691,7 +652,7 @@ if wants swarm; then
   say "swarm: $(cat "$RUN/swarm.start.txt")"
 fi
 if wants desk; then
-  step start desk "$(exe desk)" --desk "Try=http://127.0.0.1:$dport"
+  step start desk "$(exe desk)" --desk "$desks"
   say "desk: $(cat "$RUN/desk.start.txt")"
 fi
 if wants brain; then

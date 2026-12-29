@@ -15,21 +15,22 @@ fn a_paused_projects_desk_is_off_until_turned_on_and_a_proxied_one_is_not_runnin
 ) {
     let dir = scratch("which-desks");
     let main = FakeDesk::start(vec![picture_ask("A1")]);
-    let paused = FakeDesk::start(vec![picture_ask("Q1")]);
-    let retired = FakeDesk::start(vec![]);
+    let paused = main.beside("Quest", "/p/quest", vec![picture_ask("Q1")]);
+    let retired = main.beside("Archive", "/p/archive", vec![]);
     let down = FakeDesk::start(vec![]);
-    down.state.lock().unwrap().down = true;
-    main.state.lock().unwrap().desks = vec![
-        paused.listed("Quest", "/p/quest"),
-        retired.listed("Archive", "/p/archive"),
-        down.listed("Down", "/p/down"),
-    ];
+    down.goes_down();
     let node = FakeNode::start(&[], &[]);
     node.state.lock().unwrap().statuses = vec![
         ("/p/quest/".into(), "paused".into()),
         ("/p/archive".into(), "retired".into()),
     ];
-    let (app, cx) = open_told(&main, &node, &dir, cx);
+    let (app, cx) = open_with(
+        &[("Test", &main), ("Down", &down)],
+        Some(&node),
+        &dir,
+        true,
+        cx,
+    );
     let desk = |cx: &mut gpui::VisualTestContext, name: &str| {
         app.read_with(cx, |a, _| {
             a.desks.iter().position(|d| d.place.name == name).unwrap()

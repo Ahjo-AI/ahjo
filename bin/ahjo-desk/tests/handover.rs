@@ -29,9 +29,7 @@ fn answer(cx: &mut gpui::VisualTestContext, desk: &FakeDesk) {
     cx.simulate_input("Use the smaller index.");
     cx.run_until_parked();
     click(cx, "send");
-    until(cx, "the answer to be posted", |_| {
-        desk.posts().iter().any(|(p, _)| p.ends_with("/answer"))
-    });
+    until(cx, "the answer to be posted", |_| desk.took("ask_answer"));
 }
 
 /// The failure's words and its one act, once it offers one.
@@ -74,7 +72,7 @@ fn a_gone_session_s_answer_starts_a_fresh_session_in_its_project(cx: &mut gpui::
 
     click(cx, "status-action");
     until(cx, "the ask tied to the fresh session", |_| {
-        desk.posts().iter().any(|(p, _)| p.ends_with("/session"))
+        desk.took("ask_take")
     });
     // A second press starts nothing more.
     if cx.debug_bounds("status-action").is_some() {
@@ -102,15 +100,9 @@ fn a_gone_session_s_answer_starts_a_fresh_session_in_its_project(cx: &mut gpui::
     let tie = desk
         .posts()
         .into_iter()
-        .find(|(p, _)| p.ends_with("/session"))
+        .find(|(p, _)| p.starts_with("ask_take"))
         .unwrap();
-    assert_eq!(
-        tie,
-        (
-            "/api/asks/AH93/session".into(),
-            json!({"session": "fresh-0"})
-        )
-    );
+    assert_eq!(tie, ("ask_take AH93".into(), json!({"session": "fresh-0"})));
     until(cx, "the toast that it has it", |cx| {
         cx.debug_bounds("toast").is_some()
             && app.read_with(cx, |a, _| {
@@ -147,7 +139,7 @@ fn a_start_that_fails_can_be_tried_again(cx: &mut gpui::TestAppContext) {
     assert_eq!(offered(&app, cx).1, act, "the same button");
     click(cx, "status-action");
     until(cx, "the ask tied to the fresh session", |_| {
-        desk.posts().iter().any(|(p, _)| p.ends_with("/session"))
+        desk.took("ask_take")
     });
     assert_eq!(node.launched().len(), 1);
     let _ = std::fs::remove_dir_all(dir);
@@ -195,7 +187,7 @@ fn a_gone_session_s_answer_goes_to_the_project_s_live_session(cx: &mut gpui::Tes
     });
     click(cx, "status-action");
     until(cx, "the ask tied to the live session", |_| {
-        desk.posts().iter().any(|(p, _)| p.ends_with("/session"))
+        desk.took("ask_take")
     });
     assert!(node.launched().is_empty(), "no session is started");
     let sent = node.sent();
@@ -211,14 +203,11 @@ fn a_gone_session_s_answer_goes_to_the_project_s_live_session(cx: &mut gpui::Tes
     let tie = desk
         .posts()
         .into_iter()
-        .find(|(p, _)| p.ends_with("/session"))
+        .find(|(p, _)| p.starts_with("ask_take"))
         .unwrap();
     assert_eq!(
         tie,
-        (
-            "/api/asks/AH93/session".into(),
-            json!({"session": "ctx-gardener"})
-        )
+        ("ask_take AH93".into(), json!({"session": "ctx-gardener"}))
     );
     // Done: the toast says so, and "Sending…" is said no more.
     until(cx, "the toast that it has it", |cx| {
@@ -246,9 +235,9 @@ fn a_gone_session_s_answer_goes_to_the_project_s_live_session(cx: &mut gpui::Tes
 }
 
 /// A session that is there but was not reached is no reason to start
-/// another: the failure says so and offers nothing.
+/// another: the failure says so, and offers only to tell it again.
 #[gpui::test]
-fn a_live_session_not_reached_offers_nothing(cx: &mut gpui::TestAppContext) {
+fn a_live_session_not_reached_offers_no_other(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![gone_ask(
         "AH93",
         "ctx-rhn",
@@ -271,10 +260,8 @@ fn a_live_session_not_reached_offers_nothing(cx: &mut gpui::TestAppContext) {
         "{}",
         status.text
     );
-    assert!(
-        status.action.is_none(),
-        "a session that is there is not replaced"
-    );
+    let action = status.action.expect("he can have it told again");
+    assert_eq!(action.0, "Tell again", "no other session is offered");
     assert!(node.launched().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }

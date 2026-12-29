@@ -32,8 +32,8 @@ fn a_dropped_ask_leaves_the_list_and_tells_no_session(cx: &mut gpui::TestAppCont
     assert_eq!(
         desk.posts(),
         vec![(
-            "/api/asks/AH7/drop".to_string(),
-            json!({"comment": "An experiment I am burying."})
+            "ask_end AH7".to_string(),
+            json!({"how": "drop", "round": 1, "comment": "An experiment I am burying."})
         )]
     );
     until(cx, "the desk's word that it is dropped", |cx| {

@@ -25,7 +25,7 @@ fn ended(node: &FakeNode) -> usize {
 
 fn answers(desk: &FakeDesk) -> Vec<serde_json::Value> {
     let all = desk.posts().into_iter();
-    all.filter(|(p, _)| p.ends_with("/answer"))
+    all.filter(|(p, _)| p.starts_with("ask_answer"))
         .map(|(_, body)| body)
         .collect()
 }
@@ -209,7 +209,7 @@ fn send_back_tells_the_lead_and_ends_nothing(cx: &mut gpui::TestAppContext) {
     assert_eq!(
         answers(&desk),
         [
-            json!({"round": 1, "verdict": "send back", "options": [], "comment": "The door still leaks."})
+            json!({"round": 1, "verdict": "send back", "comment": "The door still leaks.", "to_tell": true})
         ]
     );
     let (session, note) = node.sent()[0].clone();

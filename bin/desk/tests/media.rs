@@ -437,20 +437,33 @@ fn age(folder: &Path, texts: &[&str]) {
     }
 }
 
-/// An ask from long ago, Q1, brought in from the program before.
+/// An ask from long ago, Q1, as one that came from the program before: it
+/// shows "bay", its answer brought "box", and "fig" came with it unnamed.
 fn old_ask(home: &Home) {
     let at = "2026-01-02T03:04:00.000+00:00";
+    // The desk makes its records, and takes the files.
+    let server = home.serve();
+    let [bay, r#box, fig] = ["bay", "box", "fig"].map(|text| attach(home, text));
+    drop(server);
     let ask = json!({
-        "id": "Q1", "bead": "", "kind": "look", "title": "Lit?", "question": "Lit?",
-        "recommend": "", "project": "Lamps", "asked_by": "kim", "media": [], "options": [],
-        "status": "open", "comments": [], "marks": [], "round": 1, "history": [],
-        "answer": null, "created_at": at, "updated_at": at, "revision": 1,
+        "kind": "look", "title": "Lit?", "question": "Lit?",
+        "recommend": "", "project": "Lamps", "asked_by": "kim", "options": [],
+        "media": [{"id": "m1", "path": "/gone/bay.txt", "files": [bay]}],
+        "status": "answered", "comments": [], "marks": [], "round": 1,
+        "answer": {"by": "Robin", "verdict": "acknowledge", "options": [], "comment": "", "at": at,
+                   "attachments": [r#box]},
+        "created_at": at, "updated_at": at,
     });
-    let state = json!({"next": 2, "sequence": 1, "version": "x", "asks": {"Q1": ask},
-                       "cursors": {}, "outbox": [], "brain": []});
-    home.file("old/state.json", state.to_string());
-    let old = home.dir.path().join("old");
-    home.desk(&["import", old.to_str().unwrap()]);
+    let came = json!({"rounds": [ask], "files": {"file-1": fig}, "was": {}}).to_string();
+    let db = rusqlite::Connection::open(home.config().join("data/desk.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO ask (desk, number, bead) SELECT id, 1, '' FROM desk",
+        [],
+    )
+    .unwrap();
+    let record = "INSERT INTO record (desk, change, ask, round, kind, at, content) \
+                  SELECT desk, 1, id, 1, 'imported', ?1, ?2 FROM ask";
+    db.execute(record, [at, &came]).unwrap();
 }
 
 #[test]
@@ -485,6 +498,8 @@ fn a_file_no_ask_or_answer_names_is_cleared_away_after_a_day() {
         }
         let holds = |what: &str, wanted: &[&str]| {
             home.until(what, || {
+                let mut wanted = [&["bay", "box", "fig"], wanted].concat();
+                wanted.sort_unstable();
                 texts(&folder) == wanted && (!is_elsewhere || near(&home).is_empty())
             });
         };
@@ -504,7 +519,7 @@ fn a_file_no_ask_or_answer_names_is_cleared_away_after_a_day() {
         attach(&home, "yew");
         holds("all came", &["ash", "elm", "fir", "oak", "yew"]);
         drop(server);
-        age(&folder, &["ash", "elm", "fir", "oak"]);
+        age(&folder, &["ash", "bay", "box", "elm", "fig", "fir", "oak"]);
         let server = home.serve();
         holds("the old one went", &["ash", "elm", "oak", "yew"]);
 
@@ -527,7 +542,12 @@ fn a_file_no_ask_or_answer_names_is_cleared_away_after_a_day() {
         };
         assert!(home.call(&asked).unwrap().missing.is_empty());
         backup("one");
-        assert_eq!(texts(&folder), ["ash", "elm", "oak", "yew"]);
+        let kept = ["ash", "bay", "box", "elm", "fig", "oak", "yew"];
+        assert_eq!(texts(&folder), kept);
+        assert_eq!(texts(&place.path().join("one")), kept[..6], "named ones");
+        assert_eq!(shown(&home, "Q1/1/m1").body, b"bay");
+        let answer = ask(&home, "Q1").now.answer.unwrap();
+        assert_eq!(answer.attachments[0].name, "box.txt");
         post(&home, &["yew.txt"]);
         assert_eq!(shown(&home, "Q3/1/m1").body, b"yew");
     }

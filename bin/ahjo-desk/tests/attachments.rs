@@ -23,19 +23,20 @@ fn a_file_dropped_on_the_stage_goes_with_the_answer(cx: &mut gpui::TestAppContex
         })
     });
     assert!(app.read_with(cx, |a, _| a.draft().attachments.is_empty()));
+    let file = sent_file("notes.txt", b"123");
     app.update(cx, |a, cx| {
         a.open(Some((0, "AH7".into())), cx);
-        assert_eq!(a.draft().file_names["file-1"], "notes.txt");
+        assert_eq!(a.draft().file_names[&file], "notes.txt");
         a.send(ahjo_app_desk::answer::Verdict::Send, cx);
     });
     until(cx, "the answer", |_| desk.posts().len() == 2);
     let posts = desk.posts();
     assert_eq!(
         posts[0],
-        ("/api/asks/AH7/files".into(), serde_json::json!(123))
+        ("attached notes.txt".into(), serde_json::json!("123"))
     );
-    assert_eq!(posts[1].0, "/api/asks/AH7/answer");
-    assert_eq!(posts[1].1["attachments"], serde_json::json!(["file-1"]));
+    assert_eq!(posts[1].0, "ask_answer AH7");
+    assert_eq!(posts[1].1["attachments"][0]["name"], "notes.txt");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -82,7 +83,7 @@ fn hover_files_cross_to_list_leave_escape_and_remove(cx: &mut gpui::TestAppConte
     assert!(
         cx.opened_url()
             .unwrap()
-            .ends_with("/attachment/AH7/pasted-1.png")
+            .ends_with("/api/desk/attached/pasted-1.png?name=")
     );
     click(cx, "remove-pasted-1.png");
     assert!(cx.debug_bounds("answer-files").is_none());

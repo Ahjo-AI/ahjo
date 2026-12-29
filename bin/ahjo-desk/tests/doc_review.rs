@@ -83,11 +83,10 @@ fn answered_elsewhere_waits_out_an_undo(cx: &mut gpui::TestAppContext) {
         "the answer taken back was never posted: {posts:?}"
     );
     let (path, body) = &posts[0];
-    assert_eq!(path, &format!("/api/asks/{first}/answer"));
+    assert_eq!(path, &format!("ask_answer {first}"));
     assert_eq!(
         body,
-        &serde_json::json!({"round": 1, "verdict": "elsewhere", "options": [], "comment": ""}),
-        "the shape the desk has always had"
+        &serde_json::json!({"round": 1, "verdict": "elsewhere"})
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -100,10 +99,10 @@ fn at(text: &str, words: &str) -> usize {
 }
 
 /// A tap on a sentence takes the sentence; a note written on it and sent
-/// as another round reaches the desk in the web desk's shape: the marks
-/// first (a note on characters `start..end`), then `send back`.
+/// as another round reaches the desk with the answer: a note on characters
+/// `start..end`, and `send back`.
 #[gpui::test]
-fn a_note_on_a_passage_goes_back_as_the_web_sends_it(cx: &mut gpui::TestAppContext) {
+fn a_note_on_a_passage_goes_back_with_the_answer(cx: &mut gpui::TestAppContext) {
     let text = "# Gates\n\nThe gate is fine. It **opens** the next step.\n";
     let desk = FakeDesk::start(vec![doc_ask("AH1", text)]);
     let dir = scratch("note");
@@ -122,10 +121,10 @@ fn a_note_on_a_passage_goes_back_as_the_web_sends_it(cx: &mut gpui::TestAppConte
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     click(cx, "again");
-    until(cx, "the answer to be posted", |_| desk.posts().len() >= 2);
+    until(cx, "the answer to be posted", |_| !desk.posts().is_empty());
     let posts = desk.posts();
     let (path, body) = &posts[0];
-    assert_eq!(path, "/api/asks/AH1/marks");
+    assert_eq!(path, "ask_answer AH1");
     let mark = &body["marks"][0];
     assert_eq!(
         (&mark["kind"], &mark["start"], &mark["end"], &mark["text"]),
@@ -136,11 +135,9 @@ fn a_note_on_a_passage_goes_back_as_the_web_sends_it(cx: &mut gpui::TestAppConte
             &serde_json::json!("Say which step")
         ),
     );
-    let (path, body) = &posts[1];
-    assert_eq!(path, "/api/asks/AH1/answer");
     assert_eq!(
-        body,
-        &serde_json::json!({"round": 1, "verdict": "send back", "options": [], "comment": ""})
+        (&body["round"], &body["verdict"]),
+        (&1.into(), &"send back".into())
     );
     let _ = std::fs::remove_dir_all(dir);
 }

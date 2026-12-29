@@ -83,8 +83,7 @@ These boundaries hold across them:
   instruction. An original is deleted for good only by the user's own command
   (AH257), which no chat, agent or timer is offered. This is being built
   (ahjo-q9n4.17).
-- **The Desk app talks to Ahjo Desk's server**, or to the program before it
-  (`/srv/desk`) until the user's desks have moved, and to a node only for
+- **The Desk app talks to Ahjo Desk's server**, and to a node only for
   the sessions its asks are about. It tells the session an answer is for,
   and when the session or its agent is gone it offers the live session that
   works on the ask's project, or starts one there (ahjo-vr6w). Close work on

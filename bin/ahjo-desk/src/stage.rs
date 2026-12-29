@@ -151,7 +151,7 @@ impl DeskApp {
                 false,
             );
         };
-        let shown = match self.pasted_picture(desk, &ask.id, &id, cx) {
+        let shown = match self.pasted_picture(desk, &id, cx) {
             Some(Pic::Ready { image, w, h, .. }) => Shown::Picture(image.clone(), (*w, *h)),
             Some(Pic::Failed(e)) => Shown::Failed(e.clone()),
             _ => Shown::Waiting("Fetching your picture".into()),

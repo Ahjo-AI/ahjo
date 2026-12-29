@@ -390,8 +390,7 @@ pub fn dragged(want: f32, least: f32, most: f32, wide: f32, others: f32) -> f32 
 }
 
 /// A mark's ink as the store keeps it (`#rrggbb`), else [`MARK_INK`].
-/// The paper a document is graded on: light paper on every theme, as on
-/// the web desk (`/srv/desk/web/style.css`, "Paper"), so the grader's red
+/// The paper a document is graded on: light paper on every theme, so the grader's red
 /// reads as a grader's red and nothing else. These colours live only on
 /// the sheet; the theme's meanings hold everywhere around it.
 pub mod paper {

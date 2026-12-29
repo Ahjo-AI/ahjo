@@ -1,5 +1,4 @@
-//! An ask as the app has it, in the shape the desk program before Ahjo
-//! Desk's server sends it; `desk` puts the server's into it. Read
+//! An ask as the app has it; `desk` puts the server's into it. Read
 //! leniently: a field added later is ignored, a missing one is empty. Nothing here does I/O.
 
 use ahjo_desk_contract as wire;

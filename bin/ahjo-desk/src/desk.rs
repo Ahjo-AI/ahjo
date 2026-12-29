@@ -1,12 +1,9 @@
 //! The desks this app answers for, and what it keeps of its own. A desk is
-//! on Ahjo Desk's server ([`ahjo`]), at a path of its address, or on the
-//! program before it ([`before`]), one server for each desk: its address
-//! says which, and nothing outside this module knows. Either server
+//! on Ahjo Desk's server ([`ahjo`]), at a path of its address. The server
 //! validates every answer, keeps it, and passes it on to Beads and the
 //! brain, so the app does none of that.
 
 mod ahjo;
-mod before;
 
 use ahjo::At;
 pub use ahjo::{attached_name, forget, keep, kept};
@@ -518,14 +515,10 @@ impl From<Error> for Unread {
     }
 }
 
-/// A desk on another project, as `/api/desks` names it: `port` is where
-/// it listens on its own host, `url` where other machines reach it (empty
-/// from a desk older than that).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+/// A desk as its server lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listed {
     pub name: String,
-    pub port: u16,
     pub url: String,
     pub repo: String,
 }
@@ -564,46 +557,15 @@ pub struct WorldGiven {
     pub air: String,
 }
 
-/// The listed desks the app does not know yet, as places it reaches them
-/// at. A desk named on loopback runs on this machine, where every desk's
-/// own port answers; from another machine a desk is reached at its listed
-/// `url`, or on `base`'s host at its port when it lists none. A desk in
-/// `known` by either address is left out, so a configured desk and its
-/// listed twin show once.
-pub fn siblings(base: &str, listed: &[Listed], known: &[&str]) -> Vec<Place> {
-    let (scheme, rest) = base.split_once("://").unwrap_or(("http", base));
-    let host = rest.split('/').next().unwrap_or(rest);
-    let host = match host.rsplit_once(':') {
-        Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h,
-        _ => host,
+/// The listed desks that are not among the `known` addresses.
+pub fn siblings(listed: &[Listed], known: &[&str]) -> Vec<Place> {
+    let is_new = |desk: &&Listed| !known.iter().any(|it| same_place(it, &desk.url));
+    let place = |desk: &Listed| Place {
+        name: desk.name.clone(),
+        url: desk.url.clone(),
+        repo: desk.repo.clone(),
     };
-    let here = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
-    let mut seen: Vec<String> = known.iter().map(|u| u.to_string()).collect();
-    let mut found = Vec::new();
-    for d in listed {
-        let own = (d.port != 0).then(|| format!("{scheme}://{host}:{}", d.port));
-        let given = d.url.trim().trim_end_matches('/');
-        let url = match (&own, given) {
-            (Some(own), _) if here || given.is_empty() => own.clone(),
-            (_, "") => continue,
-            (_, given) => given.to_string(),
-        };
-        let twins: Vec<String> = [Some(url.clone()), own, Some(given.to_string())]
-            .into_iter()
-            .flatten()
-            .filter(|t| !t.is_empty())
-            .collect();
-        if twins.iter().any(|t| seen.iter().any(|k| same_place(k, t))) {
-            continue;
-        }
-        seen.extend(twins);
-        found.push(Place {
-            name: d.name.clone(),
-            url,
-            repo: d.repo.clone(),
-        });
-    }
-    found
+    listed.iter().filter(is_new).map(place).collect()
 }
 
 /// Two addresses of the same desk (`localhost` is `127.0.0.1`).
@@ -1253,36 +1215,28 @@ fn files_with(answer: &Answer) -> Option<String> {
     }
 }
 
-// ---- A desk, whichever server keeps it ----
+// ---- A desk ----
+
+/// The desk `base` names; a server's own address names none.
+fn at(base: &str) -> Result<At<'_>, Error> {
+    let what = || Error::new("not_a_desk", format!("{base} names no desk"));
+    At::of(base).ok_or_else(what)
+}
 
 /// Every ask of the desk at `base`.
 pub async fn asks(base: String) -> Result<Vec<Ask>, Unread> {
     match At::of(&base) {
         Some(at) => at.asks().await,
-        None => match before::asks(base.clone()).await {
-            // The program before has its asks there, so this is not it.
-            Ok(None) => match ahjo::desks(&base).await? {
-                Some(listed) => Err(Unread::Many(listed)),
-                None => {
-                    let what = format!("what answers at {base} is no desk");
-                    Err(Unread::Wrong(Error::new("not_a_desk", what)))
-                }
-            },
-            read => read.map(Option::unwrap_or_default),
-        },
+        None => Err(Unread::Many(ahjo::desks(&base).await?)),
     }
 }
 
 /// The desks beside the one at `base`, as its server lists them.
 pub async fn desks(base: String) -> Result<Vec<Listed>, Error> {
-    match At::of(&base) {
-        Some(at) => Ok(ahjo::desks(at.server).await?.unwrap_or_default()),
-        None => before::desks(base).await,
-    }
+    ahjo::desks(At::of(&base).map_or(&*base, |at| at.server)).await
 }
 
-/// The server a desk's address is on, when it is Ahjo Desk's own; the
-/// program before it has no connections.
+/// The server a desk's address is on; none when it names no desk of one.
 pub fn server(base: &str) -> Option<&str> {
     At::of(base).map(|at| at.server)
 }
@@ -1299,10 +1253,7 @@ pub async fn connect(server: String, change: ConnectionEdit) -> Result<(), Error
 
 /// The desk's world.
 pub async fn world(base: String) -> Result<WorldGiven, Error> {
-    match At::of(&base) {
-        Some(at) => at.world().await,
-        None => before::world(base).await,
-    }
+    at(&base)?.world().await
 }
 
 /// Done on a hands job: the desk runs its check on `out/`; a pass
@@ -1315,33 +1266,22 @@ pub async fn done(
     words: String,
     to_tell: bool,
 ) -> Result<(), Error> {
-    match At::of(&base) {
-        Some(at) => at.done(id, round, words, to_tell).await,
-        None => before::done(base, id, round, words).await,
-    }
+    at(&base)?.done(id, round, words, to_tell).await
 }
 
-/// Sends a file to go with the answer to ask `id`; one without a name is
-/// a picture.
+/// Sends a file to go with an answer; one without a name is a picture.
 pub async fn attach(
     base: String,
-    id: String,
     bytes: Vec<u8>,
     name: Option<String>,
 ) -> Result<crate::model::Attached, Error> {
-    match At::of(&base) {
-        Some(at) => at.attach(bytes, name).await,
-        None => before::attach(base, id, bytes, name).await,
-    }
+    at(&base)?.attach(bytes, name).await
 }
 
 /// Ties an ask to `session`: the one its agent works in now. Answers with
 /// the ask as it now is.
 pub async fn tie(base: String, id: String, session: String) -> Result<Ask, Error> {
-    match At::of(&base) {
-        Some(at) => at.tie(id, session).await,
-        None => before::tie(base, id, session).await,
-    }
+    at(&base)?.tie(id, session).await
 }
 
 /// The desk's code for an answer that would take the place of a stored one he
@@ -1361,14 +1301,8 @@ pub async fn answer(
     marks: Option<(&[crate::model::Mark], u64)>,
     to_tell: bool,
 ) -> Result<Ask, Error> {
-    if let Some(at) = At::of(&base) {
-        return at.answer(id, payload, seen, marks, to_tell).await;
-    }
-    // That program takes them apart.
-    if let Some((marks, revision)) = marks {
-        before::save_marks(base.clone(), id.clone(), marks, revision).await?;
-    }
-    before::answer(base, id, payload).await
+    let at = at(&base)?;
+    at.answer(id, payload, seen, marks, to_tell).await
 }
 
 /// An answer he stored on a desk and has not sent. No agent hears of it.
@@ -1395,12 +1329,6 @@ pub struct SentStored {
     pub refused: Vec<(String, String, String)>,
 }
 
-/// Whether the desk at `base` stores answers: the program before Ahjo Desk's
-/// server does not.
-pub fn stores(base: &str) -> bool {
-    At::of(base).is_some()
-}
-
 /// The answers stored on the desk at `base`, as its last read had them.
 pub fn stored(base: &str) -> Vec<Stored> {
     At::of(base).map(At::stored).unwrap_or_default()
@@ -1415,10 +1343,7 @@ pub async fn store_answer(
     marks: &[crate::model::Mark],
     seen: i64,
 ) -> Result<Stored, Error> {
-    match At::of(&base) {
-        Some(at) => at.store_answer(id, payload, marks, seen).await,
-        None => Err(Error::new("cannot_store", "this desk stores no answers")),
-    }
+    at(&base)?.store_answer(id, payload, marks, seen).await
 }
 
 /// Stored answers as he was shown them: the desk's address, the ask and the
@@ -1511,18 +1436,12 @@ pub async fn discuss(
 /// What to tell the session of a discussion begun on the browser page, when
 /// this app is the one to tell it.
 pub async fn take_discussion(base: String, id: i64) -> Result<Option<String>, Error> {
-    match At::of(&base) {
-        Some(at) => ahjo::take_discussion(at.server, id).await,
-        None => Ok(None),
-    }
+    ahjo::take_discussion(at(&base)?.server, id).await
 }
 
 /// Its session could not be told: nothing was shared.
 pub async fn drop_discussion(base: String, id: i64) -> Result<(), Error> {
-    match At::of(&base) {
-        Some(at) => ahjo::drop_discussion(at.server, id).await,
-        None => Ok(()),
-    }
+    ahjo::drop_discussion(at(&base)?.server, id).await
 }
 
 /// An ask whose session is still to be told of an answer.
@@ -1544,28 +1463,16 @@ pub fn aside_line(base: &str, id: &str, round: u32) -> String {
     format!("{base} {id} r{round}")
 }
 
-/// Whether the desk at `base` keeps whom to tell of an answer, until it is
-/// told: the program before Ahjo Desk's server does not.
-pub fn keeps_tellings(base: &str) -> bool {
-    At::of(base).is_some()
-}
-
 /// The ask as the desk at `base` has it now.
 pub async fn ask(base: String, id: String) -> Result<Ask, Error> {
-    match At::of(&base) {
-        Some(at) => at.ask(id).await,
-        None => Err(Error::new("unknown_desk", "this desk keeps no tellings")),
-    }
+    at(&base)?.ask(id).await
 }
 
 /// The asks of the desk at `base` whose session is still to be told of his
 /// answer, and the sessions to be told what he wants to discuss with them,
 /// begun on the browser page.
 pub async fn untold(base: String) -> Result<(Vec<Untold>, Vec<Discussion>), Error> {
-    match At::of(&base) {
-        Some(at) => at.untold().await,
-        None => Ok((vec![], vec![])),
-    }
+    at(&base)?.untold().await
 }
 
 /// A telling that this app took on: nobody else tells it for some minutes, and
@@ -1588,7 +1495,7 @@ impl Taken {
             Ok(()) => (Outcome::Told, String::new()),
             Err(e) => (outcome(e), e.message.clone()),
         };
-        let Some(at) = At::of(&self.base) else {
+        let Ok(at) = at(&self.base) else {
             return true;
         };
         for wait in [0, 500, 3_000] {
@@ -1612,22 +1519,15 @@ pub async fn take_telling(
     round: u32,
     again: Option<String>,
 ) -> Result<Option<Taken>, Error> {
-    let Some(at) = At::of(&base) else {
-        return Ok(None);
-    };
-    let taken = at.take_telling(id, round, again).await?;
+    let taken = at(&base)?.take_telling(id, round, again).await?;
     Ok(taken.map(|(ask, claim)| Taken { ask, base, claim }))
 }
 
 /// Drops an open ask: it leaves his list, with `comment` when he wrote
-/// one. No session is told of it. A round posted since is not dropped; the
-/// program before Ahjo Desk's server cannot tell.
+/// one. No session is told of it. A round posted since is not dropped.
 pub async fn drop_ask(base: String, id: String, round: u32, comment: String) -> Result<Ask, Error> {
     let comment = comment.trim().to_owned();
-    match At::of(&base) {
-        Some(at) => at.drop_ask(id, round, comment).await,
-        None => before::drop_ask(base, id, comment).await,
-    }
+    at(&base)?.drop_ask(id, round, comment).await
 }
 
 /// Follows a desk while `live` holds `generation`: `changed` is called at
@@ -1641,10 +1541,6 @@ pub async fn follow(
     changed: impl Fn() + Send + 'static,
 ) {
     let Some(at) = At::of(&base) else {
-        // The program before Ahjo Desk keeps nothing to be told.
-        if reads {
-            before::follow(base, live, generation, changed).await;
-        }
         return;
     };
     let mut answers = true;
@@ -1675,27 +1571,18 @@ pub async fn follow(
 /// Where one of an ask's media is, whole or as the desk's JPEG preview
 /// (pictures only).
 pub fn media_url(base: &str, ask: &str, round: u32, media: &str, small: bool) -> String {
-    match At::of(base) {
-        Some(at) => at.media_url(ask, round, media, small),
-        None => before::media_url(base, ask, round, media, small),
-    }
+    At::of(base).map_or_else(String::new, |at| at.media_url(ask, round, media, small))
 }
 
-/// Where a file attached to an answer to `ask` is.
-pub fn attachment_url(base: &str, ask: &str, id: &str) -> String {
-    match At::of(base) {
-        Some(at) => at.attachment_url(id),
-        None => format!("{base}/attachment/{ask}/{id}"),
-    }
+/// Where a file attached to an answer is.
+pub fn attachment_url(base: &str, id: &str) -> String {
+    At::of(base).map_or_else(String::new, |at| at.attachment_url(id))
 }
 
 /// Where the desk has its world's painting for `place`, as the desk names
 /// it, or the clip of its stage.
 pub fn painting_url(base: &str, place: &str) -> String {
-    match At::of(base) {
-        Some(at) => at.painting_url(place),
-        None => format!("{base}/api/world/painting/{place}"),
-    }
+    At::of(base).map_or_else(String::new, |at| at.painting_url(place))
 }
 
 /// The bytes of what a desk shows at `url`.
@@ -1788,28 +1675,10 @@ mod tests {
             }
         );
         assert_eq!(Place::parse("http://127.0.0.1:8774").name, "");
-        let listed = [
-            Listed {
-                name: "Korpi".into(),
-                port: 8778,
-                ..Listed::default()
-            },
-            Listed {
-                name: "Broken".into(),
-                ..Listed::default()
-            },
-        ];
-        let found = siblings("http://100.64.0.7:8774", &listed, &[]);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].url, "http://100.64.0.7:8778");
         assert!(same_place(
             "http://localhost:8778/",
             "http://127.0.0.1:8778"
         ));
-        assert_eq!(
-            media_url("http://h:1", "KQ3", 2, "m1", true),
-            "http://h:1/thumb/KQ3/r2/m1"
-        );
     }
 }
 
@@ -1817,45 +1686,17 @@ mod tests {
 mod sibling_tests {
     use super::*;
 
-    /// What a desk behind a tailnet proxy lists: each desk listens on its
-    /// own port and is reached from other machines at another.
-    fn listed() -> Vec<Listed> {
-        [("Ahjo", 8782, 18782), ("Korpi", 8778, 18778)]
-            .map(|(name, port, outside)| Listed {
-                name: name.into(),
-                port,
-                url: format!("http://desks.example:{outside}/"),
-                repo: String::new(),
-            })
-            .to_vec()
-    }
-
     #[test]
-    fn from_another_machine_a_desk_is_reached_at_its_listed_url_and_shows_once() {
-        let base = "http://desks.example:18782";
-        let found = siblings(base, &listed(), &[base]);
-        assert_eq!(
-            found,
-            [Place {
-                name: "Korpi".into(),
-                url: "http://desks.example:18778".into(),
-                repo: String::new(),
-            }]
-        );
-        // Every desk already configured by its url: nothing is added twice.
-        let all = [base, "http://desks.example:18778/"];
-        assert!(siblings(base, &listed(), &all).is_empty());
-    }
-
-    #[test]
-    fn on_this_machine_a_desk_is_reached_at_its_own_port_and_shows_once() {
-        let base = "http://localhost:8782";
-        let found = siblings(base, &listed(), &[base]);
+    fn a_listed_desk_he_has_already_shows_once() {
+        let desk = |name: &str, key: &str| Listed {
+            name: name.into(),
+            url: format!("http://127.0.0.1:7325/{key}"),
+            repo: String::new(),
+        };
+        let listed = [desk("Ahjo", "ahjo"), desk("Korpi", "korpi")];
+        let found = siblings(&listed, &["http://localhost:7325/ahjo/"]);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].url, "http://localhost:8778");
-        // Configured by its outside url, the desk is still known here.
-        let known = ["http://desks.example:18778", base];
-        assert!(siblings(base, &listed(), &known).is_empty());
+        assert_eq!(found[0].url, "http://127.0.0.1:7325/korpi");
     }
 }
 
@@ -1905,8 +1746,8 @@ mod size_tests {
         }
         let garbled = "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n{x}";
         assert!(matches!(read(serve(garbled)), Err(Unread::Wrong(_))));
-        let fine = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]";
-        assert_eq!(read(serve(fine)).unwrap().len(), 0);
+        let other = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        assert!(matches!(read(serve(other)), Err(Unread::Wrong(_))));
     }
 }
 

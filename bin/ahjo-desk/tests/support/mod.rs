@@ -1,76 +1,128 @@
-//! A desk of the test's own: the decision desk's HTTP API as the app uses
-//! it (`/srv/desk/server.py`), holding the asks a test gives it and keeping
-//! every write the app makes, so a test reads what the agents would.
+//! A desk server of the test's own: Ahjo Desk's as the app uses it
+//! (`areas/desk/contract`), holding the asks a test gives it and keeping
+//! every write the app makes, so a test reads what the agents would. The
+//! server itself is in `home`.
 
 #![allow(dead_code)]
 
 use ahjo_app_desk::app::DeskApp;
 use ahjo_app_desk::desk::{Config, Loaded, Place};
 use ahjo_app_kit::settings_file::SettingsFile;
+use ahjo_desk_contract::{ATTACHED_PATH, PAINTING_PATH, SHOWN_PATH};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub struct State {
+    /// What he calls it, and its project's folder.
+    pub name: String,
+    pub repo: String,
+    /// Its asks. What a test leaves out of one is empty.
     pub asks: Vec<Value>,
-    /// Every POST is refused, as a desk restarting does.
+    /// Every write is refused.
     pub refuse: bool,
-    /// Every POST waits for its answer until this is let go.
+    /// Every write waits for its answer until this is let go.
     pub held: bool,
-    /// Every POST's path as it came, answered or not.
+    /// Every write as it came, answered or not: its command and its ask.
     pub came: Vec<String>,
-    /// Every POST: its path and body.
+    /// Every write taken: the same, and the rest of what it said.
     pub posts: Vec<(String, Value)>,
-    /// The project's world as `/api/world` gives it; none answers 404, as
-    /// a desk older than worlds does.
+    /// The project's world, if it has one.
     pub world: Option<Value>,
-    /// The other desks on its host, as `/api/desks` lists them.
-    pub desks: Vec<Value>,
-    /// Every GET for its asks, so a test sees whether it was asked.
+    /// How often its asks were read, so a test sees whether it was asked.
     pub read: usize,
-    /// It stands behind a proxy with nothing running: every request
-    /// answers 502, as Tailscale serve does.
-    pub down: bool,
     /// What a media id serves instead of the plain picture.
     pub files: std::collections::HashMap<String, Vec<u8>>,
+    /// The asks whose session an app is to tell, and how far that is.
+    tellings: std::collections::BTreeMap<String, Telling>,
+}
+
+#[derive(Default)]
+struct Telling {
+    /// `free`, or what became of the last try.
+    is: String,
+    why: String,
+    tries: usize,
+}
+
+/// A server and its desks, by key.
+#[derive(Default)]
+struct Host {
+    desks: Mutex<Vec<(String, Arc<Mutex<State>>)>>,
+    /// It stands behind a proxy with nothing running: every request
+    /// answers 502, as Tailscale serve does.
+    down: AtomicBool,
 }
 
 pub struct FakeDesk {
     pub url: String,
     pub state: Arc<Mutex<State>>,
+    host: Arc<Host>,
 }
 
 impl FakeDesk {
+    /// The one desk of a server.
     pub fn start(asks: Vec<Value>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let url = format!("http://{}", listener.local_addr().expect("its address"));
-        let state = Arc::new(Mutex::new(State {
-            asks,
-            ..Default::default()
-        }));
-        let shared = state.clone();
+        let server = format!("http://{}", listener.local_addr().expect("its address"));
+        let host = Arc::new(Host::default());
+        let shared = host.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                let state = shared.clone();
-                std::thread::spawn(move || serve(stream, &state));
+                let host = shared.clone();
+                std::thread::spawn(move || serve(stream, &host));
             }
         });
-        Self { url, state }
+        Self::on(&server, host, "test", asks)
+    }
+
+    fn on(server: &str, host: Arc<Host>, key: &str, asks: Vec<Value>) -> Self {
+        let state = Arc::new(Mutex::new(State {
+            name: key.into(),
+            asks,
+            ..Default::default()
+        }));
+        let its = (key.to_owned(), state.clone());
+        host.desks.lock().unwrap().push(its);
+        let url = format!("{server}/{key}");
+        Self { url, state, host }
+    }
+
+    /// Another desk of the same server, called `name`, of the project in
+    /// `repo`.
+    pub fn beside(&self, name: &str, repo: &str, asks: Vec<Value>) -> Self {
+        let (server, _) = self.url.rsplit_once('/').unwrap();
+        let desk = Self::on(server, self.host.clone(), &name.to_lowercase(), asks);
+        {
+            let mut state = desk.state.lock().unwrap();
+            (state.name, state.repo) = (name.into(), repo.into());
+        }
+        desk
+    }
+
+    /// Its server stops, behind a proxy that goes on.
+    pub fn goes_down(&self) {
+        self.host.down.store(true, Ordering::Relaxed);
     }
 
     /// A desk whose project declares a world, with a painting for each
     /// place.
     pub fn in_world(name: &str, asks: Vec<Value>) -> Self {
         let desk = Self::start(asks);
-        desk.state.lock().unwrap().world = Some(json!({
-            "name": name, "ground": "#0e1712", "raised": "#15211a", "line": "#25362a",
-            "ink": "#ede6d4", "dim": "#9eaa92", "display": ["No Such Type"], "light": "#f2b66a",
-            "paintings": ["tile", "band", "row1", "row2", "row3", "stage"],
-        }));
+        {
+            let mut state = desk.state.lock().unwrap();
+            state.name = name.into();
+            state.world = Some(json!({
+                "ground": "#0e1712", "raised": "#15211a", "line": "#25362a",
+                "ink": "#ede6d4", "dim": "#9eaa92", "display": ["No Such Type"], "light": "#f2b66a",
+                "paintings": ["tile", "band", "row1", "row2", "row3", "stage"],
+            }));
+        }
         desk
     }
 
@@ -83,16 +135,23 @@ impl FakeDesk {
         self
     }
 
+    /// Every write it took: its command and ask, and the rest of what it said.
     pub fn posts(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().posts.clone()
     }
 
-    /// Whether it keeps every POST waiting.
+    /// Whether `command` was sent and taken.
+    pub fn took(&self, command: &str) -> bool {
+        let posts = self.posts();
+        posts.iter().any(|(it, _)| it.starts_with(command))
+    }
+
+    /// Whether it keeps every write waiting.
     pub fn hold(&self, held: bool) {
         self.state.lock().unwrap().held = held;
     }
 
-    /// Every POST's path as it came, answered or not.
+    /// Every write as it came, answered or not.
     pub fn came(&self) -> Vec<String> {
         self.state.lock().unwrap().came.clone()
     }
@@ -101,23 +160,25 @@ impl FakeDesk {
     pub fn read(&self) -> usize {
         self.state.lock().unwrap().read
     }
-
-    /// How `/api/desks` names it: on this host at its port, from
-    /// `repo`.
-    pub fn listed(&self, name: &str, repo: &str) -> Value {
-        let port: u16 = self.url.rsplit(':').next().unwrap().parse().unwrap();
-        json!({"name": name, "port": port, "url": self.url, "repo": repo})
-    }
 }
 
-fn serve(mut stream: std::net::TcpStream, state: &Mutex<State>) {
+/// The id a file sent to a desk has in the answer being written.
+pub fn sent_file(name: &str, bytes: &[u8]) -> String {
+    format!("{}-{}-{name}", hash_of(bytes), bytes.len())
+}
+
+fn hash_of(mut bytes: &[u8]) -> String {
+    ahjo_desk_server::hash(&mut bytes, &mut std::io::sink()).unwrap()
+}
+
+fn serve(mut stream: std::net::TcpStream, host: &Host) {
     let mut reader = BufReader::new(stream.try_clone().expect("a stream"));
     let mut head = String::new();
     if reader.read_line(&mut head).is_err() {
         return;
     }
     let mut parts = head.split_whitespace();
-    let (method, path) = (
+    let (method, address) = (
         parts.next().unwrap_or("").to_string(),
         parts.next().unwrap_or("").to_string(),
     );
@@ -135,120 +196,294 @@ fn serve(mut stream: std::net::TcpStream, state: &Mutex<State>) {
     }
     let mut body = vec![0; length];
     let _ = reader.read_exact(&mut body);
-    let file = (state.lock().unwrap().files)
-        .get(path.rsplit('/').next().unwrap_or(""))
-        .cloned();
-    if let Some(file) = file.filter(|_| method == "GET") {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            file.len()
-        );
-        let _ = stream.write_all(&file);
-        return;
-    }
-    // Every picture, and its thumbnail, is the same plain one.
-    if method == "GET" && (path.starts_with("/media/") || path.starts_with("/thumb/")) {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            SLATE.len()
-        );
-        let _ = stream.write_all(SLATE);
-        return;
-    }
-    if method == "GET" && path.starts_with("/api/world/painting/") {
-        let (kind, bytes) = match path.contains("/loop") {
-            true => ("video/mp4", RAMP),
-            false => ("image/jpeg", PAINTING),
+    let (path, query) = address.split_once('?').unwrap_or((&address, ""));
+    let (status, kind, bytes) = if host.down.load(Ordering::Relaxed) {
+        (502, "text/plain", vec![])
+    } else if method == "GET" && path != "/api/health" {
+        shown(path, host)
+    } else {
+        let done = match path.strip_prefix("/api/call/") {
+            Some(command) => {
+                let asked = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                call(command, asked, host)
+            }
+            None if path == ATTACHED_PATH => {
+                let name = query.trim_start_matches("name=");
+                attach(name, &body, host)
+            }
+            None => Ok(json!({
+                "product": "desk", "instance": "test",
+                "version": env!("CARGO_PKG_VERSION"), "serves": "0.0.1",
+            })),
         };
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            bytes.len()
-        );
-        let _ = stream.write_all(bytes);
-        return;
-    }
-    if method == "POST" {
-        state.lock().unwrap().came.push(path.clone());
-        while state.lock().unwrap().held {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-    let (status, reply) = route(&method, &path, &body, state);
-    let bytes = reply.to_string();
+        let (status, reply) = match done {
+            Ok(reply) => (200, reply),
+            Err((code, message)) => (400, json!({"error": {"code": code, "message": message}})),
+        };
+        (status, "application/json", reply.to_string().into_bytes())
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{bytes}",
+        "HTTP/1.1 {status} Said\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         bytes.len()
     );
+    let _ = stream.write_all(&bytes);
 }
 
-fn route(method: &str, path: &str, body: &[u8], state: &Mutex<State>) -> (&'static str, Value) {
-    let mut s = state.lock().unwrap();
-    if s.down {
-        return ("502 Bad Gateway", json!({}));
+/// What it shows at `path`: a test's own file, or else the same plain
+/// picture for each, and a painting or a clip for a world's.
+fn shown(path: &str, host: &Host) -> (u16, &'static str, Vec<u8>) {
+    let (rest, last) = path.rsplit_once('/').unwrap_or_default();
+    let is_painting = rest.starts_with(PAINTING_PATH);
+    let within = if is_painting {
+        PAINTING_PATH
+    } else {
+        SHOWN_PATH
+    };
+    let its = rest
+        .strip_prefix(within)
+        .and_then(|its| its.split('/').nth(1));
+    let desk = its.and_then(|key| desk_at(host, key));
+    let own = desk.and_then(|desk| desk.lock().unwrap().files.get(last).cloned());
+    match own {
+        Some(own) => (200, "text/plain", own),
+        None if is_painting && last.starts_with("loop") => (200, "video/mp4", RAMP.to_vec()),
+        None if is_painting => (200, "image/jpeg", PAINTING.to_vec()),
+        None if its.is_some() || rest == ATTACHED_PATH => (200, "image/png", SLATE.to_vec()),
+        None => (404, "text/plain", vec![]),
     }
-    match (method, path) {
-        ("GET", "/api/asks") => {
+}
+
+fn desk_at(host: &Host, key: &str) -> Option<Arc<Mutex<State>>> {
+    let desks = host.desks.lock().unwrap();
+    let desk = desks.iter().find(|(its, _)| its == key);
+    desk.map(|(_, state)| state.clone())
+}
+
+type Refused = (&'static str, &'static str);
+
+/// A write to `desk` comes: its answer waits while the desk is held.
+fn comes(desk: &Mutex<State>, what: String, said: Value) -> Result<(), Refused> {
+    desk.lock().unwrap().came.push(what.clone());
+    while desk.lock().unwrap().held {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let mut desk = desk.lock().unwrap();
+    if desk.refuse {
+        return Err(("store_failed", "The desk's disk is full"));
+    }
+    desk.posts.push((what, said));
+    Ok(())
+}
+
+/// A file is sent to the server, which no desk of it is named with: the first
+/// keeps that it came.
+fn attach(name: &str, bytes: &[u8], host: &Host) -> Result<Value, Refused> {
+    let desk = host.desks.lock().unwrap()[0].1.clone();
+    let text = String::from_utf8_lossy(bytes);
+    comes(&desk, format!("attached {name}"), json!(text))?;
+    Ok(json!({"name": name, "hash": hash_of(bytes), "size": bytes.len()}))
+}
+
+fn call(command: &str, mut asked: Value, host: &Host) -> Result<Value, Refused> {
+    let key = asked["desk"].as_str().map(str::to_owned);
+    if command == "connection_list" {
+        return Ok(json!({"connections": []}));
+    }
+    if command == "desk_list" {
+        let desks = host.desks.lock().unwrap();
+        let line = |(key, state): &(String, Arc<Mutex<State>>)| {
+            let state = state.lock().unwrap();
+            json!({"key": key, "name": state.name, "prefix": "T", "repo": state.repo,
+                   "world": state.world})
+        };
+        let is_meant = |it: &&(String, _)| key.as_ref().is_none_or(|key| *key == it.0);
+        let lines: Vec<Value> = desks.iter().filter(is_meant).map(line).collect();
+        return Ok(json!({"desks": lines}));
+    }
+    let desk = key.and_then(|key| desk_at(host, &key));
+    let desk = desk.ok_or(("unknown_desk", "no such desk"))?;
+    let id = asked["id"].as_str().unwrap_or_default().to_owned();
+    match command {
+        "ask_sync" => {
+            let mut s = desk.lock().unwrap();
             s.read += 1;
-            ("200 OK", Value::Array(s.asks.clone()))
+            let asks: Vec<Value> = s.asks.iter().map(whole).collect();
+            return Ok(json!({"asks": asks, "change": 1, "started": "once"}));
         }
-        ("GET", "/api/desks") => ("200 OK", Value::Array(s.desks.clone())),
-        ("GET", "/api/world") => match &s.world {
-            Some(w) => ("200 OK", w.clone()),
-            None => ("404 Not Found", json!({"error": "not found"})),
-        },
-        ("POST", _) if s.refuse => (
-            "503 Service Unavailable",
-            json!({"error": "The desk is restarting"}),
-        ),
-        ("POST", p) if p.starts_with("/api/asks/") => {
-            let payload: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            s.posts.push((p.to_string(), payload.clone()));
-            let mut bits = p.trim_start_matches("/api/asks/").split('/');
-            let (id, action) = (bits.next().unwrap_or(""), bits.next().unwrap_or(""));
-            let Some(ask) = s.asks.iter_mut().find(|a| a["id"] == id) else {
-                return ("404 Not Found", json!({"error": "Unknown ask"}));
-            };
-            match action {
-                "files" => {
-                    return (
-                        "200 OK",
-                        json!({"id":"file-1", "name":"notes.txt", "path":"/file-1"}),
-                    );
-                }
-                "marks" => ask["marks"] = payload["marks"].clone(),
-                "answer" => {
-                    ask["answer"] = json!({
-                        "verdict": payload["verdict"],
-                        "options": payload["options"],
-                        "comment": payload["comment"],
-                        "at": "2026-11-23T10:00:00+00:00",
-                    });
-                    let closed = payload["verdict"] == "close work";
-                    ask["status"] = json!(if closed { "closed" } else { "answered" });
-                }
-                // Its check starts; a test says how it comes out.
-                "done" => ask["check"] = json!({"running": true}),
-                // As desk-whq: dropped, unanswered, his words kept.
-                "drop" => {
-                    ask["status"] = json!("dropped");
-                    ask["dropped"] = json!({
-                        "at": "2026-12-14T10:00:00+00:00",
-                        "comment": payload["comment"].as_str().unwrap_or(""),
-                    });
-                }
-                // The desk keeps the tie by name (desk-enl).
-                "session" => ask["session"] = payload["session"].clone(),
-                _ => return ("400 Bad Request", json!({"error": "Unknown action"})),
+        "stored_list" => return Ok(json!({"stored": [], "change": 0})),
+        // Its tests say when to read it again.
+        "desk_wait" => {
+            if asked["after"] == 1 {
+                std::thread::sleep(std::time::Duration::from_secs(20));
             }
-            let revision = ask["revision"].as_u64().unwrap_or(1) + 1;
-            ask["revision"] = json!(revision);
-            ("200 OK", ask.clone())
+            return Ok(json!({"change": 1, "stored": 0, "started": "once", "page": ""}));
         }
-        _ => ("404 Not Found", json!({"error": "not found"})),
+        "ask_show" => {}
+        "untold_list" => {
+            let s = desk.lock().unwrap();
+            let is_answered = |ask: &&Value| ask["status"] != "open";
+            let line = |ask: &Value| {
+                let telling = s.tellings.get(ask["id"].as_str()?)?;
+                Some(json!({
+                    "id": ask["id"], "round": ask["round"], "session": ask["session"],
+                    "tmux": whole(ask)["tmux"], "telling": telling.is, "why": telling.why,
+                    "claim": format!("try {}", telling.tries),
+                }))
+            };
+            let asks: Vec<Value> = s.asks.iter().filter(is_answered).filter_map(line).collect();
+            return Ok(json!({"asks": asks}));
+        }
+        "untold_take" => {
+            let mut s = desk.lock().unwrap();
+            let ask = s.asks.iter().find(|ask| ask["id"] == *id).map(whole);
+            let its = s.tellings.get_mut(&id).filter(|its| {
+                let again = asked["again"] == format!("try {}", its.tries);
+                its.is == "free" || (its.is == "unsure" && again)
+            });
+            let Some(its) = its else {
+                return Ok(json!({}));
+            };
+            its.is = "held".into();
+            its.tries += 1;
+            return Ok(json!({"ask": ask, "claim": format!("try {}", its.tries)}));
+        }
+        "untold_end" => {
+            let mut s = desk.lock().unwrap();
+            let Some(its) = s.tellings.get_mut(&id) else {
+                return Ok(json!({"ended": false}));
+            };
+            match asked["outcome"].as_str() {
+                Some("told") => drop(s.tellings.remove(&id)),
+                Some("unsure") => {
+                    its.is = "unsure".into();
+                    its.why = asked["why"].as_str().unwrap_or_default().into();
+                }
+                _ => its.is = "free".into(),
+            }
+            return Ok(json!({"ended": true}));
+        }
+        "ask_answer" | "ask_done" | "ask_end" | "ask_take" => {
+            let ids = asked["ids"][0].as_str().unwrap_or(&id).to_owned();
+            let said = asked.as_object_mut().unwrap();
+            for name in ["desk", "id", "ids"] {
+                said.remove(name);
+            }
+            comes(&desk, format!("{command} {ids}"), asked.clone())?;
+            return write(&mut desk.lock().unwrap(), command, &ids, &asked);
+        }
+        _ => return Err(("unknown_command", "the stand-in has no such command")),
+    }
+    let s = desk.lock().unwrap();
+    let ask = s.asks.iter().find(|ask| ask["id"] == *id);
+    ask.map(whole).ok_or(("unknown_ask", "Unknown ask"))
+}
+
+/// Does what `command` says to the ask `id`.
+fn write(s: &mut State, command: &str, id: &str, said: &Value) -> Result<Value, Refused> {
+    let ask = s.asks.iter_mut().find(|ask| ask["id"] == id);
+    let ask = ask.ok_or(("unknown_ask", "Unknown ask"))?;
+    if said["to_tell"] == true && ask["session"].as_str().is_some_and(|it| !it.is_empty()) {
+        let free = Telling {
+            is: "free".into(),
+            ..Default::default()
+        };
+        s.tellings.insert(id.to_owned(), free);
+    }
+    match command {
+        "ask_answer" => {
+            if said["marks"].is_array() {
+                ask["marks"] = said["marks"].clone();
+            }
+            ask["answer"] = said.clone();
+            ask["answer"]["at"] = json!("2026-11-23T10:00:00+00:00");
+            let closed = said["verdict"] == "close work";
+            ask["status"] = json!(if closed { "closed" } else { "answered" });
+        }
+        // Its check starts; a test says how it comes out.
+        "ask_done" => ask["check"] = json!({"running": true}),
+        // Dropped, unanswered, his words kept (desk-whq).
+        "ask_end" => {
+            ask["status"] = json!("dropped");
+            ask["dropped"] = json!({
+                "at": "2026-12-14T10:00:00+00:00",
+                "comment": said["comment"].as_str().unwrap_or(""),
+            });
+        }
+        // The desk keeps the tie by name (desk-enl).
+        _ => ask["session"] = said["session"].clone(),
+    }
+    let revision = ask["revision"].as_u64().unwrap_or(1) + 1;
+    ask["revision"] = json!(revision);
+    match command {
+        "ask_take" => Ok(json!({"asks": []})),
+        _ => Ok(whole(ask)),
+    }
+}
+
+/// Gives what `it` lacks its value of `empty`.
+fn fill(it: &mut Value, empty: Value) {
+    if let (Value::Object(it), Value::Object(empty)) = (it, empty) {
+        for (name, empty) in empty {
+            let held = it.entry(name).or_insert(Value::Null);
+            if held.is_null() {
+                *held = empty;
+            }
+        }
+    }
+}
+
+fn each<'a>(it: &'a mut Value, list: &str) -> impl Iterator<Item = &'a mut Value> {
+    let list = it.get_mut(list).and_then(Value::as_array_mut);
+    list.into_iter().flatten()
+}
+
+/// A test's ask as the server sends it: with all that a test left out.
+fn whole(ask: &Value) -> Value {
+    let mut ask = ask.clone();
+    fill(&mut ask, json!({"revision": 1, "history": []}));
+    let bead = ask["bead"].clone();
+    for old in each(&mut ask, "history") {
+        whole_round(old);
+        fill(old, json!({"bead": bead}));
+    }
+    whole_round(&mut ask);
+    ask
+}
+
+fn whole_round(it: &mut Value) {
+    let choices = |it: &mut Value| {
+        for option in each(it, "options") {
+            fill(option, json!({"why": "", "media": []}));
+        }
+    };
+    fill(
+        it,
+        json!({
+            "round": 1, "status": "open", "kind": "look", "title": "", "question": "",
+            "recommend": "", "project": "", "asked_by": "", "media": [], "options": [],
+            "marks": [], "comments": [], "created_at": "", "updated_at": "",
+        }),
+    );
+    choices(it);
+    for question in each(it, "questions") {
+        fill(
+            question,
+            json!({"question": "", "recommend": "", "media": [], "options": []}),
+        );
+        choices(question);
+    }
+    for comment in each(it, "comments") {
+        fill(comment, json!({"is_user": false}));
+    }
+    if it["tmux"].is_object() {
+        fill(&mut it["tmux"], json!({"socket": "", "pane": ""}));
+    }
+    if it["answer"].is_object() {
+        fill(
+            &mut it["answer"],
+            json!({"by": "WisQi", "options": [], "comment": ""}),
+        );
     }
 }
 
@@ -388,7 +623,8 @@ pub fn open_told<'a>(
     open_with(&[("Test", desk)], Some(node), dir, true, cx)
 }
 
-fn open_with<'a>(
+/// The Desk on `desks`, telling sessions through `node` if there is one.
+pub fn open_with<'a>(
     desks: &[(&str, &FakeDesk)],
     node: Option<&FakeNode>,
     dir: &std::path::Path,

@@ -79,7 +79,6 @@ mod job;
 mod media;
 mod paintings;
 mod pictures;
-mod records;
 mod settings;
 mod stored;
 mod wire;
@@ -101,7 +100,7 @@ use ahjo_desk_contract::{
     PagesRewritten, ReadBy, Round, Status, Target, Undelivered, UntoldEnd, UntoldEnded, UntoldList,
     UntoldListed, UntoldTake, UntoldTaken, Verdict, WorkShow,
 };
-pub use ahjo_desk_engine::{Backed, Copies, Imported, Lack, Old, hash};
+pub use ahjo_desk_engine::{Backed, Lack, hash};
 use ahjo_desk_engine::{DraftAnswer, Store};
 use ahjo_node_kit::{AgentTools, Area, BoxFuture, Built, Command, Effect, Listing, Setup};
 use axum::Router;
@@ -112,7 +111,6 @@ use tokio::task::JoinSet;
 use backup::Backups;
 use deliver::Deliveries;
 use media::Media;
-pub use records::Records;
 use settings::Settings;
 use work::Works;
 
@@ -205,7 +203,10 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     let store = Arc::new(Store::open(&setup.dir, settings.desks())?);
     let media = Arc::new(Media {
         store: store.clone(),
-        copies: Arc::new(Copies::open(&setup.dir, settings.media.clone())?),
+        copies: Arc::new(ahjo_desk_engine::Copies::open(
+            &setup.dir,
+            settings.media.clone(),
+        )?),
         small: setup.dir.join("small"),
         came: Notify::default(),
         waiting: Mutex::default(),

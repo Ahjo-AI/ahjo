@@ -14,14 +14,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use ahjo_desk_model::{
-    Answer, Ask, AskFound, COMMAND_LINE, Comment, Draft, Dropped, JobCheck, Links, Mark, Posted,
-    Round, Status, Tmux,
+    Answer, Ask, AskFound, COMMAND_LINE, Comment, Copied, Draft, Dropped, JobCheck, Links, Mark,
+    Posted, Round, Status, Tmux,
 };
 
 use crate::deliveries::{queue, queue_telling};
 use crate::draft::{Around, TEXT, bad, check_session, text};
 use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over, check_is_open};
-use crate::old::Came;
 use crate::stored;
 
 /// The file in the data folder that holds the records.
@@ -687,7 +686,7 @@ fn end_checks(tx: &Transaction) -> Result<(), Error> {
 }
 
 /// What is said of a check that ran when the desk stopped.
-pub(crate) fn stopped_check() -> JobCheck {
+fn stopped_check() -> JobCheck {
     JobCheck {
         summary: "The check did not finish: the desk stopped while it ran. Say Done again.".into(),
         ..JobCheck::default()
@@ -695,7 +694,7 @@ pub(crate) fn stopped_check() -> JobCheck {
 }
 
 /// The number of a desk's next ask.
-pub(crate) fn next_number(db: &Connection, desk_id: i64, desk: &Desk) -> Result<i64, Error> {
+fn next_number(db: &Connection, desk_id: i64, desk: &Desk) -> Result<i64, Error> {
     db.query_row(
         "SELECT max(coalesce(max(number) + 1, ?2), ?2, \
              coalesce((SELECT next FROM imported WHERE desk = ?1), ?2)) FROM ask WHERE desk = ?1",
@@ -845,7 +844,7 @@ pub(crate) fn read(
 
 /// The number in `id` when it is one of the desk's: its prefix, then a
 /// number that does not start with 0.
-pub(crate) fn number(desk: &Desk, id: &str) -> Result<i64, Error> {
+fn number(desk: &Desk, id: &str) -> Result<i64, Error> {
     id.strip_prefix(&desk.prefix)
         .filter(|digits| !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
@@ -890,10 +889,21 @@ impl Record {
 
 /// What a record of another session taking an ask holds.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Taken {
+struct Taken {
     pub session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmux: Option<Tmux>,
+}
+
+/// What a record of an ask holds that came from the program before Ahjo Desk,
+/// which kept each desk in one file. Beside it is the ask as it was there,
+/// whole, which nothing reads.
+#[derive(Deserialize)]
+pub(crate) struct Came {
+    /// Oldest first.
+    pub rounds: Vec<Round>,
+    /// The files that came with its answers, by what each was called there.
+    pub files: BTreeMap<String, Copied>,
 }
 
 /// An ask as its records are read, in order.

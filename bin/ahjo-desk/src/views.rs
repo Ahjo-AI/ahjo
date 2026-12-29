@@ -1970,14 +1970,14 @@ impl DeskApp {
 
     fn file_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let draft = self.draft();
-        let (at, ask) = self.current.as_ref()?;
+        let (at, _) = self.current.as_ref()?;
         let t = theme(cx).clone();
         let mut list = pane::scroll("answer-file-list")
             .w(px(tokens::MENU_W))
             .max_h(px(5. * tokens::SEND_H))
             .p(px(GAP_SMALL));
         for id in &draft.attachments {
-            let url = crate::desk::attachment_url(&self.desks.get(*at)?.place.url, ask, id);
+            let url = crate::desk::attachment_url(&self.desks.get(*at)?.place.url, id);
             let given = draft.file_names.get(id).cloned();
             let name = given
                 .or_else(|| crate::desk::attached_name(id))
@@ -2036,7 +2036,7 @@ impl DeskApp {
         let mut strip = div().flex().flex_wrap().gap(px(GAP_SMALL));
         for file in files {
             let id = &file.id;
-            let url = crate::desk::attachment_url(&self.desks[desk].place.url, &round.id, id);
+            let url = crate::desk::attachment_url(&self.desks[desk].place.url, id);
             strip = strip.child(
                 div()
                     .id(SharedString::from(format!("sent-{}-{id}", round.id)))
@@ -2047,7 +2047,7 @@ impl DeskApp {
                         "Open it whole in the browser"
                     }))
                     .on_click(move |_, _, cx| cx.open_url(&url))
-                    .child(self.pasted_thumb(t, desk, &round.id, id, file.name.as_ref(), cx)),
+                    .child(self.pasted_thumb(t, desk, id, file.name.as_ref(), cx)),
             );
         }
         Some(strip)
@@ -2057,7 +2057,6 @@ impl DeskApp {
         &mut self,
         t: &Theme,
         desk: usize,
-        ask: &str,
         id: &str,
         name: Option<&String>,
         cx: &mut Context<Self>,
@@ -2078,7 +2077,7 @@ impl DeskApp {
                 .max_w(px(h * 4.))
                 .child(div().truncate().child(name.clone()));
         }
-        match self.pasted_picture(desk, ask, id, cx) {
+        match self.pasted_picture(desk, id, cx) {
             Some(crate::app::Pic::Ready {
                 image, w, h: ih, ..
             }) => {

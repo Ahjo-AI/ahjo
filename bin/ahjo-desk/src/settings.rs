@@ -257,7 +257,7 @@ impl DeskApp {
 
     /// What each desk server is connected to, working or not, each turned
     /// on or off there: the switch is the server's, the same from every
-    /// machine. None for the program before Ahjo Desk.
+    /// machine. None until one was read.
     fn connections_kept(&self, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let mut list = div().flex().flex_col();
         let is_one = self.connections.iter().count() == 1;

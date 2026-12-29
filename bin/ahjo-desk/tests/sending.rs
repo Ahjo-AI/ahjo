@@ -133,11 +133,11 @@ fn answers_reach_the_desk_in_the_order_he_gave_them(cx: &mut gpui::TestAppContex
         .advance_clock(Duration::from_millis(tokens::UNDO_MS + 200));
     cx.run_until_parked();
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(desk.came(), ["/api/asks/AH1/answer"], "one at a time");
+    assert_eq!(desk.came(), ["ask_answer AH1"], "one at a time");
     desk.hold(false);
     until(cx, "all three", |_| desk.posts().len() == 3);
-    let said = ["AH1/answer", "AH2/answer", "AH3/drop"];
-    assert_eq!(desk.came(), said.map(|to| format!("/api/asks/{to}")));
+    let said = ["ask_answer AH1", "ask_answer AH2", "ask_end AH3"];
+    assert_eq!(desk.came(), said);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -368,7 +368,7 @@ fn a_refused_answer_is_on_its_row_and_he_stays_where_he_is(cx: &mut gpui::TestAp
     assert_eq!(front(&app, cx).as_deref(), Some("AH2"), "he stays");
     app.read_with(cx, |a, _| {
         let why = a.refusal(0, a.ask(&(0, "AH1".into())).unwrap()).unwrap();
-        assert!(why.starts_with("Not sent · ") && why.contains("restarting"));
+        assert!(why.starts_with("Not sent · ") && why.contains("disk is full"));
     });
     // Whole again when he opens it, and sent the same way.
     app.update(cx, |a, cx| a.open(Some((0, "AH1".into())), cx));
@@ -469,7 +469,7 @@ fn the_last_failed_check_is_not_taken_for_the_one_he_started(cx: &mut gpui::Test
             check.is_some_and(|check| check.running)
         })
     });
-    assert_eq!(desk.came(), ["/api/asks/AH1/done"]);
+    assert_eq!(desk.came(), ["ask_done AH1"]);
     {
         let ask = &mut desk.state.lock().unwrap().asks[0];
         ask["check"] = serde_json::json!({"ok": true, "summary": "1 lamp"});

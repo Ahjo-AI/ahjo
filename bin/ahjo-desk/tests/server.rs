@@ -89,6 +89,11 @@ fn a_homes_desks_are_found_and_answered_from_its_address(cx: &mut gpui::TestAppC
             a.queue().len() == 3 && names.len() == 2
         })
     });
+    // The address itself is no desk, on or off.
+    app.read_with(cx, |a, _| {
+        let urls: Vec<&str> = a.desks.iter().map(|d| &*d.place.url).collect();
+        assert_eq!(urls.len(), 2, "{urls:?}");
+    });
     let boats = app.read_with(cx, |a, _| {
         a.desks.iter().position(|d| d.name() == "Boats").unwrap()
     });
@@ -112,7 +117,7 @@ fn a_homes_desks_are_found_and_answered_from_its_address(cx: &mut gpui::TestAppC
     });
     let url = app.read_with(cx, |a, _| {
         let (draft, at) = (a.draft(), a.current.clone().unwrap());
-        desk::attachment_url(&a.desks[at.0].place.url, &at.1, &draft.attachments[0])
+        desk::attachment_url(&a.desks[at.0].place.url, &draft.attachments[0])
     });
     let sent = desk::runtime().block_on(desk::media(url)).unwrap();
     assert_eq!(sent, b"close grain");

@@ -45,7 +45,7 @@ skills/change-ahjo/try-windows <commit> --page 'sessions --session agent' \
 It builds the commit's node (in `~/.cache/ahjo-dev/try`) and Windows apps
 (in `C:\Users\pertt\ahjo-try`), never the deploy builds, starts a scratch
 node on a free port from 7350 with its own tmux server (sessions `shell`,
-`agent`, `build`, `protos`), files and brain, and a fake desk, then Swarm, Desk and
+`agent`, `build`, `protos`), files and brain, and a Desk server of its own, then Swarm, Desk and
 Brain on the user's desktop with settings, logs and caches in a scratch
 `%APPDATA%` and `%LOCALAPPDATA%` (their theme and size are copied, nothing of
 theirs is written). Each `--page` is what `ahjo view open` takes, a `--path`
@@ -86,13 +86,13 @@ A step that starts with `desk` or `brain` runs in that app instead
 (`shot <name>` then saves `desk-<name>.png`). A click lands in the deepest
 window under its pixel, so a click on a web view's page reaches the page,
 and `eval <script>` reads a value back from the app's web page through its
-DevTools port, printed and kept in `eval.txt`. The fake desk opens on a
-choice (`try-pick`) and publishes an HTML page (`try-page`): open it from
+DevTools port, printed and kept in `eval.txt`. The Desk lists its
+asks newest first and has an HTML page (T3): open it from
 the list, then Comment, then a mark on its heading (the pixels are for the
 default size):
 
 ```sh
-skills/change-ahjo/try-windows <commit> --app desk --step 'desk click 157 265' --step 'desk wait 3' \
+skills/change-ahjo/try-windows <commit> --app desk --step 'desk click 157 540' --step 'desk wait 3' \
   --step 'desk eval document.title' --step 'desk click 907 53' --step 'desk click 1010 133' \
   --step 'desk shot marked' --step "desk eval document.querySelectorAll('[data-desk-mark]').length"
 ```

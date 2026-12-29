@@ -14,7 +14,7 @@ use std::time::Duration;
 use ahjo_app_kit::Error;
 use ahjo_app_kit::connection::{ConnectionEdit, ConnectionList, ConnectionListed};
 use ahjo_app_kit::link::http;
-use ahjo_app_kit::link::server::{NOT_ONE, refused};
+use ahjo_app_kit::link::server::refused;
 use ahjo_desk_contract as wire;
 use ahjo_desk_contract::TypedCommand;
 use serde::{Deserialize, Serialize};
@@ -40,8 +40,7 @@ pub struct At<'a> {
 }
 
 impl<'a> At<'a> {
-    /// What `url` names, if it names a desk of such a server: the program
-    /// before Ahjo Desk had a server for each desk, at no path.
+    /// The desk `url` names, if it does: a server's own address has no path.
     pub fn of(url: &'a str) -> Option<At<'a>> {
         let url = url.trim_end_matches('/');
         let start = url.find("://").map_or(0, |at| at + 3);
@@ -393,19 +392,15 @@ impl<'a> At<'a> {
     }
 }
 
-/// The desks of the server at `server`; none when no such server is there.
-pub async fn desks(server: &str) -> Result<Option<Vec<Listed>>, Error> {
-    if (DESK.greet(server).await).is_err_and(|e| e.code == NOT_ONE) {
-        return Ok(None);
-    }
+/// The desks of the server at `server`.
+pub async fn desks(server: &str) -> Result<Vec<Listed>, Error> {
     let listed = call(server, &wire::DeskList { desk: None }).await?;
     let desks = listed.desks.into_iter().map(|desk| Listed {
         url: format!("{server}/{}", desk.key),
         name: desk.name,
-        port: 0,
         repo: desk.repo.unwrap_or_default(),
     });
-    Ok(Some(desks.collect()))
+    Ok(desks.collect())
 }
 
 pub async fn connections(server: &str) -> Result<Vec<ConnectionListed>, Error> {

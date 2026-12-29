@@ -913,3 +913,50 @@ fn a_stored_answer_outlives_its_round_and_its_ask() {
     assert!(why(&store).contains("withdrawn"));
     assert_eq!(why(&open(dir.path())), why(&store));
 }
+
+/// An ask that came from the program before Ahjo Desk is one record, with its
+/// rounds as they were. Its numbers and changes go on from there.
+#[test]
+fn an_ask_from_the_program_before_reads_and_goes_on() {
+    let folder = tempfile::tempdir().unwrap();
+    drop(open(folder.path()));
+    let old = |round: i64, status: &str| {
+        serde_json::json!({
+            "round": round, "status": status, "kind": "look", "title": format!("Take {round}"),
+            "question": "Lit?", "recommend": "", "project": "", "asked_by": "kim", "media": [],
+            "options": [], "comments": [], "marks": [], "answer": null,
+            "created_at": "2026-01-02T03:04:00.000+00:00",
+            "updated_at": "2026-01-02T03:04:00.000+00:00",
+        })
+    };
+    let came = serde_json::json!({
+        "rounds": [old(1, "answered"), old(2, "open")], "files": {}, "was": {"mood": "calm"},
+    });
+    let db = rusqlite::Connection::open(folder.path().join("desk.sqlite")).unwrap();
+    let lamps = "SELECT id FROM desk WHERE key = 'lamps'";
+    let lamps: i64 = db.query_row(lamps, [], |row| row.get(0)).unwrap();
+    db.execute(
+        "INSERT INTO imported (desk, source, next, change, rest) VALUES (?1, '', 12, 14, '{}')",
+        [lamps],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO ask (desk, number, bead) VALUES (?1, 5, 'lamps-1')",
+        [lamps],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO record (desk, change, ask, round, kind, at, content) \
+         SELECT desk, 7, id, 2, 'imported', '2026-01-02T03:04:00.000+00:00', ?1 FROM ask",
+        [came.to_string()],
+    )
+    .unwrap();
+    drop(db);
+
+    let store = open(folder.path());
+    let ask = store.ask("lamps", "L5").unwrap();
+    assert_eq!((&*ask.now.posted.title, ask.history.len()), ("Take 2", 1));
+    assert_eq!(ask.revision, 7);
+    let next = store.post("lamps", draft("Next?"), None).unwrap();
+    assert_eq!((&*next.id, next.revision), ("L12", 15));
+}

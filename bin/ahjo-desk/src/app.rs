@@ -125,8 +125,8 @@ type Whereto = (desk::Live, Vec<desk::Project>, Vec<String>);
 
 /// How a session is told of an answer.
 struct Way {
-    /// The desk that keeps the telling until it is done, if it does.
-    kept: Option<String>,
+    /// The desk, which keeps the telling until it is done.
+    desk: String,
     /// He said to tell it again, though the session may have heard.
     again: Option<Doubt>,
     config: desk::Config,
@@ -2620,7 +2620,7 @@ impl DeskApp {
         let base = self.desks[d].place.url.clone();
         let known: Vec<String> = (self.desks.iter().map(|d| d.place.url.clone())).collect();
         let known: Vec<&str> = known.iter().map(String::as_str).collect();
-        let mut found = desk::siblings(&base, listed, &known).into_iter();
+        let mut found = desk::siblings(listed, &known).into_iter();
         let Some(first) = found.next() else {
             if listed.is_empty() {
                 let none = Error::new("no_desks", format!("the server at {base} has no desk yet"));
@@ -2793,7 +2793,7 @@ impl DeskApp {
         if self.draft().attachments.len() + self.uploading() + pasted.len() > 20 {
             return self.fail("An answer can have up to 20 files", cx);
         }
-        let (base, id, _) = draft.clone();
+        let (base, _, _) = draft.clone();
         *self.uploading.entry(draft.clone()).or_default() += pasted.len();
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2803,9 +2803,7 @@ impl DeskApp {
                     .spawn(async move { p.ready() })
                     .await;
                 let got = match ready {
-                    Ok((bytes, name)) => {
-                        desk::off(desk::attach(base.clone(), id.clone(), bytes, name)).await
-                    }
+                    Ok((bytes, name)) => desk::off(desk::attach(base.clone(), bytes, name)).await,
                     Err(e) => Err(e),
                 };
                 let _ = this.update(cx, |app, cx| {
@@ -2862,16 +2860,15 @@ impl DeskApp {
         cx.notify();
     }
 
-    /// A picture he pasted into an answer to ask `ask` on desk `desk`, as
-    /// it stands, fetched when not yet asked for.
+    /// A picture he pasted into an answer on desk `desk`, as it stands,
+    /// fetched when not yet asked for.
     pub fn pasted_picture(
         &mut self,
         desk: usize,
-        ask: &str,
         id: &str,
         cx: &mut Context<Self>,
     ) -> Option<&Pic> {
-        let key = desk::attachment_url(&self.desks.get(desk)?.place.url, ask, id);
+        let key = desk::attachment_url(&self.desks.get(desk)?.place.url, id);
         if !self.pictures.contains_key(&key) {
             self.pictures.insert(key.clone(), Pic::Loading);
             self.picture_order.push_back(key.clone());
@@ -3443,7 +3440,7 @@ impl DeskApp {
     /// quit is as one that is gone. `quit`: see [`Self::where_to`], for the
     /// first look alone, as an agent may be started there while the note waits.
     /// `again`: he said to tell it once more, though it may have heard. Then its
-    /// name is not enough, as another may bear it by now. A desk that keeps the telling is asked for it just before the note
+    /// name is not enough, as another may bear it by now. The desk keeps the telling, and is asked for it just before the note
     /// goes, and told what came of it: until then it is any app's to tell.
     fn tell_to(
         &mut self,
@@ -3460,9 +3457,8 @@ impl DeskApp {
             return;
         }
         self.withdraw_offer(|offered| *offered == at, cx);
-        let is_kept = desk::keeps_tellings(&url);
         let mut way = Way {
-            kept: is_kept.then_some(url),
+            desk: url,
             again,
             config: self.config.clone(),
             to,
@@ -3551,10 +3547,10 @@ impl DeskApp {
                 match tried {
                     // Another answer may have taken the place of this one, and
                     // another app may end before it has told it.
-                    Tried::Told | Tried::Elsewhere if is_kept => app.tell_elsewhere(d, cx),
+                    Tried::Told | Tried::Elsewhere => app.tell_elsewhere(d, cx),
                     Tried::Gone(found, doubt) => {
                         let doubt = doubt.or(way.again);
-                        app.offer_if_he_may(d, &ask, is_kept, cx, |app, cx| {
+                        app.offer_if_he_may(d, &ask, cx, |app, cx| {
                             app.offer(d, &ask, &found, doubt, cx);
                         });
                     }
@@ -3573,7 +3569,7 @@ impl DeskApp {
                             doubt.why.push_str(and);
                             doubt.why.push_str(&e.message);
                         }
-                        app.offer_if_he_may(d, &ask, is_kept, cx, |app, cx| {
+                        app.offer_if_he_may(d, &ask, cx, |app, cx| {
                             app.offer_again(d, &ask, to, is_told, doubt, cx);
                         });
                     }
@@ -3584,18 +3580,17 @@ impl DeskApp {
         .detach();
     }
 
-    /// Makes an offer for his answer to `ask` now, unless its desk keeps the
-    /// telling and he cannot be asked yet: [`Self::tell_untold`] does so then.
+    /// Makes an offer for his answer to `ask` now, unless he cannot be asked
+    /// yet: [`Self::tell_untold`] does so then.
     fn offer_if_he_may(
         &mut self,
         d: usize,
         ask: &Ask,
-        is_kept: bool,
         cx: &mut Context<Self>,
         offer: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
         let at: DraftKey = (self.desks[d].place.url.clone(), ask.id.clone(), ask.round);
-        if !is_kept || self.may_offer_or_waits(&(d, ask.id.clone()), &at, cx) {
+        if self.may_offer_or_waits(&(d, ask.id.clone()), &at, cx) {
             offer(self, cx);
         }
     }
@@ -3615,10 +3610,6 @@ impl DeskApp {
         let why = &doubt.why;
         let words = format!("{id} is answered, but {session} {is_told}: {why}");
         let status = Status::failure(words);
-        // The program before Ahjo Desk's server keeps nothing to tell again.
-        if !desk::keeps_tellings(&self.desks[d].place.url) {
-            return self.make_offer(d, ask, status, cx);
-        }
         let (me, again) = (cx.weak_entity(), ask.clone());
         let status = status.action("Tell again", move |_, cx| {
             let (to, doubt) = (to.clone(), doubt.clone());
@@ -3630,12 +3621,9 @@ impl DeskApp {
     }
 
     /// Shows him the offer `status` for his answer to `ask`: until its desk
-    /// has it told, when it keeps that, or else until he has read it.
+    /// has it told.
     fn make_offer(&mut self, d: usize, ask: &Ask, status: Status, cx: &mut Context<Self>) {
         let at: DraftKey = (self.desks[d].place.url.clone(), ask.id.clone(), ask.round);
-        if !desk::keeps_tellings(&at.0) {
-            return self.say(status, cx);
-        }
         let me = cx.weak_entity();
         let its = at.clone();
         let status = status.on_close(move |_, cx| {
@@ -3697,38 +3685,28 @@ impl DeskApp {
         let Some(session) = session else {
             return whereto(quit.to_vec()).await;
         };
-        let taken = match &way.kept {
-            Some(desk) => {
-                let again = way.again.as_ref().map(|doubt| doubt.claim.clone());
-                let (desk, id) = (desk.clone(), ask.id.clone());
-                match desk::off(desk::take_telling(desk, id, ask.round, again)).await {
-                    Ok(Some(taken)) => Some(taken),
-                    Ok(None) => return Tried::Elsewhere,
-                    Err(e) => return Tried::DeskAway(e),
-                }
-            }
-            None => None,
+        let again = way.again.as_ref().map(|doubt| doubt.claim.clone());
+        let (desk, id) = (way.desk.clone(), ask.id.clone());
+        let taken = match desk::off(desk::take_telling(desk, id, ask.round, again)).await {
+            Ok(Some(taken)) => taken,
+            Ok(None) => return Tried::Elsewhere,
+            Err(e) => return Tried::DeskAway(e),
         };
-        if let Some(taken) = &taken {
-            let now = (taken.ask.session.clone(), taken.ask.tmux.clone());
-            // What it is called now stays: it is what he knows it by.
-            let called = std::mem::replace(ask, taken.ask.clone()).session;
-            if now != asked_by {
-                let error = Error::new(desk::UNLISTED, "the ask is another session's now");
-                Self::end_telling(taken, Err(error)).await;
-                return Tried::Moved;
-            }
-            ask.session = called;
+        let now = (taken.ask.session.clone(), taken.ask.tmux.clone());
+        // What it is called now stays: it is what he knows it by.
+        let called = std::mem::replace(ask, taken.ask.clone()).session;
+        if now != asked_by {
+            let error = Error::new(desk::UNLISTED, "the ask is another session's now");
+            Self::end_telling(&taken, Err(error)).await;
+            return Tried::Moved;
         }
+        ask.session = called;
         let note = desk::note(&way.config, ask);
         let created = seen.as_ref().map_or(0, |it| it.created);
         let once = desk::once(ask, &session, created, &note);
         let sent = desk::tell(node.clone(), session.clone(), note, Some(once));
         let sent = desk::off(sent).await;
-        let stood = match &taken {
-            Some(taken) => Self::end_telling(taken, sent.clone()).await,
-            None => true,
-        };
+        let stood = Self::end_telling(&taken, sent.clone()).await;
         let error = match sent {
             Ok(()) => return Tried::Told,
             // What failed is not to be told any more: what is now, the desk says.
@@ -3761,7 +3739,7 @@ impl DeskApp {
         });
         let doubt = Doubt {
             why: error.message.clone(),
-            claim: taken.map(|taken| taken.claim).unwrap_or_default(),
+            claim: taken.claim,
             is_said: desk::may_have_arrived(&error),
         };
         let unsaid = match looked.await {
@@ -4040,7 +4018,6 @@ impl DeskApp {
         if self.handed.contains(&answer) || !self.handing.insert(key.clone()) {
             return;
         }
-        let is_kept = desk::keeps_tellings(&answer.0);
         self.withdraw_offer(|offered| *offered == answer, cx);
         let node = self.config.node();
         let doing = match &to {
@@ -4060,35 +4037,26 @@ impl DeskApp {
             let base = desk.url.clone();
             // The desk keeps the telling still: it is taken first, so that nobody
             // else tells it too. He said to, whoever may have heard until then.
-            let taken = match is_kept {
-                true => {
-                    let again = doubt.as_ref().map(|doubt| doubt.claim.clone());
-                    let take = desk::take_telling(base.clone(), id.clone(), ask.round, again);
-                    match desk::off(take).await {
-                        Ok(Some(taken)) => Ok(Some(taken)),
-                        Ok(None) => Err(None),
-                        Err(e) => Err(Some(e)),
-                    }
-                }
-                false => Ok(None),
-            };
-            let (taken, ask) = match taken {
-                Ok(Some(taken)) => (Some(taken.clone()), Ok(taken.ask)),
-                Ok(None) => (None, Ok(ask.clone())),
-                Err(why) => (None, Err(why)),
+            let again = doubt.as_ref().map(|doubt| doubt.claim.clone());
+            let take = desk::take_telling(base.clone(), id.clone(), ask.round, again);
+            let taken = match desk::off(take).await {
+                Ok(Some(taken)) => Ok(taken),
+                Ok(None) => Err(None),
+                Err(e) => Err(Some(e)),
             };
             let brief = this.update(cx, |app, cx| {
-                match ask {
+                match taken {
                     // A fresh session takes a brief of lines; a running one a
                     // note on one.
-                    Ok(ask) => {
+                    Ok(taken) => {
+                        let ask = &taken.ask;
                         let brief = match &to {
                             Handing::Owner(_) => {
-                                desk::handover_note(&app.config, &ask, &ask.session)
+                                desk::handover_note(&app.config, ask, &ask.session)
                             }
-                            Handing::Start(..) => desk::handover(&app.config, &ask, &ask.session),
+                            Handing::Start(..) => desk::handover(&app.config, ask, &ask.session),
                         };
-                        Some((brief, ask))
+                        Some((brief, taken))
                     }
                     Err(why) => {
                         app.handing.remove(&key);
@@ -4110,9 +4078,10 @@ impl DeskApp {
                     }
                 }
             });
-            let Ok(Some((brief, ask))) = brief else {
+            let Ok(Some((brief, taken))) = brief else {
                 return;
             };
+            let ask = taken.ask.clone();
             let (again, asked) = (to.clone(), ask.clone());
             let (sent, doubt, stood) = desk::off(async move {
                 let whom = match &to {
@@ -4122,16 +4091,13 @@ impl DeskApp {
                 let sent = Self::hand_to(node, &desk.url, to, &ask, brief).await;
                 // What the desk makes of it, which the next try goes on from.
                 let ended = ended(&sent, &whom, doubt.as_ref());
-                let (mut stood, mut doubt) = (true, None);
-                if let Some(taken) = taken {
-                    stood = taken.end(&ended).await;
-                    let unsure = ended.err().filter(|e| desk::outcome(e) == desk::Outcome::Unsure);
-                    doubt = unsure.map(|e| Doubt {
-                        why: e.message,
-                        claim: taken.claim,
-                        is_said: true,
-                    });
-                }
+                let stood = taken.end(&ended).await;
+                let unsure = ended.err().filter(|e| desk::outcome(e) == desk::Outcome::Unsure);
+                let doubt = unsure.map(|e| Doubt {
+                    why: e.message,
+                    claim: taken.claim,
+                    is_said: true,
+                });
                 let done = match sent {
                     Ok(session) => {
                         let tied = desk::tie(base, id, session.clone()).await;
@@ -4580,26 +4546,25 @@ impl DeskApp {
         cx.notify();
     }
 
-    /// Adds the desks the configured ones name (`/api/desks`) on the same
-    /// host, so naming one desk finds the rest.
+    /// Adds the other desks of the servers the configured ones are on, so
+    /// naming one desk finds the rest. An address that names only a server
+    /// is spread when it is read.
     fn discover(&mut self, cx: &mut Context<Self>) {
-        let given: Vec<String> = self.desks.iter().map(|d| d.place.url.clone()).collect();
+        let given: Vec<String> = (self.desks.iter().map(|d| d.place.url.clone()))
+            .filter(|url| desk::server(url).is_some())
+            .collect();
         for base in given {
             cx.spawn(async move |this, cx| {
                 let got = desk::off(desk::desks(base.clone())).await;
                 let Ok(found) = got else {
-                    // An older desk has no list: the configured ones stand.
+                    // Reading the desk itself says what is wrong.
                     return;
                 };
                 let _ = this.update(cx, |app, cx| {
-                    // One it was read from is a server, and spread by now.
-                    if !app.desks.iter().any(|d| d.place.url == base) {
-                        return;
-                    }
                     let known: Vec<String> =
                         app.desks.iter().map(|d| d.place.url.clone()).collect();
                     let known: Vec<&str> = known.iter().map(String::as_str).collect();
-                    for place in desk::siblings(&base, &found, &known) {
+                    for place in desk::siblings(&found, &known) {
                         app.desks.push(DeskState::new(place));
                         let d = app.desks.len() - 1;
                         app.settle(d, cx);
