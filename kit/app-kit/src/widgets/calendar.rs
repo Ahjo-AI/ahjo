@@ -449,10 +449,13 @@ impl Calendar {
             });
         let room = self.room.clone();
         let measure_room = canvas(
-            move |b, window, _| {
+            move |b, window, cx| {
                 let h = f32::from(b.size.height);
                 if (room.replace(h) - h).abs() > 0.5 {
-                    window.refresh();
+                    // A refresh asked for while drawing is dropped, and the
+                    // hours would move only as something else draws: under a
+                    // press, say (ahjo-8kp9).
+                    window.defer(cx, |window, _| window.refresh());
                 }
             },
             |_, _, _, _| {},

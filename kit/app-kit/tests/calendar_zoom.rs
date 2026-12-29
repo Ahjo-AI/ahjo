@@ -223,6 +223,23 @@ fn ctrl_wheel_zooms_the_hours_evenly_about_the_pointer(cx: &mut TestAppContext) 
     assert_eq!(heard.borrow().len(), 3, "zooming placed nothing");
 }
 
+/// The time to bring into view is there as the week opens, not only once
+/// something else draws, when a press would fill another time than the one
+/// under it (ahjo-8kp9).
+#[gpui::test]
+fn the_week_opens_with_the_time_asked_for_in_view(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Theme::default()));
+    let calendar = Calendar::new();
+    calendar.reveal(0.9);
+    let week = Week {
+        calendar: calendar.clone(),
+        heard: Rc::default(),
+    };
+    let (_, cx) = cx.add_window_view(move |_, _| week);
+    cx.run_until_parked();
+    assert!(calendar.scrolled().offset().y < px(0.));
+}
+
 /// A secondary press answers what is under it alone: a thing is the
 /// thing's (the page's own menu on it), never the slot under it; an empty
 /// slot answers that slot, and a day's head its day.
