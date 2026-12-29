@@ -65,6 +65,7 @@ impl At<'_> {
             .map(|it| Hit {
                 path: it.page.path,
                 snippet: it.excerpt,
+                is_weak: it.is_weak,
             })
             .collect())
     }

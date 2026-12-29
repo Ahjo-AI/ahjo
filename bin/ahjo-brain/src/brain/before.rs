@@ -97,6 +97,7 @@ pub async fn search(url: &str, words: &str) -> Result<Vec<Hit>, Error> {
         .map(|it| Hit {
             path: it.path,
             snippet: it.snippet,
+            is_weak: it.is_weak,
         })
         .collect())
 }

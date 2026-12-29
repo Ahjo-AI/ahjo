@@ -248,6 +248,12 @@ impl Brain {
         }
     }
 
+    /// What the list says over results that only hold words of the search.
+    pub fn only_weak(&self) -> Option<String> {
+        let is_weak = !self.results.is_empty() && self.results.iter().all(|hit| hit.is_weak);
+        is_weak.then(|| format!("Nothing matches “{}” closely", self.query))
+    }
+
     /// What the list says when the search found nothing.
     pub fn nothing(&self) -> String {
         match &self.partial {

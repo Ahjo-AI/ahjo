@@ -95,6 +95,8 @@ pub struct Hit {
     pub path: String,
     /// Where the words are, each between » and «.
     pub snippet: String,
+    /// It holds the words and may not be about them.
+    pub is_weak: bool,
 }
 
 /// A page's file, and where its links lead.

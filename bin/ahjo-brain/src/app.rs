@@ -96,6 +96,7 @@ impl Data {
 struct Found {
     page: usize,
     snippet: String,
+    is_weak: bool,
 }
 
 struct Drag {
@@ -895,6 +896,7 @@ impl BrainApp {
                     remap(f.page, &prev).map(|page| Found {
                         page,
                         snippet: f.snippet,
+                        is_weak: f.is_weak,
                     })
                 })
                 .collect();
@@ -1195,6 +1197,7 @@ impl BrainApp {
             .map(|page| Found {
                 page,
                 snippet: String::new(),
+                is_weak: false,
             })
             .collect()
     }
@@ -1219,6 +1222,7 @@ impl BrainApp {
                         seen.insert(page).then_some(Found {
                             page,
                             snippet: h.snippet,
+                            is_weak: h.is_weak,
                         })
                     })
                     .collect();

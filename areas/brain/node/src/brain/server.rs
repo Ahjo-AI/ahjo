@@ -331,6 +331,7 @@ fn searched(answer: PagesFound) -> Searched {
         kind: found.page.kind,
         collection: found.page.collection,
         summary: found.page.summary,
+        is_weak: found.is_weak,
     });
     Searched {
         found: found.collect(),
@@ -343,6 +344,25 @@ fn searched(answer: PagesFound) -> Searched {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ahjo_brain_contract::pages::FoundPage;
+
+    /// A page that only holds the words is not passed on as a match
+    /// (ahjo-8bkl).
+    #[test]
+    fn a_weak_lead_is_passed_on_as_one() {
+        let page = |is_weak| FoundPage {
+            is_weak,
+            ..FoundPage::default()
+        };
+        let answer = PagesFound {
+            found: vec![page(false), page(true)],
+            ..PagesFound::default()
+        };
+        let weak: Vec<bool> = (searched(answer).found.iter())
+            .map(|found| found.is_weak)
+            .collect();
+        assert_eq!(weak, [false, true]);
+    }
 
     /// Nothing found for a misspelt word is not the whole truth while the
     /// brain cannot check spellings (ahjo-olvo).

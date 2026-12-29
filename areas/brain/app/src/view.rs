@@ -207,10 +207,15 @@ impl Panel {
                         .into_any_element(),
                 );
             }
+            if let Some(weak) = b.only_weak() {
+                let weak = pane::label(t, weak).debug_selector(|| "brain-only-weak".into());
+                out.push(weak.into_any_element());
+            }
+            let first = out.len();
             for (i, hit) in b.results.iter().enumerate() {
                 out.push(self.result_row(t, &rows, i, hit, chosen == Some(i)));
             }
-            return (out, chosen);
+            return (out, chosen.map(|at| at + first));
         }
         if let Some(e) = &b.git_error {
             out.push(note(e.clone(), t.error).into_any_element());
@@ -275,6 +280,12 @@ impl Panel {
             let selector = format!("brain-result-kind-{}", hit.kind);
             pane::meta(t, hit.kind.clone(), None).debug_selector(move || selector)
         });
+        // Where none is a match, the list says so once.
+        let is_weak = hit.is_weak && self.state.only_weak().is_none();
+        let weak = is_weak.then(|| {
+            pane::meta(t, "Weak match", None)
+                .debug_selector(move || format!("brain-result-weak-{i}"))
+        });
         pane::pick_row(t, rows, path)
             .debug_selector(move || format!("brain-result-{i}"))
             .flex_col()
@@ -291,6 +302,7 @@ impl Panel {
                     .items_center()
                     .gap(px(size::HEAD_GAP))
                     .child(pane::cell(hit.title.clone()).debug_selector(move || title))
+                    .children(weak)
                     .children(kind),
             )
             .when(!snippet.is_empty(), |d| {

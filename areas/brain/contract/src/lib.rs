@@ -36,6 +36,9 @@ pub struct Found {
     pub summary: String,
     #[serde(default)]
     pub snippet: String,
+    /// It holds words of the search and may not be about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_weak: bool,
 }
 
 /// One page as the reader shows it.

@@ -93,6 +93,16 @@ impl BrainApp {
         if self.results.is_empty() || (self.reading.is_some() && !typing && !aside) {
             return panel;
         }
+        let is_weak = self.only_weak();
+        if is_weak && !aside {
+            panel = panel.child(
+                kit::label(t, format!("Nothing matches “{}” closely", self.query))
+                    .px(px(search::ROW_PAD_X))
+                    .py(px(search::ROW_PAD_Y))
+                    .rounded(px(chrome::RADIUS))
+                    .bg(veil(t, chrome::PANEL_ALPHA)),
+            );
+        }
         // Every result is reachable: the list scrolls in the room down to
         // the counts, and the wheel over it is its own, not the sky's.
         let mut room = self.size.1
@@ -100,7 +110,7 @@ impl BrainApp {
             - chrome::INSET * 3.
             - chrome::FOOT
             - search::LIST_GAP;
-        if self.away.is_some() {
+        if self.away.is_some() || is_weak {
             room -= search::AWAY;
         }
         // One lit row, the one Enter opens: the pointer's motion lights it
@@ -217,6 +227,11 @@ impl BrainApp {
         list
     }
 
+    /// Every page found only holds some of the words.
+    fn only_weak(&self) -> bool {
+        !self.results.is_empty() && self.results.iter().all(|f| f.is_weak)
+    }
+
     pub(super) fn result_row(
         &self,
         picks: &Rows<usize>,
@@ -232,6 +247,12 @@ impl BrainApp {
         // Beside an orbit the row marked is the page read.
         let picked = picks.is_lit(&p);
         let snippet = snippet_text(&f.snippet, &page.summary, hue, t);
+        // Where none is a match, the list says so once.
+        let kind = match f.is_weak && !self.only_weak() {
+            true if page.kind.is_empty() => "Weak match".to_owned(),
+            true => format!("Weak match · {}", page.kind),
+            false => page.kind.clone(),
+        };
         picks
             .row(p)
             // Its own height in the scrolling list, a wrapped title too.
@@ -292,7 +313,7 @@ impl BrainApp {
                                         .flex_none()
                                         .text_size(px(search::SNIPPET))
                                         .text_color(alpha(hue, 0.85))
-                                        .child(page.kind.clone()),
+                                        .child(kind),
                                 )
                             }),
                     )
