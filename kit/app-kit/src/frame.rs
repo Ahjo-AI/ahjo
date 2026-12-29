@@ -42,8 +42,8 @@ pub const STACK: usize = 40;
 /// view shows ([`crate::web_view::settle`]).
 const WEB_VIEWS: usize = STACK + 10_000;
 
-/// A line for the status line: what happened, whether it failed, and a
-/// button that acts on it. A failure stays until it is closed or replaced,
+/// A line for the status line: what happened, whether it failed, and one or
+/// two buttons that act on it. A failure stays until it is closed or replaced,
 /// as do words that say what the app waits for; others go after
 /// [`NOTICE_SHOWN`], or as their button is pressed.
 #[derive(Clone)]
@@ -54,6 +54,8 @@ pub struct Status {
     /// It says what is under way: whoever said it withdraws it.
     pub lasts: bool,
     pub action: Option<(String, Run)>,
+    /// The other way to go on, where there are two.
+    pub other: Option<(String, Run)>,
     /// What closing it does besides. Words replaced by others or withdrawn
     /// are not closed.
     pub closed: Option<Run>,
@@ -69,6 +71,7 @@ impl Status {
             failure: false,
             lasts: false,
             action: None,
+            other: None,
             closed: None,
             pictures: Vec::new(),
         }
@@ -95,6 +98,16 @@ impl Status {
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((label.into(), Rc::new(run)));
+        self
+    }
+
+    /// Offers a second way beside [`Self::action`].
+    pub fn other(
+        mut self,
+        label: impl Into<String>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.other = Some((label.into(), Rc::new(run)));
         self
     }
 
@@ -1108,6 +1121,7 @@ fn notice_column(
         failure,
         lasts,
         action,
+        other,
         closed,
         pictures,
     }) = status
@@ -1143,11 +1157,13 @@ fn notice_column(
                     ),
             );
         let frame = frame.downgrade();
-        if let Some((label, run)) = action {
-            let frame = frame.clone();
-            said = said.child(
-                kit::button(&t, "status-action", label, kit::Kind::Plain)
-                    .debug_selector(|| "status-action".into())
+        let offers = [("status-action", action), ("status-other", other)];
+        let offers: Vec<_> = (offers.into_iter())
+            .filter_map(|(id, offer)| Some((id, offer?)))
+            .map(|(id, (label, run))| {
+                let frame = frame.clone();
+                kit::button(&t, id, label, kit::Kind::Plain)
+                    .debug_selector(move || id.into())
                     .on_click(move |_, window, cx| {
                         // Taken up, an offer has no more to say. A failure is
                         // still one, and who said what is under way takes
@@ -1157,7 +1173,16 @@ fn notice_column(
                         }
                         let run = run.clone();
                         window.defer(cx, move |window, cx| run(window, cx));
-                    }),
+                    })
+            })
+            .collect();
+        if !offers.is_empty() {
+            said = said.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(size::HEAD_GAP))
+                    .children(offers),
             );
         }
         if !pictures.is_empty() {

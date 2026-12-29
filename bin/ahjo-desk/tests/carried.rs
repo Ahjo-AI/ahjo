@@ -96,6 +96,31 @@ fn what_he_wrote_goes_into_his_answer_to_the_new_round(cx: &mut gpui::TestAppCon
     assert!(desk.posts().is_empty(), "his to send");
 }
 
+/// A mark without words says what it was and where in his answer to the new
+/// round, as on the browser page; one the desk has says nothing (ahjo-89jn).
+#[gpui::test]
+fn a_mark_without_words_goes_into_his_answer_to_the_new_round(cx: &mut gpui::TestAppContext) {
+    let had = json!({"id": "p1", "kind": "pin", "media": "m1", "points": [[0.1, 0.1]]});
+    let mut first = picture_ask("AH1");
+    first["marks"] = json!([had]);
+    let desk = FakeDesk::start(vec![first.clone(), picture_ask("AH2")]);
+    let (app, cx) = write(&desk, "carried-mark", "Nearly.", cx);
+    let pin = json!({"id": "p2", "kind": "pin", "media": "m1", "points": [[0.25, 0.5]]});
+    app.update(cx, |a, _| {
+        let mark = serde_json::from_value(pin).unwrap();
+        a.edit_marks(|marks| marks.push(mark));
+    });
+    let next = [
+        ("round", json!(2)),
+        ("marks", json!([])),
+        ("history", json!([first])),
+    ];
+    becomes(&desk, &app, cx, &next);
+    let words = app.read_with(cx, |a, _| a.draft().words.clone());
+    let told = "Round 1, slate.png · Pin, 25% from the left and 50% from the top";
+    assert_eq!(words, format!("Nearly.\n\n{told}"));
+}
+
 #[gpui::test]
 fn what_he_wrote_on_an_ask_closed_meanwhile_is_his_to_copy(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![picture_ask("AH1"), picture_ask("AH2")]);

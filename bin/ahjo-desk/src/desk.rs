@@ -22,7 +22,9 @@ use ahjo_app_kit::settings_file::SettingsFile;
 use ahjo_desk_contract::{Discussion, StoredRef, TypedCommand};
 pub use ahjo_desk_contract::{Outcome, Telling};
 use ahjo_terminals_contract::commands::SessionSend;
-pub use ahjo_terminals_contract::{NO_AGENT, NOT_SUBMITTED, PANE_INPUT_BLOCKED as TAKES_NOTHING};
+pub use ahjo_terminals_contract::{
+    HALF_WRITTEN, NO_AGENT, NOT_SUBMITTED, PANE_INPUT_BLOCKED as TAKES_NOTHING,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -622,9 +624,19 @@ async fn call(
     arguments: serde_json::Value,
     within: Duration,
 ) -> Result<serde_json::Value, Error> {
+    let params = serde_json::json!({"name": tool, "arguments": arguments});
+    call_with(node, tool, params, within).await
+}
+
+/// As [`call`], with all the call's `params`.
+async fn call_with(
+    node: &str,
+    tool: &str,
+    params: serde_json::Value,
+    within: Duration,
+) -> Result<serde_json::Value, Error> {
     let body = serde_json::json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": tool, "arguments": arguments},
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params,
     });
     let bytes = request(NODE, node, "POST", "/mcp", Some(json(&body)), within).await?;
     let v: serde_json::Value =
@@ -663,19 +675,88 @@ pub async fn tell(
     note: String,
     once: Option<String>,
 ) -> Result<(), Error> {
-    let send = SessionSend {
+    send(&node, session, note, true, once).await
+}
+
+/// How a note goes to a session where he has something half written. Only his
+/// own press chooses one, and the node takes the Enter only as his.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// Behind his words, and all of it is sent.
+    Sent,
+    /// Behind his words, for him to send.
+    Pasted,
+}
+
+/// Puts `note` behind what he has half written in the session `to`, and sends
+/// both if he chose that.
+pub async fn tell_beside(
+    node: String,
+    to: Running,
+    note: String,
+    beside: Beside,
+) -> Result<(), Error> {
+    // He may press long after the offer came, and a tmux server started anew
+    // gives its ids out again.
+    let live = live(node.clone()).await?;
+    let is_it = |it: &Running| it.id == to.id && it.created == to.created;
+    if !live.sessions.iter().any(is_it) {
+        if live.is_partial {
+            let words = "the node cannot say now whether it runs";
+            return Err(Error::new(UNLISTED, words));
+        }
+        return Err(Error::new("not_running", "it does not run now"));
+    }
+    send(&node, to.id.clone(), format!("\n\n{note}"), false, None).await?;
+    if beside == Beside::Pasted {
+        return Ok(());
+    }
+    // An agent can miss an Enter that comes right behind a paste.
+    tokio::time::sleep(Duration::from_millis(crate::tokens::PASTE_SETTLES_MS)).await;
+    let enter = serde_json::json!({
+        "name": SessionSend::NAME,
+        "arguments": sending(to.id, String::new(), true),
+        "_meta": { ahjo_app_kit::view::BY_USER: true },
+    });
+    let entered = call_with(&node, SessionSend::NAME, enter, SEND_WITHIN).await;
+    // The note is in there by now, whatever kept the Enter out.
+    entered
+        .map(drop)
+        .map_err(|_| Error::new(NOT_SUBMITTED, "it is in the message box, not sent"))
+}
+
+/// Whether `e` says that he has something half written there.
+pub fn is_half_written(e: &Error) -> bool {
+    e.code == TAKES_NOTHING && e.message.contains(HALF_WRITTEN)
+}
+
+/// How long the node has to take a note.
+const SEND_WITHIN: Duration = Duration::from_secs(10);
+
+/// `text` for the agent in `session`, and nothing for a shell.
+fn sending(session: String, text: String, enter: bool) -> SessionSend {
+    SessionSend {
         session,
-        text: note,
+        text,
         pane: None,
-        enter: Some(true),
+        enter: Some(enter),
         agent_only: Some(true),
         issue: None,
-    };
-    let mut arguments = serde_json::json!(send);
+    }
+}
+
+async fn send(
+    node: &str,
+    session: String,
+    text: String,
+    enter: bool,
+    once: Option<String>,
+) -> Result<(), Error> {
+    let mut arguments = serde_json::json!(sending(session, text, enter));
     if let Some(once) = once {
         arguments["idempotency_key"] = once.into();
     }
-    match call(&node, SessionSend::NAME, arguments, Duration::from_secs(10)).await {
+    match call(node, SessionSend::NAME, arguments, SEND_WITHIN).await {
         // It refuses what it does not know, and nothing is sent.
         Err(e) if e.code == "invalid_argument" && e.message.contains("agent_only") => {
             let words = "the node is older than this Desk and cannot keep a note out of a shell: \
@@ -1386,13 +1467,14 @@ pub async fn drop_stored(asked: Vec<Shown>) -> Result<(), Error> {
 }
 
 /// Tells the session `to` on `node` of the stored answers `asked` as his
-/// thinking, in one message. They stay stored, and one that could not be
-/// told is forgotten.
+/// thinking, in one message, `beside` his half-written words if he chose that.
+/// They stay stored, and one that could not be told is forgotten.
 pub async fn discuss(
     node: String,
     to: Running,
     asked: Vec<Shown>,
     note: String,
+    beside: Option<Beside>,
 ) -> Result<(), Error> {
     let (mut begun, mut texts) = (vec![], vec![]);
     let mut told = Ok(());
@@ -1409,7 +1491,11 @@ pub async fn discuss(
         }
     }
     if told.is_ok() {
-        told = tell(node, to.id, texts.join("\n\n"), None).await;
+        let text = texts.join("\n\n");
+        told = match beside {
+            None => tell(node, to.id, text, None).await,
+            Some(beside) => tell_beside(node, to, text, beside).await,
+        };
     }
     if told.as_ref().is_err_and(|e| !may_have_arrived(e)) {
         for (server, id) in begun {

@@ -44,6 +44,11 @@ pub type PaneId = u32;
 pub const COMMAND_FAILED: &str = "session_failed";
 /// A pane mode intercepted input or input was disabled before delivery.
 pub const PANE_INPUT_BLOCKED: &str = "pane_input_blocked";
+
+/// Words of a [`PANE_INPUT_BLOCKED`] refusal that say what is in the way is
+/// something the user has not finished writing. They are not a code of their
+/// own: an app older than the node waits on that code for the words to go.
+pub const HALF_WRITTEN: &str = "half-written message";
 /// Text may be in the pane, but submission was withheld or unconfirmed.
 pub const NOT_SUBMITTED: &str = "not_submitted";
 /// A send for an agent alone found none in the pane; nothing was sent.

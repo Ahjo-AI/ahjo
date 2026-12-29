@@ -3109,7 +3109,9 @@ impl DeskApp {
             };
             let to = Some(asker.clone());
             let _ = this.update(cx, |app, cx| {
-                if app.config.tell_session {
+                // On its way to another session, what comes of that says more: this
+                // list may still have an agent that has just quit.
+                if app.config.tell_session && !app.handing.contains(&(d, ask.id.clone())) {
                     app.tell_to(d, &ask, to, vec![], None, cx);
                 }
             });
@@ -3351,6 +3353,8 @@ impl DeskApp {
         (is_silence || !self.stands(cx))
             && self.wanted.as_ref().is_none_or(|wanted| wanted == at)
             && !self.handing.contains(key)
+            // What comes of that says where it can go, from newer news.
+            && !self.telling_now.contains(at)
             && !self.config.aside.contains(&line)
     }
 
@@ -3818,11 +3822,12 @@ impl DeskApp {
     pub(crate) fn say(&mut self, mut status: Status, cx: &mut Context<Self>) {
         let at = status.at;
         let me = cx.weak_entity();
-        if let Some((label, run)) = status.action.take() {
-            let me = me.clone();
-            status = status.action(label, move |window, cx| {
+        let offers = [&mut status.action, &mut status.other];
+        for (_, run) in offers.into_iter().flatten() {
+            let (me, does) = (me.clone(), run.clone());
+            *run = Rc::new(move |window, cx| {
                 let _ = me.update(cx, |app, cx| app.has_read(at, cx));
-                run(window, cx);
+                does(window, cx);
             });
         }
         self.unread.push_back(status.on_close(move |_, cx| {

@@ -494,6 +494,12 @@ pub struct NodeState {
     pub live: Vec<String>,
     /// Its projects: path, name and prefix.
     pub projects: Vec<(String, String, String)>,
+    /// Sessions where he has something half written: no Enter goes in with a
+    /// text, as the node has it.
+    pub drafted: Vec<String>,
+    /// The sends that pressed no Enter, and those that were only that.
+    pub pasted: Vec<String>,
+    pub entered: Vec<String>,
     /// Sessions listed whose sends fail all the same.
     pub deaf: Vec<String>,
     /// How often its sessions were listed, and whether a list is kept waiting.
@@ -693,6 +699,19 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             }
             if s.deaf.contains(&session) {
                 return failed("session_failed", format!("{session} did not take the text"));
+            }
+            let (words, enters) = (args["text"].as_str().unwrap_or(""), args["enter"] != false);
+            if enters && words.is_empty() {
+                assert_eq!(params["_meta"]["ahjo/by-user"], true, "only his own press");
+                s.entered.push(session);
+                return done(json!({"sent": true}));
+            }
+            if enters && s.drafted.contains(&session) {
+                let why = "nothing was sent: the user has a half-written message in the composer";
+                return failed("pane_input_blocked", why.into());
+            }
+            if !enters {
+                s.pasted.push(session.clone());
             }
             let key = &args["idempotency_key"];
             if s.keys.contains(key) {

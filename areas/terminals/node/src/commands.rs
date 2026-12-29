@@ -703,6 +703,10 @@ async fn send_text(ctx: Arc<Ctx>, args: SessionSend) -> Result<SessionSent> {
     if to_agent {
         agent::draft_gone(&ctx, pane).await?;
     }
+    // Enter alone sends what the user has half written: only their own press may.
+    if to_agent && text.is_empty() && !ahjo_node_kit::from::by_user() {
+        agent::spares_draft(&ctx, pane).await?;
+    }
     let meets = match agent_only {
         true => Meets::Agent,
         false => Meets::Composer,

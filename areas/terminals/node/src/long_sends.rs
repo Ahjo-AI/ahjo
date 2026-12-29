@@ -64,6 +64,9 @@ impl LongSends {
         let (bytes, lines) = (text.len(), text.lines().count());
         // The line saying who sent it stays the first thing the pane shows.
         let from = ahjo_node_kit::from::split(&text).map(|(line, _)| format!("{line}\n"));
+        // One that goes behind words already there keeps its distance from them.
+        let apart = &text[..text.len() - text.trim_start_matches('\n').len()];
+        let from = from.unwrap_or_else(|| apart.to_owned());
         let (drops, user) = (self.drops.clone(), user.to_owned());
         let keep = self.keep;
         let path = tokio::task::spawn_blocking(move || {
@@ -77,11 +80,7 @@ impl LongSends {
         .await
         .context("writing a long send")?
         .context("writing a long send to a file")?;
-        Ok(format!(
-            "{}{}",
-            from.unwrap_or_default(),
-            pointer(&path, bytes, lines)
-        ))
+        Ok(format!("{from}{}", pointer(&path, bytes, lines)))
     }
 }
 
@@ -133,6 +132,9 @@ mod tests {
             "a short send writes nothing and sweeps nothing"
         );
         let line = sends.pasted("x".repeat(2048), "", None).await.unwrap();
+        let apart = format!("\n\n{}", "x".repeat(2048));
+        let apart = sends.pasted(apart, "", None).await.unwrap();
+        assert!(apart.starts_with("\n\n") && !apart.starts_with("\n\n\n"));
         assert!(!old.exists(), "eight days old: removed");
         assert!(recent.exists(), "six days old: kept");
         assert!(other.exists(), "no long send's folder: kept");

@@ -286,6 +286,17 @@ pub(crate) async fn draft_gone(ctx: &Ctx, pane: PaneId) -> Result<()> {
     Ok(())
 }
 
+/// Refuses, as a send with words is refused, while the user has something
+/// half written in the pane's composer.
+pub(crate) async fn spares_draft(ctx: &Ctx, pane: PaneId) -> Result<()> {
+    let _follow = ctx.hub.subscribe(pane);
+    let _ = visible(ctx, pane).await;
+    match ctx.hub.is_drafted(pane).await? {
+        true => Err(ahjo_term::engine::Drafted.into()),
+        false => Ok(()),
+    }
+}
+
 /// The newest `lines` lines of a screen.
 fn tail(screen: &str, lines: usize) -> String {
     let all: Vec<&str> = screen.lines().collect();

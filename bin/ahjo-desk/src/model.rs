@@ -363,6 +363,12 @@ impl Ask {
         self.round.max(1)
     }
 
+    /// Its round `round`: this one, or one before it.
+    pub fn at_round(&self, round: u32) -> Option<&Ask> {
+        let mut rounds = self.history.iter().chain([self]);
+        rounds.rfind(|it| it.round() == round)
+    }
+
     pub fn is_open(&self) -> bool {
         self.status == "open"
     }

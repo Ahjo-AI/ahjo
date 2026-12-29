@@ -377,8 +377,8 @@ pub struct Drafted;
 impl std::fmt::Display for Drafted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "nothing was sent: a half-written message is in the composer, and Enter would send \
-             it too. Leave it to the user, and send again once it is gone",
+            "nothing was sent: the user has a half-written message in the composer. Leave it to \
+             them, and send again once it is gone",
         )
     }
 }

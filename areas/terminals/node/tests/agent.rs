@@ -1482,8 +1482,18 @@ async fn a_send_leaves_the_users_draft_and_goes_in_once_it_is_sent() {
         let note = json!({ "session": "busy", "text": "An answer.", "agent_only": agent_only });
         let refused = h.node.call("session_send", note).await.unwrap_err();
         assert_eq!(refused.code, "pane_input_blocked", "{refused:?}");
-        assert!(refused.message.contains("half-written"), "{refused:?}");
+        assert!(
+            refused
+                .message
+                .contains(ahjo_terminals_contract::HALF_WRITTEN),
+            "{refused:?}"
+        );
     }
+
+    // Nor does an Enter alone send it, by whoever does not say it is the user.
+    let bare = json!({ "session": "busy", "text": "" });
+    let refused = h.node.call("session_send", bare.clone()).await.unwrap_err();
+    assert_eq!(refused.code, "pane_input_blocked", "{refused:?}");
 
     // An agent's waits, and the user writes on and sends.
     let meta = json!({ META: { "name": "lead", "id": "$1", "harness": "claude-code" } });
@@ -1508,6 +1518,20 @@ async fn a_send_leaves_the_users_draft_and_goes_in_once_it_is_sent() {
         said,
         "\"does this get in your way?\"\n\"[from lead ($1) · claude-code]\\nLook at this.\"\n"
     );
+
+    // The user's own press in another app sends what is there.
+    h.tmux.run(&["send-keys", "-t", "=busy:", "-l", "and this"]);
+    eventually("the draft", || screen().contains("and this").then_some(())).await;
+    let meta = json!({ ahjo_core::view::BY_USER: true });
+    h.node
+        .call_with_meta("session_send", bare, meta)
+        .await
+        .unwrap();
+    eventually("the user's message", || {
+        let said = std::fs::read_to_string(dir.join("claude.said")).ok()?;
+        said.ends_with("\"and this\"\n").then_some(())
+    })
+    .await;
     h.node.stop().await;
 }
 

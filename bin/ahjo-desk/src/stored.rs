@@ -6,7 +6,7 @@
 use crate::answer::{Draft, Gist, Said, UNCLEAR};
 use crate::app::{DeskApp, Key, List};
 use crate::carried;
-use crate::desk::{self, Live, Running, Shown, Stored};
+use crate::desk::{self, Beside, Live, Running, Shown, Stored};
 use crate::menus::Target;
 use crate::model::{Ask, Choice, Form};
 use crate::tokens::{self, CAP_TEXT, GAP, GAP_SMALL, META};
@@ -91,7 +91,11 @@ impl Stored {
         }
         draft.marks = Some(self.marks.clone());
         let mut carried = Draft::default();
-        carried::take_in(&mut carried, carried::written(&draft), draft);
+        carried::take_in(
+            &mut carried,
+            carried::written(&draft, ask.at_round(self.round)),
+            draft,
+        );
         carried
     }
 
@@ -104,14 +108,13 @@ impl Stored {
     fn words(&self, ask: &Ask) -> String {
         let mut draft = self.draft(&self.answered(ask));
         draft.marks = Some(self.marks.clone());
-        carried::written(&draft)
+        carried::written(&draft, ask.at_round(self.round))
     }
 
     /// The round of `ask` it is for, answered as stored, to show it as his
     /// answers are shown.
     fn answered(&self, ask: &Ask) -> Ask {
-        let rounds = ask.history.iter().chain([ask]);
-        let round = rounds.rev().find(|it| it.round() == self.round);
+        let round = ask.at_round(self.round);
         Ask {
             answer: Some(self.answer.clone()),
             marks: self.marks.clone(),
@@ -597,16 +600,50 @@ impl DeskApp {
         self.group.discuss = None;
         self.frame
             .update(cx, |frame, cx| frame.close_popup(popup, cx));
+        self.discuss_with(to, asked, note, None, cx);
+    }
+
+    /// Tells `to`, `beside` what he has half written there if he chose that.
+    fn discuss_with(
+        &mut self,
+        to: Running,
+        asked: Vec<Shown>,
+        note: String,
+        beside: Option<Beside>,
+        cx: &mut Context<Self>,
+    ) {
         let (node, name) = (self.config.node(), to.name.clone());
         self.follows();
         cx.spawn(async move |this, cx| {
-            let told = desk::off(desk::discuss(node, to, asked, note)).await;
+            let sent = desk::discuss(node, to.clone(), asked.clone(), note.clone(), beside);
+            let told = desk::off(sent).await;
             let _ = this.update(cx, |app, cx| {
                 app.followed(told.is_ok(), cx);
                 if told.is_ok() {
                     app.group.ticked.clear();
                 }
-                app.thinking_told(&name, told, cx);
+                app.thinking_told(&name, told, beside, cx, move |app, beside, cx| {
+                    app.discuss_with(to.clone(), asked.clone(), note.clone(), Some(beside), cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Puts `text`, begun on the browser page, `beside` what he has half
+    /// written in the session `to`.
+    fn tell_text(&mut self, to: Running, text: String, beside: Beside, cx: &mut Context<Self>) {
+        let node = self.config.node();
+        self.follows();
+        cx.spawn(async move |this, cx| {
+            let sent = desk::tell_beside(node, to.clone(), text.clone(), beside);
+            let told = desk::off(sent).await;
+            let _ = this.update(cx, |app, cx| {
+                app.followed(told.is_ok(), cx);
+                let name = to.name.clone();
+                app.thinking_told(&name, told, Some(beside), cx, move |app, beside, cx| {
+                    app.tell_text(to.clone(), text.clone(), beside, cx);
+                });
             });
         })
         .detach();
@@ -632,19 +669,20 @@ impl DeskApp {
             return false;
         };
         let base = base.to_owned();
-        let told = match to {
+        let to = to.cloned();
+        let mut text = String::new();
+        let told = match &to {
             None => Err(Error::new("not_running", "no agent runs in it now")),
-            Some(to) => {
-                let (at, node, to) = (base.clone(), node.to_owned(), to.id.clone());
-                desk::off(async move {
-                    match desk::take_discussion(at, it.id).await? {
-                        Some(text) => desk::tell(node, to, text, None).await.map(|()| true),
-                        // Another app tells it.
-                        None => Ok(false),
-                    }
-                })
-                .await
-            }
+            Some(to) => match desk::off(desk::take_discussion(base.clone(), it.id)).await {
+                Ok(Some(taken)) => {
+                    text = taken;
+                    let sent = desk::tell(node.to_owned(), to.id.clone(), text.clone(), None);
+                    desk::off(sent).await.map(|()| true)
+                }
+                // Another app tells it.
+                Ok(None) => Ok(false),
+                Err(e) => Err(e),
+            },
         };
         if told.as_ref().is_err_and(|e| !desk::may_have_arrived(e))
             && let Err(e) = desk::off(desk::drop_discussion(base, it.id)).await
@@ -655,22 +693,59 @@ impl DeskApp {
             app.followed(told.is_ok(), cx);
             match told {
                 Ok(false) => {}
-                told => app.thinking_told(&it.session, told.map(drop), cx),
+                told => {
+                    let again = move |app: &mut Self, beside, cx: &mut Context<Self>| {
+                        if let Some(to) = to.clone() {
+                            app.tell_text(to, text.clone(), beside, cx);
+                        }
+                    };
+                    app.thinking_told(&it.session, told.map(drop), None, cx, again);
+                }
             }
         });
         false
     }
 
-    /// Whether the session `name` heard what he wants to discuss.
-    pub(crate) fn thinking_told(
+    /// Whether the session `name` heard what he wants to discuss, or has it
+    /// `beside` his own words. Where those are half written and he has not
+    /// chosen yet, he is offered to have it told `again` beside them.
+    fn thinking_told(
         &mut self,
         name: &str,
         told: Result<(), Error>,
+        beside: Option<Beside>,
         cx: &mut Context<Self>,
+        again: impl Fn(&mut Self, Beside, &mut Context<Self>) + 'static,
     ) {
         match told {
+            Ok(()) if beside == Some(Beside::Pasted) => {
+                self.toast(format!("Pasted in {name}, not sent"), cx);
+            }
             Ok(()) => {
                 self.toast(format!("{name} told · your answers stay stored"), cx);
+            }
+            // Nothing went in, and his press can be made again once it can.
+            Err(e)
+                if desk::is_half_written(&e)
+                    || beside.is_some() && (desk::is_unsent(&e) || e.code == desk::UNLISTED) =>
+            {
+                let status = match desk::is_half_written(&e) {
+                    true => Status::lasting(format!(
+                        "You have a half-written message in {name}. Nothing was sent."
+                    )),
+                    false => Status::failure(format!("{name} was not told: {}", e.message)),
+                };
+                let again = std::rc::Rc::new(again);
+                let press = |beside| {
+                    let (me, again) = (cx.weak_entity(), again.clone());
+                    move |_: &mut gpui::Window, cx: &mut gpui::App| {
+                        let _ = me.update(cx, |app, cx| again(app, beside, cx));
+                    }
+                };
+                let status = status
+                    .action("Send anyway", press(Beside::Sent))
+                    .other("Just paste", press(Beside::Pasted));
+                self.say(status, cx);
             }
             Err(e) => {
                 let is_told = match desk::may_have_arrived(&e) {

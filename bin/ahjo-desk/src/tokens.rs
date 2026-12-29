@@ -216,6 +216,8 @@ pub const TELL_AGAIN_MS: u64 = 60_000;
 /// How many times a node that does not answer, or cannot list all its
 /// sessions, is asked before he hears of it.
 pub const TELL_TRIES: usize = 5;
+/// How long pasted words settle before the Enter that sends them.
+pub const PASTE_SETTLES_MS: u64 = 1200;
 /// How long a node's list of sessions may still show an agent that has quit.
 pub const LIST_LAG_MS: u64 = 2000;
 /// How long a notice stays.

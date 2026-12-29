@@ -1,12 +1,15 @@
 //! An unsent answer whose round is over: a new round came, or the ask was
 //! answered elsewhere or closed. What he wrote is never lost without a
 //! word. With a new round his words and files go into his answer to it,
-//! still his to send; picks and marks were on what the old round showed,
-//! and stay behind, all but their words. When the ask is closed they are
+//! still his to send, and each mark as a line that says what it was and
+//! where. Picks were of what the old round showed, and stay behind. When the ask is closed they are
 //! his to copy, and are kept until he has done so or closed what says it.
 
 use crate::answer::{Draft, DraftKey};
 use crate::app::{DeskApp, Key};
+use crate::marks;
+use crate::model::{Ask, Mark};
+use crate::paper::pen_name;
 use ahjo_app_kit::frame::Status;
 use gpui::{ClipboardItem, Context};
 use std::collections::BTreeSet;
@@ -50,7 +53,8 @@ impl DeskApp {
         for old in over {
             let key: Key = (d, old.1.clone());
             let now = self.ask(&key).filter(|a| a.is_open()).map(|a| a.round());
-            let words = written(&self.drafts[&old]);
+            let round = self.ask(&key).and_then(|ask| ask.at_round(old.2));
+            let words = written(&self.drafts[&old], round);
             let is_empty = words.is_empty() && self.drafts[&old].attachments.is_empty();
             if now.is_none() && !is_empty {
                 self.unsent.closed.insert(old);
@@ -117,8 +121,13 @@ impl DeskApp {
             "{} closed before you sent your answer. What you had written was not sent.",
             ids.join(", ")
         ));
-        let unsent = told.iter().filter_map(|key| self.drafts.get(key));
-        let unsent: Vec<String> = unsent.map(written).filter(|w| !w.is_empty()).collect();
+        let unsent = told.iter().filter_map(|key| {
+            let desk = self.desks.iter().position(|d| d.place.url == key.0)?;
+            let round = self.ask(&(desk, key.1.clone()));
+            let round = round.and_then(|ask| ask.at_round(key.2));
+            Some(written(self.drafts.get(key)?, round))
+        });
+        let unsent: Vec<String> = unsent.filter(|w| !w.is_empty()).collect();
         if !unsent.is_empty() {
             let (unsent, at) = (unsent.join("\n\n"), said.at);
             let me = cx.weak_entity();
@@ -134,15 +143,58 @@ impl DeskApp {
     }
 }
 
-/// All he wrote in `draft`: on the ask, on each question and at each mark.
-pub(crate) fn written(draft: &Draft) -> String {
+/// All he wrote in `draft`, for `round` of its ask: on the ask, on each
+/// question, and a line for each mark the desk does not have.
+pub(crate) fn written(draft: &Draft, round: Option<&Ask>) -> String {
+    let had = round.map_or(&[][..], |round| &round.marks);
+    let marks = draft.marks.iter().flatten().filter(|it| !had.contains(it));
+    let marks: Vec<String> = marks.map(|mark| told(mark, round)).collect();
+    let marks = marks.join("\n");
     let said = draft.grill.values().map(|said| &said.words);
-    let marks = draft.marks.iter().flatten().map(|mark| &mark.text);
-    let all = std::iter::once(&draft.words).chain(said).chain(marks);
+    let all = std::iter::once(&draft.words).chain(said).chain([&marks]);
     let all: Vec<&str> = (all.map(String::as_str))
         .filter(|words| !words.trim().is_empty())
         .collect();
     all.join("\n\n")
+}
+
+/// What `mark` on `round` says and where, for whoever does not see it drawn,
+/// as the browser page tells it (`markSays`).
+fn told(mark: &Mark, round: Option<&Ask>) -> String {
+    let (text, on) = (
+        mark.text.trim(),
+        round.map(|r| format!("Round {}, ", r.round())),
+    );
+    let on = on.unwrap_or_default();
+    if mark.on_text() {
+        let doc = round.and_then(|r| r.doc.as_ref()).map(|doc| &*doc.text);
+        let quote = mark.quote.clone().or_else(|| {
+            let (start, end) = (mark.start?, mark.end?);
+            Some((doc?.chars().skip(start).take(end.checked_sub(start)?)).collect())
+        });
+        let (pen, quote) = (pen_name(&mark.kind), quote.unwrap_or_default());
+        let text = match (text, &*mark.kind) {
+            ("", _) => String::new(),
+            (text, "rewrite") => format!(" → {text}"),
+            (text, _) => format!(" · {text}"),
+        };
+        return format!("{on}{pen}: “{quote}”{text}");
+    }
+    let media = round.zip(mark.media.as_deref()).and_then(|(round, id)| {
+        let options = round.options.iter().flat_map(|it| &it.media);
+        round.media.iter().chain(options).find(|it| it.id == id)
+    });
+    let media = media.map_or(String::new(), |it| format!("{} · ", it.file_name()));
+    let spot = mark.points.first().filter(|_| !marks::is_whole(mark));
+    let at = spot.map_or(String::new(), |[x, y]| {
+        let (x, y) = ((x * 100.).round(), (y * 100.).round());
+        format!(", {x}% from the left and {y}% from the top")
+    });
+    let text = match text {
+        "" => String::new(),
+        text => format!(": {text}"),
+    };
+    format!("{on}{media}{}{at}{text}", marks::what(mark, None))
 }
 
 /// Puts what he wrote and attached before into `answer`, after what is

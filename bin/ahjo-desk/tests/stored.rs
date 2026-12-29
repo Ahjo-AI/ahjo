@@ -259,6 +259,65 @@ fn discussing_tells_one_session_and_leaves_the_answers_stored(cx: &mut gpui::Tes
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// He has something half written in the session he picks: nothing goes in
+/// until he presses to send it all, or to paste it behind his words
+/// (ahjo-n3ck).
+#[gpui::test]
+fn a_half_written_message_is_sent_past_only_by_his_press(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-discuss-half-written");
+    let server = asked(&dir, &["Which wood?"]);
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    node.state.lock().unwrap().drafted = vec!["lamp-maker".into()];
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    store(&app, cx, "L1", "Oak");
+    for (act, sends) in [("status-other", false), ("status-action", true)] {
+        let before = node.sent().len();
+        click(cx, "tick-L1");
+        click(cx, "discuss-with");
+        until(cx, "the agent's row", |cx| {
+            cx.run_until_parked();
+            cx.debug_bounds("discuss-$0").is_some()
+        });
+        cx.simulate_input("lamp-maker");
+        until(cx, "the offer", |cx| {
+            if cx.debug_bounds("discuss-go").is_some() {
+                press(cx, "enter");
+            }
+            cx.run_until_parked();
+            cx.debug_bounds(act).is_some()
+        });
+        assert_eq!(node.sent().len(), before, "nothing goes in unasked");
+        // A press while the node cannot list the session keeps the offer.
+        let live = std::mem::take(&mut node.state.lock().unwrap().live);
+        node.state.lock().unwrap().is_partial = true;
+        click(cx, act);
+        until(cx, "why not, with the offer", |cx| {
+            cx.run_until_parked();
+            let said = app.read_with(cx, |a, cx| a.frame.read(cx).status_shown().cloned());
+            said.is_some_and(|said| said.failure && said.text.contains("cannot say now"))
+        });
+        node.state.lock().unwrap().is_partial = false;
+        node.state.lock().unwrap().live = live;
+        click(cx, act);
+        until(cx, "it to go in", |_| node.sent().len() == before + 1);
+        if sends {
+            until(cx, "the Enter", |_| {
+                !node.state.lock().unwrap().entered.is_empty()
+            });
+        }
+        let state = node.state.lock().unwrap();
+        assert_eq!(state.pasted.len(), before + 1, "it is pasted first");
+        assert_eq!(state.entered.len(), usize::from(sends));
+        drop(state);
+        until(cx, "word that it is there", |cx| {
+            cx.run_until_parked();
+            cx.debug_bounds("toast").is_some()
+        });
+        assert!(cx.debug_bounds(act).is_none(), "the offer is taken up");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// What he discusses goes to an agent alone: a session at its shell is not
 /// among those he picks from, and one that a discussion from the browser page
 /// names is typed nothing (ahjo-umxu).
