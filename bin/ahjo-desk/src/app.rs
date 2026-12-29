@@ -85,6 +85,9 @@ pub struct DeskState {
     pub world: Option<World>,
     /// Its world has been asked for: once, when the desk first answers.
     world_asked: bool,
+    /// The answers, by ask and round, whose session was still to be told when
+    /// it was last asked.
+    untold: HashMap<(String, u32), desk::Telling>,
     /// The sessions of asks answered elsewhere are being told.
     telling: bool,
     /// Something changed meanwhile: once more after that.
@@ -210,6 +213,7 @@ impl DeskState {
             reach: Reach::Loading,
             world: None,
             world_asked: false,
+            untold: HashMap::new(),
             telling: false,
             tell_again: false,
             silence: None,
@@ -3037,6 +3041,11 @@ impl DeskApp {
         };
         let left = this.update(cx, |app, cx| {
             app.forget_told(&base, &untold, cx);
+            let kept = untold
+                .iter()
+                .map(|it| ((it.id.clone(), it.round), it.telling));
+            app.desks[d].untold = kept.collect();
+            cx.notify();
             let is_here = |it: &desk::Untold| {
                 let at = (base.clone(), it.id.clone(), it.round);
                 app.telling_now.contains(&at)
@@ -3185,6 +3194,86 @@ impl DeskApp {
             }
         });
         Ok(())
+    }
+
+    /// Whether the session of his answered `ask` on desk `d` has heard: said
+    /// while this app is to tell it, until it has.
+    pub(crate) fn untold(&self, d: usize, ask: &Ask) -> Option<desk::Telling> {
+        let is_said = self.config.tell_session && !ask.is_open();
+        let kept = self.desks[d].untold.get(&(ask.id.clone(), ask.round));
+        kept.copied().filter(|_| is_said)
+    }
+
+    /// He asks for `key`'s answer to be told, whatever offer for it he closed:
+    /// its session is told if it runs, and else he is offered what can be done.
+    pub(crate) fn tell_now(&mut self, key: Key, cx: &mut Context<Self>) {
+        let Some(round) = self.ask(&key).map(|ask| ask.round) else {
+            return;
+        };
+        let (d, id) = key;
+        let base = self.desks[d].place.url.clone();
+        if (self.config.aside).remove(&desk::aside_line(&base, &id, round)) {
+            self.keep_config(cx);
+        }
+        // Another offer that stands gives way, and is made again after this one.
+        self.withdraw_offer(|_| true, cx);
+        self.offers_wait = true;
+        let node = self.config.node();
+        cx.spawn(async move |this, cx| {
+            let (at, there) = (base.clone(), node.clone());
+            let read = desk::off(async move {
+                let (untold, _) = desk::untold(at).await?;
+                Ok::<_, Error>((untold, desk::live(there).await?))
+            });
+            let found = match read.await {
+                Ok((untold, live)) => {
+                    let it = untold
+                        .into_iter()
+                        .find(|it| it.id == id && it.round == round);
+                    Ok(it.map(|it| (it, live)))
+                }
+                Err(e) => Err(e),
+            };
+            let done = match found {
+                Ok(Some((it, _))) if it.telling == desk::Telling::Held => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.toast(format!("{id} · being told now"), cx);
+                    });
+                    Ok(())
+                }
+                Ok(Some((it, live))) => {
+                    let asker = live.asker(&it.session, it.tmux.as_ref());
+                    let asker =
+                        asker.filter(|asker| asker.runs_agent && it.telling == desk::Telling::Free);
+                    match asker.cloned() {
+                        Some(asker) => {
+                            let _ = this.update(cx, |app, cx| {
+                                let ask = app.ask(&(d, id.clone())).cloned();
+                                if let Some(ask) = ask.filter(|ask| ask.round == round) {
+                                    app.tell_to(d, &ask, Some(asker), vec![], None, cx);
+                                }
+                            });
+                            Ok(())
+                        }
+                        None => Self::offer_untold(&this, d, &it, node, cx).await,
+                    }
+                }
+                Ok(None) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.toast(format!("{id} · told meanwhile"), cx);
+                        app.tell_elsewhere(d, cx);
+                    });
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = done {
+                let _ = this.update(cx, |app, cx| {
+                    app.fail(format!("{id} is not told yet: {}", e.message), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// The node has not answered for a while, and the sessions of `untold`
@@ -3428,6 +3517,7 @@ impl DeskApp {
                 app.telling_now.remove(&at);
                 let is_done = matches!(tried, Tried::Told | Tried::Elsewhere);
                 if matches!(tried, Tried::Told) {
+                    app.desks[d].untold.remove(&(ask.id.clone(), ask.round));
                     app.told(d, &ask, ask.session.clone(), cx);
                 }
                 app.note_ended(is_done, cx);

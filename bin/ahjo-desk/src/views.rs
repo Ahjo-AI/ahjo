@@ -746,6 +746,7 @@ impl DeskApp {
         }
         if answered_list {
             meta.extend(ask.taken_off().map(str::to_lowercase));
+            meta.extend(self.untold(k.0, ask).map(|_| "agent not told yet".into()));
         }
         meta.push(when);
         let thumb = thumb.filter(|_| width >= tokens::LIST_THUMBS);
@@ -1366,8 +1367,65 @@ impl DeskApp {
             .child(if open {
                 self.composer(t, ask, window, cx)
             } else {
-                sent_note(t, ask)
+                self.sent_note(t, ask, cx)
             })
+            .into_any_element()
+    }
+
+    /// Where the words go on an ask already answered: that it was sent, and
+    /// when; or that he dropped it. While its session has not heard, that too, and
+    /// a press to have it told.
+    fn sent_note(&self, t: &Theme, ask: &Ask, cx: &mut Context<Self>) -> AnyElement {
+        let sent = |a: &model::Answer| match &a.via {
+            Some(via) => format!("Sent on {via} {}", age(&a.at)),
+            None => format!("Sent {}", age(&a.at)),
+        };
+        let note = match (&ask.answer, ask.taken_off()) {
+            (Some(a), Some(off)) => format!("{} · {} · read only", sent(a), off.to_lowercase()),
+            (Some(a), None) => format!("{} · read only", sent(a)),
+            (None, Some(off)) => format!("{off} {} · read only", age(ask.left_at())),
+            (None, None) => "Read only".into(),
+        };
+        let key = self.current.clone();
+        let telling = key.as_ref().and_then(|key| self.untold(key.0, ask));
+        let untold = telling.zip(key).map(|(telling, key)| {
+            let by = crate::panel::asker(ask);
+            let (words, act) = match telling {
+                crate::desk::Telling::Unsure => {
+                    (format!("{by} may not have been told"), "Tell again…")
+                }
+                _ => (format!("{by} has not been told yet"), "Tell a session…"),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(GAP_SMALL))
+                .debug_selector(|| "untold".into())
+                .child(words)
+                .when(telling != crate::desk::Telling::Held, |d| {
+                    d.child(
+                        button(t, "tell-now", act, Kind::Quiet)
+                            .debug_selector(|| "tell-now".into())
+                            .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+                                app.tell_now(key.clone(), cx)
+                            })),
+                    )
+                })
+        });
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(GAP_SMALL))
+            .p(px(GAP))
+            .border_t_1()
+            .border_color(t.divider)
+            .bg(t.surface)
+            .text_size(px(META))
+            .text_color(t.text2)
+            .child(div().size(px(tokens::DOT)).rounded_full().bg(t.done))
+            .child(div().flex_1().min_w_0().child(note))
+            .children(untold)
             .into_any_element()
     }
 
@@ -2406,35 +2464,6 @@ fn verdict_words(a: &model::Answer, round: &Ask) -> String {
         v => v.to_string(),
     };
     words + &a.given_on()
-}
-
-/// Where the words go on an ask already answered: that it was sent, and
-/// when; or that he dropped it.
-fn sent_note(t: &Theme, ask: &Ask) -> AnyElement {
-    let sent = |a: &model::Answer| match &a.via {
-        Some(via) => format!("Sent on {via} {}", age(&a.at)),
-        None => format!("Sent {}", age(&a.at)),
-    };
-    let note = match (&ask.answer, ask.taken_off()) {
-        (Some(a), Some(off)) => format!("{} · {} · read only", sent(a), off.to_lowercase()),
-        (Some(a), None) => format!("{} · read only", sent(a)),
-        (None, Some(off)) => format!("{off} {} · read only", age(ask.left_at())),
-        (None, None) => "Read only".into(),
-    };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(GAP_SMALL))
-        .p(px(GAP))
-        .border_t_1()
-        .border_color(t.divider)
-        .bg(t.surface)
-        .text_size(px(META))
-        .text_color(t.text2)
-        .child(div().size(px(tokens::DOT)).rounded_full().bg(t.done))
-        .child(note)
-        .into_any_element()
 }
 
 /// A word in the exchange between rounds: his (under his name on the

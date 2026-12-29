@@ -94,6 +94,9 @@ main{overflow:auto;min-height:0;position:relative}
 .stored-on{margin:0 0 18px;padding:10px 15px;border-radius:var(--radius);background:var(--card);border:var(--card-border)}
 .stored-on p{margin:4px 0 0;white-space:pre-wrap}
 .stored-on b{display:block}
+#untold form{display:flex;flex-wrap:wrap;gap:8px;padding-top:8px}
+#untold select{font:inherit;font-size:16px;height:42px;min-width:0;flex:1 1 130px;padding:0 10px;background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:var(--radius)}
+#untold button{height:42px;padding:0 14px;border-radius:var(--radius);font-weight:700;font-size:16px}
 .stored-on .link{display:inline-block;margin-right:18px}
 @media(max-width:899px){#stored-pane{max-height:none}}
 

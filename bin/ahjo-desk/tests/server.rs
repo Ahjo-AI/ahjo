@@ -2146,3 +2146,35 @@ fn a_picture_dropped_on_a_compared_one_stands_in_its_place(cx: &mut gpui::TestAp
     assert!(answer.attachments[0].name.ends_with(".png"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An answer whose session has not heard says so once he closed the offer, and
+/// a press there brings it back; told, it says nothing (ahjo-wc4q).
+#[gpui::test]
+fn an_answer_nobody_was_told_says_so_and_can_be_told(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-says-untold");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", None));
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["bystander"], &projects);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    answer_in(&server, "L1", "ChatGPT");
+    let first = offered(&app, cx);
+    click(cx, "status-close");
+    settled(&app, cx, 1);
+    assert!(standing(&app, cx).is_none(), "it is closed");
+
+    app.update(cx, |a, cx| {
+        a.set_list(ahjo_app_desk::app::List::Answered, cx)
+    });
+    click(cx, "tell-now");
+    assert_eq!(offered(&app, cx), first, "the offer is back");
+
+    // The session runs again: the press tells it.
+    node.state.lock().unwrap().live.push("lamp-maker".into());
+    click(cx, "tell-now");
+    until(cx, "it told", |_| node.sent().len() == 1);
+    until(cx, "nothing more said", |cx| {
+        cx.debug_bounds("untold").is_none() && untold(&server).is_empty()
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}

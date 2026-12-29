@@ -16,7 +16,7 @@ const ORDER = {grill: 0, decide: 1, look: 2, do: 3, hands: 4, completion: 5};
 // asks: the list, a short line each; ask: the open one, whole; files: what goes with each answer.
 const state = {asks: [], change: 0, ask: null, files: new Map(), id: null, round: 1, archive: false, work: false, selected: null, marks: [], dirty: false, saving: null, pending: null, changing: false, stale: false, base: '[]',
   // stored: the answers kept on the desk and not sent, by ask; ticked: those chosen among them; clean: the open ask as nothing was written on it here.
-  stored: new Map(), storedChange: -1, ticked: new Set(), clean: '',
+  untold: new Map(), stored: new Map(), storedChange: -1, ticked: new Set(), clean: '',
   // from: the stored answer the open one was begun on, by its change; closing, dropping: the notices closed and the stored answers dropped here that the desk has not heard of; posting: how many of those are on their way.
   from: 0, closing: new Set(), dropping: new Map(), posting: 0};
 let noticeTimer, viewer = null;
@@ -141,6 +141,35 @@ function renderInbox() {
 }
 
 // ---- Stored answers: kept on the desk, and nobody told until they are sent or discussed ----
+async function readUntold() {
+  const {asks} = await call('untold_list');
+  state.untold = new Map(asks.map(it => [it.id, it]));
+  renderUntold();
+}
+// An answer whose session has not heard says so. The page cannot see what runs, so it offers the sessions
+// that asked here; a Desk app tells the one chosen.
+let untoldShown = '';
+async function renderUntold(drawn = false) {
+  const a = current(), box = $('#untold'), it = a && a.status !== 'open' && state.untold.get(a.id);
+  if (!a || !box) return;
+  const is = it && it.round === (a.round || 1) ? it : null, shown = JSON.stringify([a.id, is]);
+  if (!drawn && shown === untoldShown) return;
+  untoldShown = shown;
+  box.innerHTML = is ? `<div class="stored-on"><b>${esc(is.session)} ${is.telling === 'unsure' ? 'may not have been told of your answer' : 'has not been told of your answer yet'}</b><p>${is.telling === 'unsure' ? 'The Desk app asks you there whether to tell it again.' : 'The Desk app tells it once it runs, or the session you choose here.'}</p></div>` : '';
+  if (!is || is.telling) return;
+  let askers;
+  try { ({askers} = await call('stored_list', {askers: true})); } catch { return; }
+  if (untoldShown !== shown || $('#untold') !== box || !askers?.length) return;
+  box.innerHTML = box.innerHTML.replace(/<\/div>$/, `<form><select aria-label="Session">${askers.map(name => `<option${name === is.session ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select><button class="primary">Tell it</button></form></div>`);
+  $('form', box).onsubmit = e => { e.preventDefault(); tellSession(a.id, $('select', box).value); };
+}
+async function tellSession(id, session) {
+  try {
+    await call('ask_take', {ids: [id], session});
+    notify(`The Desk app tells ${session}, now or when it is next opened.`);
+    await readUntold();
+  } catch (e) { notify('Not passed on: ' + e.message, true); }
+}
 async function readStored() {
   const {stored, change} = await call('stored_list');
   if (change < state.storedChange) return;
@@ -602,6 +631,7 @@ function renderDetail(a, text = '') {
   ${a.recommend ? `<p class="rec"><b>The agent recommends</b>${esc(a.recommend)}</p>` : ''}
   ${answered && !doc ? `<div class="answered"><b>${esc(answerLine(a) + givenOn(a.answer))}</b>${a.answer?.comment ? `<p>${esc(a.answer.comment)}</p>` : ''}${cameHTML(a)}</div>` : ''}
   <div id="stored-on"></div>
+  <div id="untold"></div>
   ${doc ? paperShell(a, text) : ''}
   ${a.kind === 'hands' ? `<div id="hands">${handsHTML(a)}</div>` : ''}
   ${a.kind === 'completion' ? `<p class="question outcome">${esc(a.outcome)}</p>` : ''}
@@ -629,6 +659,7 @@ function renderDetail(a, text = '') {
   bindDetail();
   if (doc) mountPaper();
   renderMarks();
+  renderUntold(true);
 }
 
 // ---- Files that go with the answer ----
@@ -2206,6 +2237,7 @@ async function follow() {
       stored = now.stored;
       if (isFirst || now.change !== after) await refresh(isFirst);
       else settle();
+      await readUntold();
       after = now.change;
       isFirst = false;
       connected(true);
