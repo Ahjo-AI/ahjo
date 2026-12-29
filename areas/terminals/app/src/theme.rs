@@ -110,8 +110,21 @@ pub mod size {
 
 /// How much of a thing shows when it steps back.
 pub mod fade {
-    /// A device that went away: its windows and rows.
+    /// The last screen of what does not answer, and a mark beside its name.
     pub const DIMMED: f32 = 0.5;
+}
+
+/// `t` for the rows of what does not answer: every word in the theme's
+/// quietest ink, which is still read easily where faded words are not
+/// (ahjo-cany), and no colour that says a thing is alive.
+pub fn away(t: &Theme) -> Theme {
+    Theme {
+        text: t.dim,
+        text2: t.dim,
+        running: t.dim,
+        done: t.dim,
+        ..t.clone()
+    }
 }
 
 /// The colours of the harness marks that keep their own.

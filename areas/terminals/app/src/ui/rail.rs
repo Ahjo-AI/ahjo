@@ -14,7 +14,7 @@ use super::tiles::{DragPreview, Dragged};
 use crate::store::devices;
 use crate::store::sessions::{self, Key};
 use crate::store::workspace::LinkState;
-use crate::theme::{Theme, size, theme};
+use crate::theme::{Theme, away, size, theme};
 use ahjo_app_kit::drag::NodeFile;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::OpensPopup;
@@ -180,19 +180,21 @@ impl Terminals {
             // A search looks into a folded node too, and folds none.
             let searching = !query.trim().is_empty();
             let folded = !searching && self.node_folded(&n.node);
+            let quiet = away(&t);
+            let ink = if n.live { &t } else { &quiet };
             let mut block = div()
                 .flex()
                 .flex_col()
                 .when(i > 0, |d| d.border_t_1().border_color(t.divider))
-                .child(self.node_heading(&t, n, found.len(), folded, searching, cx));
+                .child(self.node_heading(ink, n, found.len(), folded, searching, cx));
             for group in sessions::groups(&found).iter().filter(|_| !folded) {
                 if !self.collapsed(&group.fold_key(&n.node)) {
                     self.rail_shown
                         .extend(group.members.iter().map(|s| Key::of(s)));
                 }
-                block = block.child(self.group(&t, &n.node, group, n.live, cx));
+                block = block.child(self.group(ink, &n.node, group, n.live, cx));
             }
-            list = list.child(block.when(!n.live, |b| b.opacity(crate::theme::fade::DIMMED)));
+            list = list.child(block);
         }
         // A row chosen that is no longer drawn: the first is chosen again.
         if self
@@ -307,11 +309,12 @@ impl Terminals {
                             .justify_center()
                             .rounded(px(size::RADIUS))
                             .cursor_pointer()
-                            .when(s.silent && n.live, |d| {
-                                d.opacity(crate::theme::fade::DIMMED)
-                            })
                             .text_size(px(size::SMALL))
-                            .text_color(if in_focused { t.text } else { t.text2 })
+                            .text_color(match (s.silent || !n.live, in_focused) {
+                                (true, _) => t.dim,
+                                (_, true) => t.text,
+                                _ => t.text2,
+                            })
                             .when(in_focused, |d| {
                                 d.bg(t.raised).font_weight(FontWeight::SEMIBOLD)
                             })
@@ -483,6 +486,9 @@ impl Terminals {
     }
 
     fn row(&self, t: &Theme, s: &Session, live: bool, cx: &mut Context<Self>) -> AnyElement {
+        let is_away = s.silent || !live;
+        let quiet = away(t);
+        let t = if is_away { &quiet } else { t };
         let key = Key::of(s);
         let shown = self.settings.workspace.bound(&key);
         let in_focused = self.in_focused(&key);
@@ -514,8 +520,6 @@ impl Terminals {
             .group(group.clone())
             .debug_selector(move || selector)
             .when(anchor, |d| d.relative().child(self.pick_row.track()))
-            // The whole node is dimmed while it is away.
-            .when(s.silent && live, |d| d.opacity(crate::theme::fade::DIMMED))
             .min_h(px(size::ROW))
             .mx(px(inset))
             // The names stand under their group's name.
@@ -571,6 +575,7 @@ impl Terminals {
                 div()
                     .flex_none()
                     .w(px(size::HARNESS_SLOT))
+                    .when(is_away, |d| d.opacity(crate::theme::fade::DIMMED))
                     .flex()
                     .justify_center()
                     .children(match sessions::running(s) {

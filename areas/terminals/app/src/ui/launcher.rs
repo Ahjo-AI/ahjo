@@ -9,7 +9,7 @@ use crate::remote::Remote;
 use crate::store::settings::launched_in;
 use crate::store::workspace::LinkState;
 use crate::store::{devices, launch, launch_flags};
-use crate::theme::{size, theme};
+use crate::theme::{away, size, theme};
 use ahjo_app_kit::host::Host;
 use ahjo_app_kit::text::fuzzy;
 use ahjo_app_kit::widgets::field::{FieldEvent, TextField};
@@ -561,12 +561,14 @@ impl Launcher {
         if devices.iter().map(|d| d.nodes.len()).sum::<usize>() < 2 {
             return None;
         }
+        let quiet = away(&t);
         let i = self.index;
         let mut row = div().flex().flex_wrap().gap(px(6.));
         for d in devices {
             for n in &d.nodes {
                 let chosen = target == Some(n.node.as_str());
                 let node = n.node.clone();
+                let ink = if n.live { &t } else { &quiet };
                 let chip = div()
                     .id(gpui::SharedString::from(format!("node-{i}-{}", n.node)))
                     .h(px(28.))
@@ -577,14 +579,13 @@ impl Launcher {
                     .border_1()
                     .border_color(if chosen { t.accent } else { t.divider })
                     .when(chosen, |c| c.bg(t.accent_soft()))
-                    .child(node_mark::name(&t, n.label.clone()));
+                    .child(node_mark::name(ink, n.label.clone()));
                 row = row.child(if n.live {
                     chip.cursor_pointer()
                         .on_click(cx.listener(move |l, _, _, cx| l.point_at(&node, cx)))
                 } else {
                     let why = format!("{} is away", n.label);
-                    chip.opacity(crate::theme::fade::DIMMED)
-                        .tooltip(move |_, cx| cx.new(|_| kit::Tip(why.clone().into())).into())
+                    chip.tooltip(move |_, cx| cx.new(|_| kit::Tip(why.clone().into())).into())
                 });
             }
         }
