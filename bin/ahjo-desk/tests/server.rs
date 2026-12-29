@@ -170,6 +170,27 @@ fn a_homes_desks_are_found_and_answered_from_its_address(cx: &mut gpui::TestAppC
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A desk with a repository shows once the node has said how its project
+/// stands. Until then it is no news that there are none.
+#[gpui::test]
+fn desks_whose_projects_are_not_known_yet_are_said_to_be_read(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-reading");
+    let desks = "[desk]\nuser = \"Robin\"\n[desk.desks.lamps]\nname = \"Lamps\"\n\
+        prefix = \"L\"\nrepo = \"/p/lamps\"\n";
+    let server = Server::start(&dir, desks);
+    // A node that takes the question and never answers.
+    let node = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = json!({"node": format!("http://{}", node.local_addr().unwrap())});
+    std::fs::write(dir.join("desk.json"), config.to_string()).unwrap();
+    let (app, cx) = open_at(vec![Place::parse(&server.url)], None, &dir, false, cx);
+    until(cx, "the desk listed", |cx| {
+        app.read_with(cx, |a, _| a.desks[0].place.repo == "/p/lamps")
+    });
+    assert!(!app.read_with(cx, |a, _| a.statuses_known()));
+    assert!(cx.debug_bounds("empty-Reaching the desks…").is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn a_home_that_is_away_shows_what_was_last_read_and_keeps_the_answer(
     cx: &mut gpui::TestAppContext,

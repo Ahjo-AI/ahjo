@@ -66,7 +66,13 @@ impl Render for DeskApp {
             // through.
             div().size_full().into_any_element()
         } else if self.on().next().is_none() {
-            with_notices(self.notices(cx), no_desks(&t))
+            // A desk waits for the word on its project before it shows.
+            let is_reading = !self.desks.is_empty() && !self.statuses_known();
+            let said = match is_reading {
+                true => pane::empty(&t, READING_DESKS, None).into_any_element(),
+                false => no_desks(&t),
+            };
+            with_notices(self.notices(cx), said)
         } else if full {
             let stage = self.stage(None, window, cx);
             div()
@@ -423,7 +429,7 @@ impl DeskApp {
                 Some(lines(div()).children(trouble).into_any_element()),
             )
             .into_any_element(),
-            Reached::Waiting => vacant(t, "Reaching the desks…", None).into_any_element(),
+            Reached::Waiting => vacant(t, READING_DESKS, None).into_any_element(),
             Reached::None => vacant(
                 t,
                 "No desk is answering. The Desk reads each one again when it comes back.",
@@ -2502,6 +2508,8 @@ fn comment(
         .child(prose(t, readable(sel, t, c.text.trim(), BLOCK), false))
         .into_any_element()
 }
+
+const READING_DESKS: &str = "Reaching the desks…";
 
 fn no_desks(t: &Theme) -> AnyElement {
     div()
