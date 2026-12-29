@@ -67,7 +67,8 @@ pub struct News {
     pub partial: Option<PartialIndex>,
 }
 
-/// Whether the brain and its remote keep up with each other.
+/// Whether the brain and its remote keep up with each other, and the originals
+/// with their backup.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Pushes {
     /// They do, or there is no remote.
@@ -81,6 +82,9 @@ pub enum Pushes {
     /// Only a lock that Git left keeps it from packing the history: which,
     /// and what to do.
     Unpacked(String),
+    /// Only the backup of the originals has not succeeded for two days: since
+    /// when, and what to look at.
+    NotBackedUp(String),
     /// A node cannot tell.
     Untold,
 }

@@ -1,6 +1,7 @@
 //! Where a brain's files are.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ahjo_brain_contract::pages::ANSWERING;
 use ahjo_core::Error;
@@ -26,9 +27,39 @@ struct Section {
 #[serde(default, deny_unknown_fields)]
 pub struct Backup {
     take_out: Option<PathBuf>,
+    succeeded: Option<PathBuf>,
 }
 
+/// How long the backup of the originals may go without a success.
+const BACKED_UP_WITHIN: Duration = Duration::from_secs(48 * 60 * 60);
+
 impl Backup {
+    /// The file whose date is the backup's last success, if one is named.
+    pub fn succeeded(config: &Config) -> Result<Option<PathBuf>, Error> {
+        let set = config.section::<Section>(crate::SECTION)?.backup;
+        Ok(set.succeeded.map(|named| config.path(&named)))
+    }
+
+    /// What is wrong when that was too long ago, and what to look at.
+    pub fn fault(succeeded: &Path) -> Option<String> {
+        let last = succeeded.metadata().and_then(|file| file.modified());
+        let since = match last {
+            Ok(last) if last.elapsed().unwrap_or_default() <= BACKED_UP_WITHIN => return None,
+            Ok(last) => {
+                let last = jiff::Zoned::try_from(last)
+                    .map(|last| last.strftime("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_default();
+                format!("has not succeeded since {last}")
+            }
+            Err(_) => "has no success on record".to_owned(),
+        };
+        Some(format!(
+            "The backup of the originals {since}: newer originals may be only on this disk. Look \
+             at the log of the program that makes the backup; each success of it dates {}",
+            succeeded.display()
+        ))
+    }
+
     /// Where the user names that program.
     pub fn setting(config: &Config) -> String {
         format!(

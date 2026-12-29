@@ -72,7 +72,8 @@ out this machine's room, and ask Host where it does.
   --state           folder: the state folder to ask in
 
 Without --memory and --hold a job nobody knows reserves all of the memory
-for jobs. Exit codes: the command's own; 75 there is no room for it, 69 the
+for jobs. Exit codes: the command's own; 75 there is no room for it, in memory
+or for --all-cores on the disk, 69 the
 state cannot be read, 125 the command could not be started, 2 the command
 line was wrong.";
 
@@ -121,6 +122,8 @@ made over one that is there, or while a job runs in the folder's slice.
            Windows' memory and the graphics card, and the command that gives
            WSL's file cache back; what is not named is taken not to be there),
            swap_gib, wsl_floor_gib, windows_floor_gib, card_headroom_gib,
+           disk_floor_gib (with less free on the disk it is started on, a job
+           with --all-cores, such as a build, is refused; 0 when left out),
            all_core_jobs, windows_ramp_s, front_after_s, repeated_within_s,
            repeat_every_s, look_every_s, sample_every_s and starts_within_s";
 
@@ -587,6 +590,7 @@ fn run_job(args: Vec<OsString>) -> i32 {
         programs,
         appears_within,
         sample_every,
+        disk_floor,
     } = settings;
     let asker = Asker {
         program: Measured::Value(program),
@@ -615,6 +619,7 @@ fn run_job(args: Vec<OsString>) -> i32 {
     let starter = Starter {
         admission,
         scopes: SystemdRun { swap },
+        disk_floor,
         gate: vec![own.into(), "host".into(), GATE.into()],
         appears_within,
         sample_every,
@@ -798,6 +803,8 @@ struct Settings {
     programs: Programs,
     appears_within: Duration,
     sample_every: Duration,
+    /// Free bytes below which no job that uses every core starts.
+    disk_floor: u64,
 }
 
 /// Each time in seconds. What is not said is as heavy and gpu-lock have it,
@@ -811,6 +818,7 @@ struct Written {
     wsl_floor_gib: Option<f64>,
     windows_floor_gib: Option<f64>,
     card_headroom_gib: Option<f64>,
+    disk_floor_gib: Option<f64>,
     all_core_jobs: Option<usize>,
     windows_ramp_s: Option<f64>,
     front_after_s: Option<f64>,
@@ -879,6 +887,7 @@ impl Settings {
         };
         Ok(Settings {
             swap: size("swap_gib", written.swap_gib, 2.)?,
+            disk_floor: size("disk_floor_gib", written.disk_floor_gib, 0.)?,
             programs: Programs {
                 windows: written.windows.map(program),
                 card: written.card.map(program),

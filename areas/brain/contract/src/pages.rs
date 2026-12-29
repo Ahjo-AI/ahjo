@@ -1106,6 +1106,10 @@ pub struct BrainStatus {
     /// gone from everywhere yet: what is left, and what to do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taking_out_fault: Option<String>,
+    /// The backup of the originals has not succeeded for two days: since when,
+    /// and what to look at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_fault: Option<String>,
 }
 
 /// What the gardener does, and how each of its jobs last ended.

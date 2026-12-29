@@ -28,6 +28,8 @@
 //!                            # any more, and ends well once that is all of them. One without its
 //!                            # line leaves the work unfinished; the user is shown whatever else
 //!                            # it prints. Without this setting no backup is touched
+//! succeeded = "~/backed-up"  # a file that the backup touches each time it succeeds, with nothing
+//!                            # new too; `brain status` tells when that was over two days ago
 //! ```
 
 mod agent;
@@ -89,6 +91,8 @@ struct Server {
     data: PathBuf,
     gardener: Arc<gardener::Gardener>,
     judged: Arc<signs::Judged>,
+    /// The file whose date is the last success of the originals' backup.
+    backed_up: Option<PathBuf>,
     /// What it does at its own time, which ends with the server.
     _tasks: tokio::task::JoinSet<()>,
 }
@@ -126,6 +130,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         judged: Arc::new(signs::Judged::new(setup.dir.join("signs.json"))),
         folders,
         data: setup.dir.clone(),
+        backed_up: settings::Backup::succeeded(&setup.config)?,
         asker: Arc::new(asker),
         keyed: Arc::default(),
         summed: Arc::default(),
@@ -147,6 +152,7 @@ impl Area for Server {
             .chain(meaning_fault(&self.brain))
             .chain(self.gardener.fault())
             .chain(taking_out::fault(&self.data))
+            .chain(self.backed_up.as_deref().and_then(settings::Backup::fault))
             .collect()
     }
 
@@ -329,6 +335,7 @@ impl Area for Server {
             }),
             self.tends(Effect::Reads, {
                 let data = self.data.clone();
+                let backed_up = self.backed_up.clone();
                 move |gardener, _: StatusShow| {
                     let brain = &gardener.brain;
                     let (kept, stopped) = brain.kept()?;
@@ -340,6 +347,7 @@ impl Area for Server {
                         meaning_fault: meaning_fault(brain),
                         tending_fault: gardener.fault(),
                         taking_out_fault: taking_out::fault(&data),
+                        backup_fault: backed_up.as_deref().and_then(settings::Backup::fault),
                     })
                 }
             }),

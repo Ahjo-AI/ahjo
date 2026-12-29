@@ -43,6 +43,7 @@ impl Made {
         made.git(&["init", "-q", "-b", "main"]);
         made.git(&["config", "user.name", "Robin"]);
         made.git(&["config", "user.email", "robin@example.org"]);
+        std::fs::write(made.backed_up(), "").unwrap();
         made.write("brain.toml", &format!("inbox = \"{INBOX}\"\n"));
         for (path, text) in pages {
             made.write(path, text);
@@ -78,6 +79,11 @@ impl Made {
 
     pub fn pages(&self) -> PathBuf {
         self.dir.join("pages")
+    }
+
+    /// The file whose date is the last success of the originals' backup.
+    pub fn backed_up(&self) -> PathBuf {
+        self.dir.join("backed-up")
     }
 
     pub fn cache(&self) -> PathBuf {
@@ -121,8 +127,10 @@ impl Made {
         let at = std::fs::read_to_string(self.dir.join("at")).unwrap_or("127.0.0.1:0".into());
         let file = self.dir.join("main.toml");
         let text = format!(
-            "[server]\ndata = \"data\"\nlisten = \"{at}\"\n[brain]\npages = {:?}\n",
-            self.pages()
+            "[server]\ndata = \"data\"\nlisten = \"{at}\"\n[brain]\npages = {:?}\n\
+             [brain.backup]\nsucceeded = {:?}\n",
+            self.pages(),
+            self.backed_up()
         );
         std::fs::write(&file, text).unwrap();
         let instance = Instance::load(BRAIN, &file).unwrap();

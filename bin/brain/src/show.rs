@@ -572,6 +572,7 @@ pub fn status(status: &BrainStatus) -> String {
         .chain(meaning)
         .chain(tending)
         .chain(taking_out)
+        .chain(status.backup_fault.clone())
         .collect();
     match lines.is_empty() {
         true => "nothing needs you".to_owned(),

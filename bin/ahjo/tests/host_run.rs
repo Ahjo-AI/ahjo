@@ -593,6 +593,29 @@ fn a_job_that_can_never_fit_is_told_its_numbers() {
 }
 
 #[test]
+fn a_build_is_refused_while_the_disk_is_nearly_full() {
+    let machine = Machine::new("disk");
+    // No disk has as much free.
+    machine.settings("disk_floor_gib = 1000000\n");
+    let (code, said) = machine.told(&["run", "--memory=1", "--all-cores", "--", "true"]);
+    assert_eq!(code, Some(75), "{said}");
+    assert!(
+        said.starts_with("ahjo host: true was not started: the disk it is started on has "),
+        "{said}"
+    );
+    assert!(
+        said.contains("a build needs 1000000 GiB to begin"),
+        "{said}"
+    );
+    assert_eq!(machine.ledger()["granted"], serde_json::json!([]));
+    // What is no build goes on, and so does a build inside a job.
+    let script =
+        r#"cd /; sh -c "$ENTER" sh "$AHJO" host run --memory=1 --all-cores -- sh -c 'exit 5'"#;
+    let args = ["run", "--memory=2", "--", "sh", "-c", script];
+    assert_eq!(machine.told(&args).0, Some(5));
+}
+
+#[test]
 fn a_job_that_waits_says_why_and_one_that_takes_the_whole_pool_says_so() {
     let machine = Machine::new("waits");
     let mut first = machine.start(&[], "begin; wait_for end");

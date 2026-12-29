@@ -37,13 +37,19 @@ impl At<'_> {
     pub async fn pushes(&self) -> Result<Pushes, Error> {
         let status = self.call(&StatusShow {}).await?;
         let unpushed = status.unpushed.map(|unpushed| unpushed.text);
-        let told = match (&unpushed, &status.lock_fault, &status.maintenance_fault) {
-            (Some(_), _, _) => Pushes::Failed,
-            (None, Some(_), _) => Pushes::Locked,
-            (None, None, Some(_)) => Pushes::Unpacked,
-            (None, None, None) => return Ok(Pushes::Fine),
+        let all = [
+            unpushed,
+            status.lock_fault,
+            status.maintenance_fault,
+            status.backup_fault,
+        ];
+        let told = match all.each_ref().map(Option::is_some) {
+            [true, _, _, _] => Pushes::Failed,
+            [_, true, _, _] => Pushes::Locked,
+            [_, _, true, _] => Pushes::Unpacked,
+            [_, _, _, true] => Pushes::NotBackedUp,
+            _ => return Ok(Pushes::Fine),
         };
-        let all = [unpushed, status.lock_fault, status.maintenance_fault];
         let all: Vec<String> = all.into_iter().flatten().collect();
         Ok(told(all.join("\n")))
     }

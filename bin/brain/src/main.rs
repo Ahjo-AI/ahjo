@@ -96,7 +96,8 @@ usage:
                                           files as last committed, or leave them as they are
   brain status                            what needs you: commits that could not be pushed, a lock Git left
                                           that stops pulls or keeps it from packing, writes that wait to be
-                                          settled, and edits that are kept
+                                          settled, edits that are kept, and a backup of the
+                                          originals that has not succeeded for two days
   brain signs                             signs that a page may be wrong, each with its line, why and
                                           since when: links to what is gone, and to a desk ask that
                                           was answered again after the line was written

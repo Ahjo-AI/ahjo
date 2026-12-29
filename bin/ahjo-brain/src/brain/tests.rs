@@ -311,6 +311,15 @@ fn a_failed_push_is_told_where_it_can_be() {
     let brain = made.at(&[&server.url]);
     let pushes = |brain: &Brain| now(brain.refresh(None)).unwrap().1.pushes;
     assert_eq!(pushes(&brain), Pushes::Fine);
+    let backed_up = std::fs::File::create(made.backed_up()).unwrap();
+    let long = std::time::SystemTime::now() - std::time::Duration::from_secs(49 * 60 * 60);
+    backed_up.set_modified(long).unwrap();
+    let told = pushes(&brain);
+    assert!(
+        matches!(&told, Pushes::NotBackedUp(told) if told.contains("backed-up")),
+        "{told:?}"
+    );
+    std::fs::File::create(made.backed_up()).unwrap();
     let lock = made.pages().join(".git/objects/maintenance.lock");
     let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(13 * 60 * 60);
     let left = std::fs::File::create(&lock).unwrap();

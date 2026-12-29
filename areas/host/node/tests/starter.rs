@@ -299,6 +299,7 @@ fn starter(job: impl Iterator<Item = OsString>) {
     let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
     let asks: Asks = serde_json::from_str(&std::env::var(ASK).unwrap()).unwrap();
     let starter = Starter {
+        disk_floor: 0,
         admission: admission(&dir),
         scopes: FakeScopes,
         gate: part("gate"),

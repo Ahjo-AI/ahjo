@@ -16,7 +16,7 @@
 
 mod channel;
 mod cpu;
-mod disk;
+pub(crate) mod disk;
 mod facts;
 #[cfg(target_os = "linux")]
 pub(crate) use facts::threads;

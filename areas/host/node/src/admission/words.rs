@@ -24,6 +24,17 @@ pub(super) fn gib(bytes: u64) -> String {
     }
 }
 
+/// What a job that uses every core is told instead of filling the disk.
+pub(super) fn disk_is_low(program: &str, free: u64, floor: u64) -> String {
+    format!(
+        "{program} was not started: the disk it is started on has {} free, and a build needs {} \
+         to begin (disk_floor_gib). Delete build output that nobody uses, such as the target \
+         folder of a finished worktree, and start it again",
+        gib(free),
+        gib(floor)
+    )
+}
+
 /// Which reason to wait was told last, and when.
 #[derive(Default)]
 pub(super) struct Told(Option<(WaitReason, bool, Instant)>);

@@ -24,6 +24,7 @@ use super::signals::{Heard, Signals, die_of, sleep};
 use super::{
     Admission, Ask, Error, Grant, Outcome, Reads, Sccache, Standing, identity, needs, words,
 };
+use crate::host::disk;
 use crate::meter::cgroup;
 
 /// Tells a job its claim's id, for the record of what it asks in turn. It is
@@ -55,6 +56,9 @@ pub struct Starter<S> {
     /// How long a scope may take to appear.
     pub appears_within: Duration,
     pub sample_every: Duration,
+    /// Free bytes on the disk this process starts on, below which no job that
+    /// uses every core begins.
+    pub disk_floor: u64,
     pub sccache: Option<Sccache>,
 }
 
@@ -197,6 +201,16 @@ impl<S: Scopes> Starter<S> {
                 return unmeasured(Exit::Signal(signal));
             }
             Err(error) => return fails(error.exit_code(), &error),
+        }
+
+        // Not before the wait, in which other builds fill it.
+        if needs.all_cores
+            && let Some(disk) = disk::usage(".")
+            && disk.total - disk.used < self.disk_floor
+        {
+            self.give_back(&claim);
+            let free = disk.total - disk.used;
+            return fails(NO_ROOM, &words::disk_is_low(&name, free, self.disk_floor));
         }
 
         if let Some(sccache) = &self.sccache {
