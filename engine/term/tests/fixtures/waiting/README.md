@@ -39,5 +39,6 @@ comes from:
   - `claude-suggested.txt`: Claude Code's grey suggestion of what to say next, dim.
   - `claude-typed.txt` and `codex-typed.txt`: a message half written.
   - `claude-paragraphs.txt`, `codex-paragraphs.txt`, `pi-typed.txt` and `grok-minimal-typed.txt`: one with an empty line in it.
+  - `claude-tall*.txt`: whole screens of 80x16, 2026-12-29 (ahjo-88tt.35), whose draft is taller than the pane, so that its start is off the screen: the cursor at its end, the cursor further up, a draft of one wrapped line, and one whose prompt still shows but not the rule over it. They end by putting the cursor back.
   - `claude-shell-mode.txt` and `codex-shell-mode.txt`: the mode that `!` opens, with nothing after it.
   - `codex-filled-*.txt` and `codex-bare-*.txt`: the same composer in its other two styles. Codex 0.180.0 fills it where the terminal answers at start what its background colour is (here a tmux `window-style`), draws rules where it does not, and draws neither with `TERM=screen`, which has 16 colours.

@@ -484,7 +484,10 @@ pub fn drafted(harness: Harness, screen: &Screen) -> bool {
 }
 
 /// The rows of Claude Code's composer: from its prompt, right under a rule
-/// that may end in the session's name, to the last rule on screen.
+/// that may end in the session's name, to the last rule on screen. It draws a
+/// draft whole, so the start of one taller than the pane is off the screen:
+/// then every row above the last rule is the draft's, and the cursor is in it.
+/// The transcript (Ctrl+O) ends in a rule too, and hides the cursor.
 fn claude_composer<'a>(
     screen: &Screen,
     first: impl Fn(usize) -> &'a str,
@@ -492,8 +495,15 @@ fn claude_composer<'a>(
     let close = lines(screen).iter().rposition(|line| rule(line))?;
     let top = (1..close)
         .rev()
-        .find(|&row| ["❯", "!"].contains(&first(row)) && first(row - 1) == "─")?;
-    Some(top..close)
+        .find(|&row| ["❯", "!"].contains(&first(row)) && first(row - 1) == "─");
+    let fills_the_pane = || {
+        screen.cursor.visible
+            && usize::from(screen.cursor.row) < close
+            && ["❯", "!", " ", ""].contains(&first(0))
+            && (1..close).all(|row| first(row).trim().is_empty())
+    };
+    top.or_else(|| fills_the_pane().then_some(0))
+        .map(|top| top..close)
 }
 
 /// Whether a pointer can be pasted without overwriting a user's input.
@@ -685,6 +695,10 @@ mod tests {
             ("claude-typed.txt", Harness::Claude, true),
             ("claude-paragraphs.txt", Harness::Claude, true),
             ("claude-shell-mode.txt", Harness::Claude, true),
+            ("claude-tall.txt", Harness::Claude, true),
+            ("claude-tall-cursor-above.txt", Harness::Claude, true),
+            ("claude-tall-wrapped.txt", Harness::Claude, true),
+            ("claude-tall-by-a-row.txt", Harness::Claude, true),
             ("codex-empty.txt", Harness::Codex, false),
             ("codex-typed.txt", Harness::Codex, true),
             ("codex-paragraphs.txt", Harness::Codex, true),
@@ -705,6 +719,31 @@ mod tests {
             ("freehand-typed.txt", Harness::Freehand, true),
         ] {
             assert_eq!(drafted(harness, &fixture(name)), is_drafted, "{name}");
+        }
+    }
+    /// ahjo-88tt.35: what looks like a draft taller than its pane and is none.
+    #[test]
+    fn a_rule_under_indented_rows_is_not_always_a_tall_draft() {
+        let output = "  a tool's output\n  and more\n─────\n";
+        for (what, text) in [
+            (
+                "an empty composer at the top of a small pane",
+                "❯ \n─────\n  footer\x1b[1;3H".to_owned(),
+            ),
+            (
+                "the transcript, which hides the cursor",
+                format!("{output}  Showing detailed transcript\x1b[?25l\x1b[1;1H"),
+            ),
+            (
+                "a question under the rule",
+                format!("{output}  Proceed?\n  Yes"),
+            ),
+            (
+                "a reply over the rule",
+                "● A reply\n  in two rows\n─────\n\x1b[2;3H".to_owned(),
+            ),
+        ] {
+            assert!(!drafted(Harness::Claude, &screen(&text)), "{what}");
         }
     }
     /// `claude-agents.txt` with its rows changed.

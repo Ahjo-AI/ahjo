@@ -1,0 +1,14 @@
+  line 21 of a long half written message
+  line 22 of a long half written message
+  line 23 of a long half written message
+  line 24 of a long half written message
+  line 25 of a long half written message
+  line 26 of a long half written message
+  line 27 of a long half written message
+  line 28 of a long half written message
+  line 29 of a long half written message
+  line 30 of a long half written message
+  and its end
+[37m────────────────────────────────────────────────────────────────────────────────
+  [2m/work · Opus 5.6 Med · chunk2 (chunk2) · 0[0m
+[2m[37m  [0m[91m⏵⏵ bypass permissions on [2m[37m(shift+tab to cycle)[0m[11;14H

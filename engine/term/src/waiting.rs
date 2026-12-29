@@ -508,7 +508,9 @@ mod tests {
             let Some(stem) = name.strip_suffix(".txt") else {
                 continue;
             };
-            let asks = !others.contains(&&*name) && !quiet.iter().any(|end| stem.ends_with(end));
+            let asks = !others.contains(&&*name)
+                && !quiet.iter().any(|end| stem.ends_with(end))
+                && !stem.starts_with("claude-tall");
             let rows = plain(&name);
             let shown = waiting(rows.iter().map(String::as_str));
             assert_eq!(shown.is_some(), asks, "{name}: {shown:?}");
