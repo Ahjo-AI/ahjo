@@ -1,6 +1,6 @@
 //! A path a session printed, opened from a click on it ([`links`]): in
 //! Files in the window's panel, on the session's device, at the line and
-//! column named after it.
+//! column named after it. A right click copies it instead, whole.
 //!
 //! Most paths open as printed. Two kinds ask the device first:
 //!
@@ -178,16 +178,33 @@ impl Found {
     }
 }
 
+/// What is done with the place a printed path names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum Follow {
+    Open,
+    Copy,
+}
+
+impl Follow {
+    fn act(self, opening: Opening) -> Act {
+        match self {
+            Follow::Open => Act::OpenPrinted(opening),
+            Follow::Copy => Act::CopyText(opening.path),
+        }
+    }
+}
+
 impl Terminals {
-    /// Opens the path link `link` clicked at `at` in the window showing
+    /// Opens or copies the path link `link` clicked at `at` in the window showing
     /// `pane`. A relative path is the folder's of the pane the window
     /// shows, which tmux is asked for, as the session's own folder is its
     /// active pane's; a `~` its folder does not tell is the node's home.
-    pub(super) fn open_printed(
+    pub(in crate::ui) fn follow_printed(
         &mut self,
         pane: PaneAt,
         link: Link,
         at: Point<Pixels>,
+        follow: Follow,
         cx: &mut Context<Self>,
     ) {
         let Target::Path(printed, line) = link.target else {
@@ -216,7 +233,7 @@ impl Terminals {
                 line,
                 column: link.column,
             };
-            return self.ask_link(opening.ask(), cx);
+            return self.follow_to(opening, follow, cx);
         }
         let click = self.link_clicks;
         let column = link.column;
@@ -271,14 +288,14 @@ impl Terminals {
                     incomplete: false,
                 } if places.len() == 1 => {
                     let path = places.into_iter().next().expect("one");
-                    s.ask_link(opening(path).ask(), cx)
+                    s.follow_to(opening(path), follow, cx)
                 }
                 Found::Places { places, incomplete } => {
                     let acts = s.acts();
                     let mut items: Vec<MenuRow> = places
                         .iter()
                         .take(OFFERED)
-                        .map(|p| acts.row(p.clone(), Act::OpenPrinted(opening(p.clone()))))
+                        .map(|p| acts.row(p.clone(), follow.act(opening(p.clone()))))
                         .collect();
                     if places.len() > OFFERED {
                         let more = places.len() - OFFERED;
@@ -293,6 +310,13 @@ impl Terminals {
             });
         })
         .detach();
+    }
+
+    fn follow_to(&mut self, opening: Opening, follow: Follow, cx: &mut Context<Self>) {
+        match follow {
+            Follow::Open => self.ask_link(opening.ask(), cx),
+            Follow::Copy => self.copy_text(opening.path, cx),
+        }
     }
 }
 

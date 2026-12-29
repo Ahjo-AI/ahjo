@@ -115,6 +115,9 @@ pub enum Act {
     Restart(Key),
     /// Opens one of the places a printed path names.
     OpenPrinted(super::tiles::printed_path::Opening),
+    /// Copies the whole path a printed one names, as its pane's device has it.
+    CopyPrinted(PaneAt, crate::term::links::Link, gpui::Point<gpui::Pixels>),
+    CopyText(String),
 }
 
 /// Makes the page's menu rows: a kit [`MenuRow`] whose click does an
@@ -2087,6 +2090,17 @@ impl Terminals {
             }
             Act::Restart(k) => self.restart(k, cx),
             Act::OpenPrinted(opening) => return self.ask_link(opening.ask(), cx),
+            Act::CopyPrinted(pane, link, at) => {
+                self.link_clicks = self.link_clicks.wrapping_add(1);
+                return self.follow_printed(
+                    pane,
+                    link,
+                    at,
+                    super::tiles::printed_path::Follow::Copy,
+                    cx,
+                );
+            }
+            Act::CopyText(text) => return self.copy_text(text, cx),
         }
         self.sync(cx);
         self.save(cx);

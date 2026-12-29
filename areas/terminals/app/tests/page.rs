@@ -1180,6 +1180,35 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     click(cx, "panel-name-0".into());
     closed(cx, "the panel's name, over the item");
 
+    // A path the session printed, right-clicked: its menu copies it whole,
+    // without the line after it.
+    let line = "printf '\\033[2J\\033[H/srv/lamp/plan.md:12\\n'";
+    tmux(&running, &["send-keys", "-t", "alpha", line, "Enter"]);
+    let path = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| {
+            let text = p.window_text(0)?;
+            let printed = |l: &str| l.trim() == "/srv/lamp/plan.md:12";
+            let row = text.lines().position(printed)?;
+            let geo = p.geo.borrow()[0];
+            let (origin, cell) = (geo.origin?, geo.cell?);
+            Some(gpui::point(
+                origin.x + cell.width * 3. + px(2.),
+                origin.y + cell.height * row as f32 + px(2.),
+            ))
+        })
+    };
+    until(cx, "the path printed", |cx| path(cx).is_some());
+    let at = path(cx).expect("printed");
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+    until(cx, "the path's menu", |cx| {
+        cx.debug_bounds("menu-label-Copy path").is_some()
+    });
+    click(cx, "menu-label-Copy path".into());
+    until(cx, "the path copied", |cx| {
+        cx.read_from_clipboard().and_then(|c| c.text()) == Some("/srv/lamp/plan.md".into())
+    });
+
     // A diagram the session printed, clicked: its chip hides it.
     let command = "printf '\\033[2J\\033[Hflowchart LR\\n    A[Build] --> B[Test]\\n\\ndone\\n'";
     tmux(&running, &["send-keys", "-t", "alpha", command, "Enter"]);

@@ -41,6 +41,7 @@ use std::sync::Arc;
 mod drag;
 pub(super) mod pictures;
 pub(super) mod printed_path;
+use printed_path::Follow;
 
 #[derive(Clone)]
 pub(super) struct Selecting {
@@ -2212,7 +2213,7 @@ impl Terminals {
     /// Puts a selection on the clipboard and says whether it got there. The
     /// platform's write reports nothing (Windows fails when another program
     /// holds the clipboard open), so the clipboard is read back.
-    fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
         let text = keys::copied(text);
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         let landed = cx.read_from_clipboard().and_then(|c| c.text());
@@ -2444,7 +2445,12 @@ impl Terminals {
             MouseButton::Right => mouse::Button::Right,
             _ => return,
         };
-        let on_link = e.button == MouseButton::Left && self.link_at(i, e.position).is_some();
+        let on_link = match e.button {
+            MouseButton::Left => self.link_at(i, e.position).is_some(),
+            // Its menu copies the path.
+            MouseButton::Right => self.copy_path_row(i, e.position).is_some(),
+            _ => false,
+        };
         let mut click = None;
         if let Some((mode, pane)) = self.mouse_mode(i, e.modifiers.shift)
             && mouse::click_reaches_the_program(mode, on_link)
@@ -2503,7 +2509,7 @@ impl Terminals {
             }
             // A right click copies a selection, else offers the menu.
             MouseButton::Right if !self.copy_selection(i, cx) => {
-                let items = if peek {
+                let mut items = if peek {
                     self.peek_menu()
                 } else {
                     match (
@@ -2514,6 +2520,9 @@ impl Terminals {
                         _ => vec![],
                     }
                 };
+                if let Some(copy) = self.copy_path_row(i, e.position) {
+                    items.splice(0..0, [copy, MenuRow::rule()]);
+                }
                 if !items.is_empty() {
                     // A point in the terminal, not a thing on it.
                     self.menu(items, Spot::point(e.position), cx);
@@ -2606,15 +2615,30 @@ impl Terminals {
         links::at(&s.term, GridPoint::new(line, Column(col))).map(|l| (col, row, l))
     }
 
+    /// The pane window `i` is reading: the one read back, or its live one.
+    fn read_pane(&self, i: usize) -> Option<PaneAt> {
+        match self.histories.get(&i) {
+            Some(h) => Some(h.pane.clone()),
+            None => self.slot_pane(i),
+        }
+    }
+
+    /// "Copy path" over a printed path at `at` in window `i`.
+    fn copy_path_row(&self, i: usize, at: gpui::Point<Pixels>) -> Option<MenuRow> {
+        let (_, _, link) = self.link_at(i, at)?;
+        let pane = self.read_pane(i)?;
+        matches!(link.target, links::Target::Path(..)).then(|| {
+            self.acts()
+                .row("Copy path", Act::CopyPrinted(pane, link, at))
+        })
+    }
+
     /// A link was clicked at `at`: an address opens in the browser, a
     /// path in the Files panel ([`printed_path`]), an item's card beside,
     /// and a diagram drawn beside.
     fn open_link(&mut self, i: usize, link: Link, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         self.link_clicks = self.link_clicks.wrapping_add(1);
-        let pane = match self.histories.get(&i) {
-            Some(h) => Some(h.pane.clone()),
-            None => self.slot_pane(i),
-        };
+        let pane = self.read_pane(i);
         let ask = match link.target {
             links::Target::Url(url) => return cx.open_url(&url),
             links::Target::Diagram(source) => {
@@ -2634,7 +2658,7 @@ impl Terminals {
             }
             links::Target::Path(..) => {
                 let Some(pane) = pane else { return };
-                return self.open_printed(pane, link, at, cx);
+                return self.follow_printed(pane, link, at, Follow::Open, cx);
             }
         };
         self.ask_link(ask, cx);
