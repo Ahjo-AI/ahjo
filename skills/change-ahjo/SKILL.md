@@ -46,7 +46,7 @@ git -C /srv/ahjo worktree add /srv/ahjo-worktrees/<name> -b <name> origin/main
 Before a change goes to main it passes one full set of checks. Choose either
 (AH184):
 
-- **CI on your branch** takes 10 to 15 minutes and uses no `heavy` slot on
+- **CI on your branch** takes about 8 minutes and uses no `heavy` slot on
   this machine. Run `cargo fmt --check`, commit, then:
 
   ```sh
