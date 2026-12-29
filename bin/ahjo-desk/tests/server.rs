@@ -948,6 +948,41 @@ fn an_offer_put_aside_is_not_made_again(cx: &mut gpui::TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// He closed the offer of another session: he is still told when the note, sent
+/// once the session is back, may not have arrived (ahjo-5rhb).
+#[gpui::test]
+fn an_offer_put_aside_hides_no_later_doubt(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-aside-doubt");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", None));
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["bystander"], &projects);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    answer_in(&server, "L1", "ChatGPT");
+    offered(&app, cx);
+    click(cx, "status-close");
+    settled(&app, cx, 1);
+    assert!(standing(&app, cx).is_none(), "it is closed");
+
+    {
+        let mut state = node.state.lock().unwrap();
+        state.live.push("lamp-maker".into());
+        state.loses_next = 1;
+    }
+    app.update(cx, |a, cx| a.refresh_all(cx));
+    let words = offered(&app, cx);
+    let doubt = "L1 is answered, but lamp-maker may not have been told: ";
+    assert!(words.starts_with(doubt), "{words}");
+
+    // Closed, this one is not made again either.
+    click(cx, "status-close");
+    app.update(cx, |a, cx| a.refresh_all(cx));
+    settled(&app, cx, 1);
+    assert!(standing(&app, cx).is_none(), "it is closed too");
+    assert_eq!(node.sent().len(), 1, "{:?}", node.sent());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A node that goes on not listing all its sessions is not waited for in
 /// silence: after some tries he is offered another session (ahjo-q8ns).
 #[gpui::test]

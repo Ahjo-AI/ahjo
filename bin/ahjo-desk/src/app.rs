@@ -3431,6 +3431,14 @@ impl DeskApp {
                     app.told(d, &ask, ask.session.clone(), cx);
                 }
                 app.note_ended(is_done, cx);
+                // It was sent, and may have arrived: he has not closed an offer
+                // for that, whatever he closed before.
+                if matches!(tried, Tried::Failed { .. } | Tried::Gone(_, Some(_))) {
+                    let line = desk::aside_line(&at.0, &at.1, at.2);
+                    if app.config.aside.remove(&line) {
+                        app.keep_config(cx);
+                    }
+                }
                 match tried {
                     // Another answer may have taken the place of this one, and
                     // another app may end before it has told it.
