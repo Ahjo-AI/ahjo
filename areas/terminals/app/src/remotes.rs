@@ -272,8 +272,8 @@ impl Remotes {
         self.get_mut(node)?.delete(s)
     }
 
-    pub fn rename(&mut self, node: &str, session_id: &str, name: &str) -> Option<u32> {
-        self.get_mut(node)?.rename(session_id, name)
+    pub fn rename(&mut self, node: &str, held: &HeldBy, name: &str) -> Option<u32> {
+        self.get_mut(node)?.rename(held, name)
     }
 
     /// Turns tmux's mouse mode on or off on every server a node follows.

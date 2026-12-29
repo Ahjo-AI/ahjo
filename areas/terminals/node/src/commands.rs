@@ -788,15 +788,21 @@ async fn keys(ctx: Arc<Ctx>, args: SessionSendKeys) -> Result<SessionSent> {
     })
 }
 
+/// When `session` was made, as the node has it listed or else as the caller
+/// says; refused when they differ.
+fn made(session: &SessionInfo, said: Option<i64>) -> Result<Option<i64>> {
+    let listed = session.facts.as_ref().and_then(|facts| facts.created);
+    if listed.is_some() && said.is_some() && said != listed {
+        bail!("{}", ahjo_term::NOT_THAT_SESSION);
+    }
+    Ok(listed.or(said))
+}
+
 async fn kill(ctx: Arc<Ctx>, args: SessionDelete) -> Result<SessionKilled> {
     let session = find(&ctx, &args.session)?;
     // As listed, the caller's list before the node's: tmux may have started
     // again since either, and is asked as it ends the session.
-    let listed = session.facts.as_ref().and_then(|facts| facts.created);
-    let created = args.created.or(listed);
-    if listed.is_some() && created != listed {
-        bail!("{}", ahjo_term::NOT_THAT_SESSION);
-    }
+    let created = made(&session, args.created)?;
     let kept = match &args.dedicated_to {
         Some(issue) => stays(&ctx, &session.id, issue).await?,
         None => None,
@@ -852,6 +858,10 @@ async fn edit(ctx: Arc<Ctx>, args: SessionEdit) -> Result<SessionRenamed> {
         Some("") => Some(None),
         Some(written) => Some(Some(ctx.issue(written).await?.reference.to_string())),
     };
+    if let Some(created) = made(&session, args.created)? {
+        let (server, id) = ctx.hub.session(&session.id)?;
+        crate::launch::check_made(server.backend(), id, created).await?;
+    }
     if let Some(name) = &args.name {
         ctx.hub.rename(&session.id, name).await?;
     }

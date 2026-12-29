@@ -202,6 +202,7 @@ pub enum Action {
     Rename {
         id: u32,
         session: String,
+        created: Option<i64>,
         name: String,
     },
     Mouse {
@@ -729,9 +730,14 @@ impl Remote {
         })
     }
 
-    pub fn rename(&mut self, session_id: &str, name: &str) -> Option<u32> {
-        let (session, name) = (session_id.to_string(), name.to_string());
-        self.act(|id| Action::Rename { id, session, name })
+    pub fn rename(&mut self, held: &HeldBy, name: &str) -> Option<u32> {
+        let (session, created, name) = (held.id.clone(), held.created, name.to_string());
+        self.act(|id| Action::Rename {
+            id,
+            session,
+            created,
+            name,
+        })
     }
 
     pub fn mouse(&mut self, on: bool) -> Option<u32> {

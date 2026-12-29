@@ -871,6 +871,16 @@ async fn renames_a_session_unless_the_name_is_taken() {
         .await
         .unwrap_err();
     assert!(bad.contains("letters, digits"), "{bad}");
+    // ahjo-9ato: as asked by one whose list is from before tmux started again.
+    for change in [json!({ "name": "free" }), json!({ "issue": "" })] {
+        let mut asked = json!({ "session": alpha, "created": 1 });
+        asked
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let refused = node.call("session_edit", asked).await.unwrap_err();
+        assert!(refused.contains("is gone"), "{refused}");
+    }
     let mut left: Vec<String> = names().lines().map(str::to_owned).collect();
     left.sort();
     assert_eq!(left, ["omega", "taken"]);

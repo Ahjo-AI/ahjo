@@ -13,7 +13,7 @@ pub struct HeldBy {
     pub id: String,
     /// Its name as last listed.
     pub name: String,
-    created: Option<i64>,
+    pub(crate) created: Option<i64>,
 }
 
 impl HeldBy {

@@ -151,6 +151,9 @@ pub struct SessionSendKeys {
 pub struct SessionEdit {
     /// A session id or name.
     pub session: String,
+    /// Change it only if it was made then, as session_list says, and not another that got its id when tmux started again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
     /// The new name with letters, digits, _ and -, at most 50.
     #[schemars(extend("x-ahjo-cli-positional" = true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]

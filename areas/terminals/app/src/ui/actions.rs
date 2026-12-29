@@ -66,9 +66,15 @@ impl Terminals {
                     },
                 );
             }
-            Action::Rename { id, session, name } => {
+            Action::Rename {
+                id,
+                session,
+                created,
+                name,
+            } => {
                 let edit = SessionEdit {
                     session,
+                    created,
                     name: Some(name),
                     issue: None,
                 };

@@ -2411,7 +2411,7 @@ impl Terminals {
         refused: Option<Refused>,
         is_left: bool,
     ) {
-        let Some(id) = self.fleet.rename(&key.node, &held.id, &name) else {
+        let Some(id) = self.fleet.rename(&key.node, &held, &name) else {
             let why = "its device is away".to_string();
             let said = format!("Could not rename {} to {name}: {why}", key.name);
             let own = is_left.then_some(Refused {

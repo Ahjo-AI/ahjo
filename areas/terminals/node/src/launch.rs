@@ -570,6 +570,16 @@ pub async fn delete(backend: &dyn Backend, session: &str, created: Option<i64>) 
         .context("ending the session took too long; it may still end once its server answers")?
 }
 
+/// Refuses when the session with this id was not made at `created`: tmux,
+/// started again, gives the ids out anew.
+pub async fn check_made(backend: &dyn Backend, session: &str, created: i64) -> Result<()> {
+    let args = ["display-message", "-p", "-t", session, "#{session_created}"];
+    if run(backend, &args).await?.trim() != created.to_string() {
+        bail!("{}", ahjo_term::NOT_THAT_SESSION);
+    }
+    Ok(())
+}
+
 /// Renames exactly the session with this id. tmux refuses a name another
 /// session on its server has; a Windows holder refuses any rename.
 pub async fn rename(backend: &dyn Backend, session: &str, name: &str) -> Result<()> {
