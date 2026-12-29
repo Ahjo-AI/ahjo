@@ -1558,12 +1558,13 @@ async fn a_freehand_session_is_known_through_its_python() {
         assert!(Instant::now() < deadline, "the harness is never known");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(
-        h.tmux
-            .display("fh", "#{pane_current_command}")
-            .starts_with("python"),
-        "tmux names the interpreter"
-    );
+    // The shell that starts it already has its name among its arguments.
+    eventually("tmux names the interpreter", || {
+        (h.tmux.display("fh", "#{pane_current_command}"))
+            .starts_with("python")
+            .then_some(())
+    })
+    .await;
     let idle = h
         .call("session_show", json!({ "session": "fh" }))
         .await
