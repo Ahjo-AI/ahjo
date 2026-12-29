@@ -550,14 +550,25 @@ fn a_second_deploy_stops_and_names_the_first() {
 #[test]
 fn a_build_that_fails_installs_nothing_and_leaves_none_running() {
     let trial = Trial::new(2);
+    let built = trial.dir.join("windows-built");
     for fails in ["node-fails", "windows-fails"] {
         std::fs::write(trial.dir.join(fails), "").unwrap();
-        let ran = trial.deploy(1);
+        // Into a file: a pipe would keep the trial waiting for the build itself.
+        let said = std::fs::File::create(trial.dir.join("said")).unwrap();
+        let mut deploying = trial.deploying(1);
+        deploying.stdout(Stdio::null()).stderr(said);
+        let ended = deploying.status().unwrap();
+        let has_built = built.exists();
         std::fs::remove_file(trial.dir.join(fails)).unwrap();
-        assert!(!ran.is_ok, "{fails}: {}", ran.out);
+        assert!(!ended.success(), "{fails}");
         assert_eq!(trial.node(), 0, "{fails}");
         assert_eq!(trial.tagged("deploy", "v2"), None, "{fails}");
-        assert!(trial.dir.join("windows-built").exists(), "it still ran");
+        let said = std::fs::read_to_string(trial.dir.join("said")).unwrap();
+        if fails == "node-fails" {
+            assert!(has_built, "it ended before the Windows build did: {said}");
+        } else {
+            assert!(said.contains("the Windows apps did not build"), "{said}");
+        }
     }
     trial.deploys(1, 2);
 }
