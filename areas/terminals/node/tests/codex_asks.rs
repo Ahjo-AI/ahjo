@@ -258,9 +258,12 @@ async fn a_codex_that_asks_is_reported_where_the_launch_notifies() {
         &id.as_str().unwrap()[1..]
     );
     let finished = r#"{"last-assistant-message":"The turn before."}"#;
-    tokio::task::spawn_blocking(move || ahjo_node_kit::hook::report(&[url, finished.into()]))
-        .await
-        .unwrap();
+    tokio::task::spawn_blocking({
+        let url = url.clone();
+        move || ahjo_node_kit::hook::report(&[url, finished.into()])
+    })
+    .await
+    .unwrap();
     listed(&node, "the turn before", |list| {
         named(list, "told")["event"]["summary"] == "The turn before."
     })
@@ -277,6 +280,26 @@ async fn a_codex_that_asks_is_reported_where_the_launch_notifies() {
     let answer = json!({"session": "told", "cursor": "answer"});
     let gone = node.call("session_read", answer).await.unwrap_err();
     assert!(format!("{gone:?}").contains("no whole answer"), "{gone:?}");
+
+    // In Plan mode it asks as it ends its turn, and reports only the end.
+    let ended = "../../../engine/term/tests/fixtures/waiting/codex-asked-in-turn.txt";
+    let ended = Path::new(env!("CARGO_MANIFEST_DIR")).join(ended);
+    std::fs::copy(ended, dir.join("codex.screen")).unwrap();
+    tmux.run(&["send-keys", "-t", "told", "Enter"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !(tmux.run(&["capture-pane", "-p", "-t", "told"])).contains("Which size?") {
+        assert!(Instant::now() < deadline, "the turn was not drawn");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ended = r#"{"type":"agent-turn-complete","last-assistant-message":null}"#;
+    tokio::task::spawn_blocking(move || ahjo_node_kit::hook::report(&[url, ended.into()]))
+        .await
+        .unwrap();
+    let list = listed(&node, "the question it ended with", |list| {
+        named(list, "told")["event"]["summary"] == "Which size? (Small, Large)"
+    })
+    .await;
+    assert_eq!(named(&list, "told")["event"]["kind"], "needs-input");
 
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();

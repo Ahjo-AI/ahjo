@@ -945,7 +945,7 @@ fn key_bytes(key: &str) -> Vec<u8> {
 }
 
 /// `text` without its terminal escapes (colours and attributes).
-fn strip_escapes(text: &str) -> String {
+pub(crate) fn strip_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

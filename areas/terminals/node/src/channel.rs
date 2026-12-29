@@ -532,7 +532,7 @@ mod tests {
         let session = |name: &str| sessions.iter().find(|s| s.name == name).unwrap();
         let (mine, theirs) = (session("mine"), session("theirs"));
         let finished = crate::agent_events::Kind::Finished;
-        let answer = Some("the old answer".to_owned());
+        let answer = crate::agent_events::Turn::Ended(Some("the old answer".to_owned()));
         hub.record_event(&theirs.id, finished, String::new(), answer)
             .unwrap();
         let launcher = Launcher::load(own.dir().join("launch.conf")).unwrap();

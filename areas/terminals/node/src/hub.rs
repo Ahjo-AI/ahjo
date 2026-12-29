@@ -18,7 +18,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::agent::kind_of;
 use crate::agent_events::hooks::Hooks;
-use crate::agent_events::{Answer, Event, Events, Kind};
+use crate::agent_events::{Answer, Event, Events, Kind, Turn};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
 use crate::place::{Place, Places};
@@ -520,12 +520,12 @@ impl Hub {
         session: &str,
         kind: Kind,
         summary: String,
-        answer: Option<String>,
+        turn: Turn,
     ) -> Result<()> {
         if !self.sessions().iter().any(|s| s.id == session) {
             bail!("no session {session:?}");
         }
-        self.events.record(session, kind, summary, answer);
+        self.events.record(session, kind, summary, turn);
         self.generation.send_modify(|n| *n += 1);
         Ok(())
     }

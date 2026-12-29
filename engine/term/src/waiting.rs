@@ -84,6 +84,54 @@ pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
     Some(heading.map_or(asked, |i| clip(rows[i].to_owned())))
 }
 
+/// What Codex asked in the turn it has just ended, with the options:
+/// `Which size? (Small, Large)`. In Plan mode it writes its question into the
+/// conversation, ends the turn and shows its composer again, which takes the
+/// answer as any message. So the screen waits like after any other turn, and
+/// only what stands below the user's last message tells.
+pub fn codex_asked<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let rows: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
+    let is_users = |row: &&str| row.starts_with('›');
+    let composer = rows.iter().rposition(is_users)?;
+    let turn = rows[..composer].iter().rposition(is_users);
+    let mut rows = rows[turn.map_or(0, |at| at + 1)..composer]
+        .iter()
+        .peekable();
+    let mut asked = Vec::new();
+    while let Some(row) = rows.next() {
+        let Some(title) = row.strip_prefix("? ") else {
+            continue;
+        };
+        let mut title = title.trim().to_owned();
+        while let Some(more) = rows.next_if(|row| row.starts_with("  ") && !is_bullet(row)) {
+            title.push(' ');
+            title.push_str(more.trim());
+        }
+        while rows.next_if(|row| row.is_empty()).is_some() {}
+        let mut options: Vec<String> = Vec::new();
+        while let Some(row) = rows.next_if(|row| is_bullet(row) || row.starts_with("    ")) {
+            match (row.trim().strip_prefix("• "), options.last_mut()) {
+                (Some(option), _) => options.push(option.to_owned()),
+                (None, Some(option)) => {
+                    option.push(' ');
+                    option.push_str(row.trim());
+                }
+                (None, None) => {}
+            }
+        }
+        if !options.is_empty() {
+            title = format!("{title} ({})", options.join(", "));
+        }
+        asked.push(title);
+    }
+    (!asked.is_empty()).then(|| clip(asked.join(" ")))
+}
+
+/// Whether a row is an option of a question in Codex's conversation.
+fn is_bullet(row: &str) -> bool {
+    row.starts_with("  • ")
+}
+
 /// One of Codex's questions (`Question 1/2 (2 unanswered)`) or a connector's
 /// form it shows (`Field 1/5 (2 required unanswered)`), by its rows.
 struct Form {
@@ -397,6 +445,25 @@ mod tests {
     }
 
     #[test]
+    fn codex_asks_as_it_ends_its_turn() {
+        let screen = text("codex-asked-in-turn.txt");
+        assert_eq!(fixture("codex-asked-in-turn.txt"), None);
+        let asked = codex_asked(screen.lines());
+        assert_eq!(asked.as_deref(), Some("Which size? (Small, Large)"));
+        // Answered, the question is the turn before's.
+        let answered = screen.replace("› Ask Codex", "› Small\n\n• Noted.\n\n› Ask Codex");
+        assert_eq!(codex_asked(answered.lines()), None);
+        for name in ["codex-empty.txt", "codex-typed.txt", "codex-working.txt"] {
+            assert_eq!(codex_asked(text(name).lines()), None, "{name}");
+        }
+        let wrapped = "› Plan it\n\n? Which of the\n  two?\n\n  • The first\n    one\n  • Both\n\n? Why?\n\n› ";
+        assert_eq!(
+            codex_asked(wrapped.lines()).as_deref(),
+            Some("Which of the two? (The first one, Both) Why?")
+        );
+    }
+
+    #[test]
     fn claude_code_asks() {
         assert_eq!(
             fixture("claude-trust.txt").as_deref(),
@@ -500,6 +567,7 @@ mod tests {
             "-thinking",
             "-agents",
             "-wait",
+            "-in-turn",
         ];
         let others = ["top.txt", "vim.txt", "shell.txt", "man-page.txt"];
         let mut asked = 0;

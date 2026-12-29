@@ -1500,7 +1500,8 @@ async fn a_send_leaves_the_users_draft_and_goes_in_once_it_is_sent() {
     assert_eq!(sent.unwrap()["sent"], true);
     let said = eventually("both messages", || {
         let said = std::fs::read_to_string(dir.join("claude.said")).ok()?;
-        (said.lines().count() == 2).then_some(said)
+        // A line counts once its end is written too.
+        (said.matches('\n').count() == 2).then_some(said)
     })
     .await;
     assert_eq!(

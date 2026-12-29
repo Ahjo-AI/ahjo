@@ -88,6 +88,15 @@ pub struct Event {
     pub seen: bool,
 }
 
+/// Where a report leaves the agent's turn.
+pub enum Turn {
+    /// It goes on: its last answer stays.
+    GoesOn,
+    /// It ended, with this whole answer if there is one to keep. The one
+    /// before is over either way.
+    Ended(Option<String>),
+}
+
 /// An agent's whole last answer.
 #[derive(Clone)]
 pub struct Answer {
@@ -110,8 +119,7 @@ impl Events {
     /// Replaces the session's last report. A new one is unseen, whatever
     /// became of the one before: it is news again. Its `at` is later than
     /// the one before's, even within a millisecond, so it names the report.
-    /// `answer` is the whole of what it says, kept if a turn finished.
-    pub fn record(&self, session: &str, kind: Kind, summary: String, answer: Option<String>) {
+    pub fn record(&self, session: &str, kind: Kind, summary: String, turn: Turn) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
@@ -126,7 +134,7 @@ impl Events {
                 seen: false,
             },
         );
-        if kind == Kind::Finished {
+        if let Turn::Ended(answer) = turn {
             self.keep(session, at, answer);
         }
     }
@@ -314,7 +322,14 @@ async fn report(
     } else {
         (summary(&body), answer(&body))
     };
-    match hub.record_event(&report.session, kind, summary, answer) {
+    let (kind, summary, turn) = match kind {
+        Kind::NeedsInput => (kind, summary, Turn::GoesOn),
+        Kind::Finished => match asking::in_turn(&hub, &report.session).await {
+            Some(question) => (Kind::NeedsInput, one_line(&question), Turn::Ended(answer)),
+            None => (kind, summary, Turn::Ended(answer)),
+        },
+    };
+    match hub.record_event(&report.session, kind, summary, turn) {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) => Err(Failure(
             StatusCode::NOT_FOUND,
@@ -391,11 +406,11 @@ mod tests {
                 })
                 .collect()
         };
-        events.record("$1", Kind::Finished, "Done.".into(), None);
+        events.record("$1", Kind::Finished, "Done.".into(), Turn::Ended(None));
         let first = events.of(&live(&["$1"]))["$1"].at;
         assert!(events.seen("$1", first));
         assert!(!events.seen("$1", first), "seen once");
-        events.record("$1", Kind::NeedsInput, String::new(), None);
+        events.record("$1", Kind::NeedsInput, String::new(), Turn::GoesOn);
         let second = events.of(&live(&["$1"]))["$1"].at;
         assert!(
             second > first,
@@ -419,7 +434,12 @@ mod tests {
     fn an_answer_ends_with_a_new_turn_and_not_with_the_one_it_ends() {
         let events = Events::default();
         let finish = |session: &str, text: &str| {
-            events.record(session, Kind::Finished, String::new(), Some(text.into()));
+            events.record(
+                session,
+                Kind::Finished,
+                String::new(),
+                Turn::Ended(Some(text.into())),
+            );
         };
         let text = || events.answer("$1").map(|answer| answer.text.to_string());
         finish("$1", "one");
@@ -432,7 +452,7 @@ mod tests {
         assert_eq!(text(), None);
 
         finish("$1", "two");
-        events.record("$1", Kind::NeedsInput, "May I?".into(), None);
+        events.record("$1", Kind::NeedsInput, "May I?".into(), Turn::GoesOn);
         assert_eq!(text().as_deref(), Some("two"));
         let two = events.answer("$1").unwrap().at;
         events.new_turn("$1", two - 1);
@@ -440,8 +460,11 @@ mod tests {
         events.new_turn("$1", two);
         assert_eq!(text(), None);
         finish("$1", "three");
-        events.record("$1", Kind::Finished, TOO_LONG.into(), None);
+        events.record("$1", Kind::Finished, TOO_LONG.into(), Turn::Ended(None));
         assert_eq!(text(), None, "not the answer before it");
+        finish("$1", "asked before");
+        events.record("$1", Kind::NeedsInput, "Which?".into(), Turn::Ended(None));
+        assert_eq!(text(), None, "it ended with a question, not that answer");
         finish("$1", "four");
         events.of(&[]);
         assert_eq!(text(), None, "gone with its session");
@@ -460,7 +483,12 @@ mod tests {
         let events = Events::default();
         let long = "x".repeat(MAX_ANSWERS / 2);
         for session in ["$1", "$2", "$3"] {
-            events.record(session, Kind::Finished, String::new(), Some(long.clone()));
+            events.record(
+                session,
+                Kind::Finished,
+                String::new(),
+                Turn::Ended(Some(long.clone())),
+            );
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert!(events.answer("$1").is_none());

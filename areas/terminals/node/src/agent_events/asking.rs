@@ -8,10 +8,13 @@ use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 
 use ahjo_term::engine::SessionInfo;
+use ahjo_term::search;
+use ahjo_term::waiting::codex_asked;
 use ahjo_term::waiting::harness::Harness;
 
-use super::{Kind, one_line};
+use super::{Kind, Turn, one_line};
 use crate::agent::session_harness;
+use crate::commands::strip_escapes;
 use crate::hub::Hub;
 
 /// Reports the questions of Codex sessions until the hub goes.
@@ -36,12 +39,30 @@ pub fn follow(hub: &Arc<Hub>) {
                 let created = session.facts.as_ref().and_then(|facts| facts.created);
                 if hooks.codex_asks(&session.id, created, question) {
                     // Refused only for a session that went meanwhile.
-                    let _ =
-                        hub.record_event(&session.id, Kind::NeedsInput, one_line(question), None);
+                    let _ = hub.record_event(
+                        &session.id,
+                        Kind::NeedsInput,
+                        one_line(question),
+                        Turn::GoesOn,
+                    );
                 }
             }
         }
     });
+}
+
+/// What the Codex in `session` asked in the turn it reports finished, if
+/// anything: its report does not say. One that can't be read has finished.
+pub(super) async fn in_turn(hub: &Hub, session: &str) -> Option<String> {
+    let is_codex = (hub.sessions().iter())
+        .any(|info| info.id == session && session_harness(info) == Some(Harness::Codex));
+    if !is_codex {
+        return None;
+    }
+    let pane = hub.active_pane(session).await.ok()?;
+    let (server, own) = hub.pane(pane)?;
+    let screen = search::capture(server.backend(), own).await.ok()?;
+    codex_asked(strip_escapes(&screen).lines())
 }
 
 /// The Codex sessions with a question on screen.
