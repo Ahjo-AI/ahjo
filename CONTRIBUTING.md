@@ -17,7 +17,9 @@ enthusiasm for this kind of work. Please reach out.
 ## Making a change
 
 Build Ahjo from source as the [README](README.md#build-from-source) says.
-Before you open a pull request, run what CI runs:
+For changes confined to the top-level prose listed in
+[CI](.github/workflows/ci.yml), read the result in context and check its
+claims and links. For other changes, run what CI runs before opening a pull request:
 
 ```sh
 cargo fmt --check

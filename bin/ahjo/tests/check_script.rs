@@ -77,10 +77,10 @@ impl Trial {
 
     /// Checks `crates`: whether it passed, its last lines, one for each part
     /// with what failed under it, and what it ran.
-    fn check(&self, crates: &[&str]) -> (bool, Vec<String>, Vec<String>) {
+    fn run(&self, crates: &[&str]) -> std::process::Output {
         let _ = std::fs::remove_file(self.dir.join("calls"));
         let path = std::env::var("PATH").unwrap();
-        let out = Command::new(SCRIPT)
+        Command::new(SCRIPT)
             .args(crates)
             .current_dir(self.dir.join("repository/deep"))
             .env(
@@ -90,7 +90,11 @@ impl Trial {
             .env("TMPDIR", self.dir.join("tmp"))
             .env("TRIAL", &self.dir)
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn check(&self, crates: &[&str]) -> (bool, Vec<String>, Vec<String>) {
+        let out = self.run(crates);
         let said = String::from_utf8(out.stdout).unwrap();
         let (_, last) = said.rsplit_once("\n== ").unwrap();
         // How long a part took is the machine's.
@@ -148,15 +152,23 @@ fn the_guards_run_first_in_one_job_of_the_size_the_crates_need() {
         ]
     );
 
-    // An app crate needs more, and with none named every one is checked.
+    // The full app set is explicit.
     let (_, _, calls) = trial.check(&["ahjo-lamp", "ahjo-lamp-app"]);
     assert_eq!(calls[1], "heavy 9");
-    let (_, _, calls) = trial.check(&[]);
+    let (_, _, calls) = trial.check(&["--apps"]);
     assert_eq!(calls[1], "heavy 9");
     assert!(
         calls[3].contains("-p ahjo-app* -p ahjo-*-app "),
         "{calls:?}"
     );
+}
+
+#[test]
+fn no_crates_does_not_start_a_build() {
+    let trial = Trial::new();
+    let out = trial.run(&[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!trial.dir.join("calls").exists());
 }
 
 #[test]

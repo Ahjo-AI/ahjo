@@ -1,6 +1,6 @@
 //! What people and agents read says the glossary's words. A word listed under
 //! _Avoid_ in `/srv/GLOSSARY.md` or Ahjo's `GLOSSARY.md` is an old or wrong
-//! name, and it stays out of Ahjo's core docs, `docs/` (not the ADRs, which
+//! name, and it stays out of `docs/` (not the ADRs, which
 //! record what was said), the two skills, the strings its apps show, the
 //! strings its nodes, contracts and engine say (errors, answers, briefs), the
 //! CLI's help and the MCP tools' descriptions, property names and enum values
@@ -450,21 +450,6 @@ const ALLOWED: &[Allowed] = &[
         source: "engine/desk-model/",
         phrase: "rounds",
         why: "an ask is read round by round, the shared glossary's Round",
-    },
-    Allowed {
-        source: "ARCHITECTURE.md",
-        phrase: "rounds, answers, marks",
-        why: "the desk's records keep each ask's rounds, the shared glossary's Round",
-    },
-    Allowed {
-        source: "SECURITY.md",
-        phrase: "with its rounds, marks and captions",
-        why: "a chat reads each ask's rounds, the shared glossary's Round",
-    },
-    Allowed {
-        source: "CODING_STANDARDS.md",
-        phrase: "`--role` was stored as `agent id` and shown as role, and `session stem`",
-        why: "the rule's reason quotes the old names it replaced",
     },
 ];
 
@@ -1066,16 +1051,8 @@ fn check_sources() -> Vec<String> {
     let root = root();
     let mut check = Check::new();
     let mut docs = Vec::new();
-    for doc in [
-        "VISION.md",
-        "DESIGN.md",
-        "ARCHITECTURE.md",
-        "CODING_STANDARDS.md",
-        "SECURITY.md",
-        "docs",
-        "skills/ahjo",
-        "skills/change-ahjo",
-    ] {
+    // Root prose is reviewed in context. Keep the executable examples and skills.
+    for doc in ["docs", "skills/ahjo", "skills/change-ahjo"] {
         markdown(&root.join(doc), &mut docs);
     }
     let adr = root.join("docs/adr");

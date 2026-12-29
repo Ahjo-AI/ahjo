@@ -43,44 +43,27 @@ git -C /srv/ahjo fetch origin
 git -C /srv/ahjo worktree add /srv/ahjo-worktrees/<name> -b <name> origin/main
 ```
 
-Before a change goes to main it passes one full set of checks. Choose either
-(AH184):
+Choose checks for what can break.
 
-- **CI on your branch** takes about 8 minutes and uses no `heavy` slot on
-  this machine. Run `cargo fmt --check`, commit, then:
+- **Top-level prose only** (the files in `.github/workflows/ci.yml` under
+  `paths-ignore`): read the result in context, verify claims, links and
+  terminology, and run `git diff --check`. No application build or CI.
+  Decisions about meaning still belong to Perttu.
+- **Other changes**: exercise the affected behaviour. Check a script with
+  representative inputs. For changes to the glossary, documentation with
+  tested examples or skills, run the guards that read them.
+- **Code**: run `skills/change-ahjo/check <crate>...` for the changed
+  crates. For a shared Kit change include `--apps` before the crate names.
+  This runs formatting, source guards, Clippy and the selected tests.
+  Alternatively use branch CI. Mixed changes need all applicable checks.
+  When a check catches a mistake, fix the cause and repeat what the fix
+  could affect. Investigate flakes before trying again.
 
-  ```sh
-  git push -u origin <name>
-  gh run list -R Ahjo-AI/ahjo --branch <name> --commit "$(git rev-parse HEAD)"
-  gh run watch -R Ahjo-AI/ahjo <run id> --exit-status --interval 60
-  ```
-
-  If the list is empty, wait 10 seconds and run it again. Run the watch as a
-  background job, since it can outlast your tool's time limit. The checks pass
-  when that run is green.
-  All agents here share GitHub's 5,000 requests an hour, so any loop of yours
-  that asks GitHub waits at least 60 seconds between requests.
-- **The local checks**, quicker for a small crate when `heavy status` shows a
-  free slot. Run this in your worktree as a background job, naming every
-  crate you changed; with none it takes every app crate, which a change to
-  `kit/` needs besides the crates it changed:
-
-  `skills/change-ahjo/check <crate>...`
-
-  It is one `heavy` job of a size this machine carries, and passes when it
-  exits 0. Its last lines say how each part ended and name what failed:
-  `cargo fmt --check`, the guards, clippy, then the crates' tests. The guards
-  are in `bin/ahjo/tests`, and a page or area crate's own tests never run
-  them: `layout.rs` (dependencies, kit interactions, literal sizes),
-  `areas.rs` (command names, the `ahjo` skill, and the glossaries' _Avoid_
-  words in docs, skills, help, tool descriptions and app strings),
-  `mcp_quality.rs` (what the MCP costs an agent to carry, and whether a
-  search in its own words finds the right tool) and `mcp.rs` (what connected
-  apps such as ChatGPT can reach). Make style edits first: a recheck waits
-  for `heavy` again. A single build or test while you work goes through
-  `heavy run --memory <GiB>` too, with the variables the script exports: 9
-  when it includes an app crate (named `ahjo-app*` or `ahjo-*-app`), 4 for
-  the rest.
+For individual builds and tests use `heavy run --memory <GiB> --` with
+the environment from `check` (9 GiB for apps, 4 otherwise). For branch
+CI run `cargo fmt --check`, push your branch and find the run with
+`gh run list -R Ahjo-AI/ahjo --branch <name>`. Watch with
+`gh run watch -R Ahjo-AI/ahjo <id> --exit-status --interval 60`.
 
 ## Land
 
@@ -95,7 +78,7 @@ First write in your commit messages, each on one line that starts with the word:
   the version of Host's ledger changes. Nothing is installed until the lead
   does it.
 
-When either set of checks passes:
+When the relevant checks pass:
 
 ```sh
 git fetch origin && git rebase origin/main && skills/change-ahjo/land
@@ -106,10 +89,10 @@ deploys and for running relay runs. Sessions live on. You get a message only
 when something failed or waits for the lead: find the cause and land a fix, or pass a
 `By-hand` message to the lead.
 
-Then look at the CI run for your commit (`gh run list -R Ahjo-AI/ahjo`).
+For changes that trigger CI, check the run (`gh run list -R Ahjo-AI/ahjo`).
 Afterwards remove what you made:
 `git -C /srv/ahjo worktree remove /srv/ahjo-worktrees/<name>` and
-`git -C /srv/ahjo branch -D <name>`. If you pushed the branch to GitHub,
+`git -C /srv/ahjo branch -d <name>`. If you pushed the branch to GitHub,
 delete it there once your change is on main, even if the rebase gave the
 commit a new hash: `git -C /srv/ahjo push origin --delete <name>`.
 

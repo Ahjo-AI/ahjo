@@ -4,11 +4,30 @@ name: CI
 on:
   push:
     branches: ["**"]
+    # Only root prose. The glossary and nested Markdown can be test inputs.
+    paths-ignore:
+      - AGENTS.md
+      - ARCHITECTURE.md
+      - CODING_STANDARDS.md
+      - CONTRIBUTING.md
+      - DESIGN.md
+      - README.md
+      - SECURITY.md
+      - VISION.md
   pull_request:
+    paths-ignore:
+      - AGENTS.md
+      - ARCHITECTURE.md
+      - CODING_STANDARDS.md
+      - CONTRIBUTING.md
+      - DESIGN.md
+      - README.md
+      - SECURITY.md
+      - VISION.md
   workflow_call:
 
 # A newer push to a branch ends that branch's older run, which would only hold
-# a runner others wait for. Every commit on main keeps its own full run.
+# a runner others wait for. Every triggered run on main finishes.
 concurrency:
   group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

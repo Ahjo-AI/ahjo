@@ -10,12 +10,12 @@ JOBS=6
 
 usage() {
   cat <<'USAGE'
-usage: check [<crate>...]
+usage: check <crate>... | --apps
 
 Checks the checkout you are in: cargo fmt, the source guards in
 bin/ahjo/tests (layout, areas, mcp_quality, mcp), then clippy and the tests of
-the crates given. A crate may be a pattern, 'ahjo-*-app'; none is every app
-crate, which a change to kit/ needs. It goes on past a part that fails, ends
+the crates given. Use --apps for all app crates. Prose needs no build.
+It goes on past a part that fails, ends
 with one line for each part, what failed named under it, and exits 1 unless
 all passed. It waits for its turn in `heavy`: run it as a background job.
 USAGE
@@ -55,9 +55,9 @@ if [ "${1:-}" = --parts ]; then
 fi
 case ${1:-} in
   -h | --help) usage; exit ;;
-  -*) usage >&2; exit 2 ;;
+  --apps) shift; set -- 'ahjo-app*' 'ahjo-*-app' "$@" ;;
+  '' | -*) usage >&2; exit 2 ;;
 esac
-[ $# -gt 0 ] || set -- 'ahjo-app*' 'ahjo-*-app'
 
 SELF=$(realpath "$0")
 cd "$(git rev-parse --show-toplevel)"
