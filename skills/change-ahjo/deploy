@@ -299,15 +299,25 @@ WIN_BUILD=
 [ -z "$LANDED" ] || wait_for_runs
 # Where Host gives out this machine's room, the new ahjo must know its ledger:
 # one that does not would leave every heavy job without room. Host is then
-# switched off for the upgrade, and on again with whichever ahjo is there.
+# switched off for the upgrade, and on again with whichever ahjo is there. A
+# deploy told to stop in between goes on until Host is on again: bash waits
+# for the upgrade, and heavy jobs would wait for a Host nobody switches on.
 HOST_STATE_DIR=/srv/data/host
 HOST_SWITCH=/srv/ops/host-admission/switch
 SWITCHED=
 if [ -e "$HOST_STATE_DIR/settings.toml" ] && ! target/release/ahjo host room --state "$HOST_STATE_DIR" >/dev/null; then
-  "$HOST_SWITCH" off 9>&- || stop "the new ahjo cannot read Host's ledger, and Host cannot be switched off now: deploy again when no heavy job runs or waits and the user does not keep the graphics card"
+  trap : TERM HUP INT
+  "$HOST_SWITCH" off 9>&- || [ ! -e "$HOST_STATE_DIR/settings.toml" ] ||
+    stop "the new ahjo cannot read Host's ledger, and Host cannot be switched off now: deploy again when no heavy job runs or waits and the user does not keep the graphics card"
   SWITCHED=1
 fi
-switch_back() { [ -z "$SWITCHED" ] || "$HOST_SWITCH" on 9>&- || fail "Host is switched off, and heavy jobs wait: $HOST_SWITCH on"; }
+# The switch may fail once Host is on: it tries a small job or two.
+switch_back() {
+  [ -n "$SWITCHED" ] || return 0
+  "$HOST_SWITCH" on 9>&- || [ -e "$HOST_STATE_DIR/settings.toml" ] ||
+    fail "Host is switched off, and heavy jobs wait: $HOST_SWITCH on"
+  trap - TERM HUP INT
+}
 # From the upgrade on, the node may run this version, so its tag stays even
 # if what follows fails: removing it would give its number to another commit.
 MADE=

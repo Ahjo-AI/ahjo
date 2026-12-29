@@ -51,10 +51,12 @@ const BRAIN_MODEL: &str = "#!/bin/sh\nmkdir -p \"$1\"\n";
 /// then the node is left on the build before, as a rollback leaves it.
 /// What Brain searches by meaning with must lie beside it by then.
 /// Asked for Host's room, it knows the ledger unless `other-ledger` is there.
+/// Where `told-to-stop` is, the deploy is, while the upgrade runs.
 const BUILT_AHJO: &str = r#"#!/bin/sh
 [ "$1 $2 $3 $4" != "host room --state $TRIAL/host" ] || { [ ! -e "$TRIAL/other-ledger" ]; exit; }
 [ "$1" = upgrade ] || exit 64
 [ -d target/release/brain-model ] || exit 65
+[ ! -e "$TRIAL/told-to-stop" ] || kill -TERM "$PPID"
 built=$(cat target/release/built)
 if [ "$built" = "$(cat "$TRIAL/unhealthy")" ]; then
   echo "upgrade_failed: $built was not healthy in time" >&2
@@ -90,12 +92,14 @@ case $* in
 esac
 "#;
 
-/// Host's switch: `off` fails while `host-busy` is there.
+/// Host's switch: `off` fails while `host-busy` is there, and `on` once Host is
+/// on while `no-small-job` is.
 const HOST_SWITCH: &str = r#"#!/bin/sh
 echo "$1 $(cat "$TRIAL/node")" >> "$TRIAL/switched"
 case $1 in
   off) [ ! -e "$TRIAL/host-busy" ] && rm "$TRIAL/host/settings.toml" ;;
-  on) : > "$TRIAL/host/settings.toml" ;;
+  on) : > "$TRIAL/host/settings.toml"
+    [ ! -e "$TRIAL/no-small-job" ] ;;
 esac
 "#;
 
@@ -498,6 +502,15 @@ fn a_build_that_does_not_know_hosts_ledger_goes_in_with_host_switched_off() {
     trial.deploys(3, 4);
     assert_eq!(switched(), format!("off {}\non {}\n", runs(1), runs(3)));
     assert!(settings.exists());
+
+    // Host is on again when the deploy is told to stop halfway, and a small
+    // job that failed once it was does not stop the deploy.
+    for with in ["told-to-stop", "no-small-job"] {
+        std::fs::write(trial.dir.join(with), "").unwrap();
+        trial.deploys(3, 4);
+        std::fs::remove_file(trial.dir.join(with)).unwrap();
+        assert!(settings.exists(), "{with}");
+    }
 
     // One that knows the ledger leaves Host alone.
     std::fs::remove_file(trial.dir.join("other-ledger")).unwrap();

@@ -1,5 +1,5 @@
 //! The meter on a cgroup tree of its own: folders and files shaped as
-//! cgroupfs makes them, heavy's reservation file, a journal that is a
+//! cgroupfs makes them, Host's claims, a journal that is a
 //! script, and a child process of the test as the job. Nothing of the
 //! machine's own is measured or touched.
 #![cfg(target_os = "linux")]

@@ -271,9 +271,7 @@ impl GroupSample {
     }
 }
 
-/// Who a group belongs to, from the files of the tool that gave it room
-/// (Host's ledger, or heavy's and gpu-lock's while they still admit work)
-/// and the group's process. Read once, a second after the group appears.
+/// Who a group belongs to, from Host's ledger and the group's process. Read once, a second after the group appears.
 /// Only these fields are read from the process: never its arguments or the
 /// rest of its environment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -281,8 +279,7 @@ pub struct GroupAttribution {
     pub v: u32,
     pub group: String,
     pub at: u64,
-    /// The process read: the job's own (heavy's record names it), else the
-    /// group's first.
+    /// The process read: the group's first.
     pub pid: Measured<u32>,
     /// The executable's file name only: `cargo`, `python3.12`.
     pub program: Measured<String>,

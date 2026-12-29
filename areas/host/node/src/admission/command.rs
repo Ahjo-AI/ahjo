@@ -1,7 +1,7 @@
 //! `ahjo host run`, `change`, `room`, `reserve`, `create`, `close` and `repair`: the binary's own verbs,
 //! which ask no node. What they go by is in the state folder they
-//! are given; without one they refuse, since heavy and gpu-lock know who gives
-//! out this machine's room.
+//! are given; without one they refuse: the commands heavy and
+//! `run_gpu_job.sh` name this machine's.
 //!
 //! What is wrong with a command line is said with exit code 2, before
 //! anything else is looked at.
