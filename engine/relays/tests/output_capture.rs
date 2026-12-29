@@ -56,7 +56,7 @@ impl Drop for Scratch {
             }
         }
         thaw(&self.0);
-        std::fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
+        ahjo_testkit::remove_dir(self.0.parent().unwrap());
     }
 }
 struct Output {

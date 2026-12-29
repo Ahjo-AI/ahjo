@@ -24,7 +24,7 @@ impl Scratch {
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
+        ahjo_testkit::remove_dir(self.0.parent().unwrap());
     }
 }
 
