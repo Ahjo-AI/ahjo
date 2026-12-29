@@ -124,20 +124,31 @@ fn holder(lock: &File) -> String {
         // `1: FLOCK  ADVISORY  WRITE 1234 08:20:5678 0 EOF`, and with `->`
         // before FLOCK whoever waits for it. The device of some file systems
         // is another there than of the file.
-        let mut pids = locks.lines().filter_map(|line| {
+        let pids = locks.lines().filter_map(|line| {
             let words: Vec<&str> = line.split_ascii_whitespace().collect();
             let is_it = words.get(1) == Some(&"FLOCK")
                 && words.get(5)?.rsplit(':').next() == Some(inode.as_str());
-            is_it.then(|| words[4].to_owned())
+            is_it.then(|| words[4])
         });
-        // With two, one is of another file with this number on another device.
-        let (Some(pid), None) = (pids.next(), pids.next()) else {
-            return None;
-        };
-        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-        Some(format!("Process {pid} ({})", name.trim()))
+        let mut pids: Vec<&str> = pids.collect();
+        pids.dedup();
+        match pids[..] {
+            [] => None,
+            [pid] => {
+                let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+                Some(Some(format!("Process {pid} ({})", name.trim())))
+            }
+            // One is of another file with this number on another device.
+            _ => Some(None),
+        }
     };
-    find().unwrap_or_else(|| "A process that cannot be told".into())
+    // The kernel hands the list out in pieces: a line is skipped or repeated
+    // when other locks come and go meanwhile. So a repeated one counts once,
+    // and it looks again when there is none (ahjo-gpnl.1).
+    (0..20)
+        .find_map(|_| find())
+        .flatten()
+        .unwrap_or_else(|| "A process that cannot be told".into())
 }
 
 /// The signals that stop a process, held off from this thread until this is
