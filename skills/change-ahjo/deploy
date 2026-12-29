@@ -294,19 +294,20 @@ WIN_BUILD=$!
 # from beside the new ahjo: without a program, it refuses.
 PKG_CONFIG=/usr/bin/pkg-config heavy run --memory 9 -- cargo build --release -p ahjo -p ahjo-app-swarm -p desk -p ahjo-app-desk -p brain -p ahjo-app-brain 9>&-
 scripts/brain-model target/release/brain-model 9>&-
-# Where Host gives out this machine's room, the new ahjo must know its ledger:
-# one that does not would leave every heavy job without room.
-HOST_STATE_DIR=/srv/data/host
-knows_hosts_ledger() {
-  [ ! -e "$HOST_STATE_DIR/settings.toml" ] || target/release/ahjo host room --state "$HOST_STATE_DIR" >/dev/null ||
-    stop "the new ahjo cannot read Host's ledger; give admission back to heavy first (/srv/ops/host-admission/switch off), deploy, and switch on again"
-}
-knows_hosts_ledger
 wait "$WIN_BUILD" || { WIN_BUILD=; stop "the Windows apps did not build"; }
 WIN_BUILD=
 [ -z "$LANDED" ] || wait_for_runs
-# Host may have been put in charge since.
-knows_hosts_ledger
+# Where Host gives out this machine's room, the new ahjo must know its ledger:
+# one that does not would leave every heavy job without room. Host is then
+# switched off for the upgrade, and on again with whichever ahjo is there.
+HOST_STATE_DIR=/srv/data/host
+HOST_SWITCH=/srv/ops/host-admission/switch
+SWITCHED=
+if [ -e "$HOST_STATE_DIR/settings.toml" ] && ! target/release/ahjo host room --state "$HOST_STATE_DIR" >/dev/null; then
+  "$HOST_SWITCH" off 9>&- || stop "the new ahjo cannot read Host's ledger, and Host cannot be switched off now: deploy again when no heavy job runs or waits and the user does not keep the graphics card"
+  SWITCHED=1
+fi
+switch_back() { [ -z "$SWITCHED" ] || "$HOST_SWITCH" on 9>&- || fail "Host is switched off, and heavy jobs wait: $HOST_SWITCH on"; }
 # From the upgrade on, the node may run this version, so its tag stays even
 # if what follows fails: removing it would give its number to another commit.
 MADE=
@@ -314,9 +315,11 @@ fail() { WHY=$1; echo "deploy: $1" >&2; echo "deploy: $TAG is kept here; once th
 target/release/ahjo upgrade --app target/release/ahjo-swarm --windows-apps "$WIN/target/release" 9>&- || {
   # For the next deploy, which may be of an earlier commit.
   git update-ref "refs/upgrade-failed/$TAG" "$C"
+  switch_back
   fail "the upgrade failed"
 }
 git update-ref -d "refs/upgrade-failed/$TAG"
+switch_back
 done_line=$(check "$C") || fail "the check failed"
 # A tag kept from a deploy that failed is not there yet; one that is stays.
 git push -q origin "refs/tags/$TAG" || fail "the node runs $TAG, but its tag is not on origin"

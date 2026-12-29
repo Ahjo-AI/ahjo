@@ -41,8 +41,6 @@ impl Machine {
         let dir = ahjo_testkit::fresh_dir(label);
         let root = dir.join("cgroup");
         std::fs::create_dir_all(root.join(MANAGER).join("app.slice")).unwrap();
-        let state = dir.join("heavy-state");
-        std::fs::create_dir_all(&state).unwrap();
         // The journal: every unit asked about was killed at its ceiling.
         let journalctl = dir.join("journalctl");
         std::fs::write(
@@ -75,8 +73,6 @@ echo "{\"MESSAGE_ID\":\"ae8f7b866b0347b9af31fe1c80b127c0\",\"USER_UNIT\":\"$unit
             journalctl: Some(journalctl),
             powershell: None,
             sources: Sources {
-                heavy_state: Some(state),
-                gpu_claims: Some(dir.join("no-claims.json")),
                 proc: "/proc".into(),
                 passwd: "/etc/passwd".into(),
             },
@@ -201,23 +197,7 @@ async fn a_jobs_life_is_measured_from_outside_and_its_end_read_from_the_journal(
         .await;
 
     let mut job = job_process(&machine.dir);
-    let token = "64b5d561b0e54382970768f1f5c59485";
-    std::fs::write(
-        machine
-            .settings
-            .sources
-            .heavy_state
-            .as_ref()
-            .unwrap()
-            .join(format!("reservation-{token}")),
-        format!(
-            r#"{{"pid": {}, "note": "secret-tool --password hunter2", "memory_mb": 2048,
-                "windows_mb": 0, "since_epoch": 1797018136.9, "user": "perttu"}}"#,
-            job.id()
-        ),
-    )
-    .unwrap();
-    let unit = format!("heavy-{token}.scope");
+    let unit = "job.scope".to_owned();
     let rel = format!("{MANAGER}/heavyjobs.slice/{unit}");
     machine.group(&rel, job.id());
 
@@ -237,7 +217,6 @@ async fn a_jobs_life_is_measured_from_outside_and_its_end_read_from_the_journal(
     let attribution = attribution.iter().find(|a| a.group == group).unwrap();
     assert_eq!(attribution.pid, Measured::Value(job.id()));
     assert_eq!(attribution.program, Measured::Value("sleep".into()));
-    assert_eq!(attribution.heavy.as_ref().map(|h| h.memory), Some(2 << 30));
     assert_eq!(attribution.session, Measured::not("it runs outside tmux"));
 
     // Sampled every 200 ms while it runs, each figure as its file says.
@@ -316,9 +295,10 @@ async fn a_jobs_life_is_measured_from_outside_and_its_end_read_from_the_journal(
         } else {
             std::fs::read_to_string(&path).unwrap()
         };
-        for private in ["hunter2", "secret-tool", "sk-do-not-record"] {
-            assert!(!text.contains(private), "{file} holds {private}");
-        }
+        assert!(
+            !text.contains("sk-do-not-record"),
+            "{file} holds the environment"
+        );
     }
     drop(meter);
     std::fs::remove_dir_all(&machine.dir).unwrap();

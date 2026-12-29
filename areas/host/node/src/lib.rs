@@ -17,10 +17,6 @@
 //!   Host's reserved.
 //! - `boot_check`: the boot check's report the software reading shows;
 //!   not named, there is none.
-//! - `heavy_state`: heavy's `state` folder, from which the meter tells a
-//!   job heavy admitted and what it reserved; not named, it tells none.
-//! - `gpu_claims`: gpu-lock's claims file, from which the meter tells a
-//!   group's GPU claim; not named, it tells none.
 #[cfg(target_os = "linux")]
 pub mod admission;
 mod commands;
@@ -61,10 +57,6 @@ struct Section {
     records: Option<PathBuf>,
     #[cfg_attr(not(unix), allow(dead_code))]
     boot_check: Option<PathBuf>,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    heavy_state: Option<PathBuf>,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    gpu_claims: Option<PathBuf>,
 }
 struct HostArea {
     host: Arc<host::Host>,
@@ -114,10 +106,8 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         .map(|p| setup.config.path(p));
     #[cfg(target_os = "linux")]
     let meter = section.records.as_ref().map(|records| {
-        let mut settings =
+        let settings =
             meter::Settings::of_this_machine(setup.config.path(records), setup.node.id.to_string());
-        settings.sources.heavy_state = section.heavy_state.as_ref().map(|p| setup.config.path(p));
-        settings.sources.gpu_claims = section.gpu_claims.as_ref().map(|p| setup.config.path(p));
         meter::Meter::start(settings, setup.events.clone())
     });
     #[cfg(not(target_os = "linux"))]

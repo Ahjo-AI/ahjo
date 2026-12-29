@@ -244,8 +244,8 @@ and compared with the old. The code that reads the old shape is then deleted.
 Host's records, the machine measurements its meter
 (`areas/host/node/src/meter`) appends while `[host] records` is set, are
 defined in `areas/host/contract/src/record.rs`, with their version and file
-layout. `/srv`'s heavy and gpu-lock append what they were asked and answered
-to the same folder, as `areas/host/contract/src/claims.rs` defines it.
+layout. What Host was asked and answered is in the same folder, as
+`areas/host/contract/src/claims.rs` defines it.
 
 Ahjo Brain's server keeps `signs.json` in its own folder: the signs that a
 page may be wrong which somebody has judged, with who and when. Losing it only
@@ -260,11 +260,10 @@ broken refuses every request and is never taken for an empty machine;
 `ahjo host repair` makes it again, only when asked, from the jobs' scopes that
 are alive and the record, and keeps the broken one.
 
-**Host is in charge where its state folder has `settings.toml`.** heavy and
-gpu-lock look for that one file. `ahjo host create --settings` puts it
-there after the ledger, and `ahjo host close` takes it away after the ledger,
-and only while nothing runs, waits or is reserved. So nobody gives out room
-that Host gives out too, whatever moment either is stopped at.
+**Host is in charge where its state folder has `settings.toml`.**
+`ahjo host create --settings` puts it there after the ledger, and
+`ahjo host close` takes it away after the ledger, and only while nothing
+runs, waits or is reserved.
 
 **What was said is added, never rewritten.** The desk keeps its records in
 one database file that only its server opens. Rounds, answers, marks and

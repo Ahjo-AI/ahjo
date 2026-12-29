@@ -22,7 +22,7 @@ const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/change-
 /// The system tools the script and the stand-ins use.
 const TOOLS: &[&str] = &[
     "bash", "sh", "cat", "cp", "cut", "date", "dirname", "flock", "git", "grep", "head", "mkdir",
-    "realpath", "sed", "sleep", "sort", "tail",
+    "realpath", "sed", "sleep", "sort", "tail", "rm",
 ];
 
 /// The build: the checkout's commit, in an `ahjo` that upgrades to it. While
@@ -90,6 +90,15 @@ case $* in
 esac
 "#;
 
+/// Host's switch: `off` fails while `host-busy` is there.
+const HOST_SWITCH: &str = r#"#!/bin/sh
+echo "$1 $(cat "$TRIAL/node")" >> "$TRIAL/switched"
+case $1 in
+  off) [ ! -e "$TRIAL/host-busy" ] && rm "$TRIAL/host/settings.toml" ;;
+  on) : > "$TRIAL/host/settings.toml" ;;
+esac
+"#;
+
 /// `systemd-run` as `land` calls it, in the foreground.
 const SYSTEMD_RUN: &str = r#"#!/bin/sh
 [ "$1 $2 $3" = "--user --collect --unit" ] || exit 64
@@ -141,6 +150,7 @@ impl Trial {
             ("jq", JQ),
             ("tmux", TMUX),
             ("systemd-run", SYSTEMD_RUN),
+            ("host-switch", HOST_SWITCH),
         ] {
             write_script(&dir.join("tools").join(name), text);
         }
@@ -158,6 +168,7 @@ impl Trial {
             ("WIN", dir.join("win")),
             ("CARGO_EXE", dir.join("no-cargo.exe")),
             ("HOST_STATE_DIR", dir.join("host")),
+            ("HOST_SWITCH", dir.join("tools/host-switch")),
         ] {
             let lines: Vec<&str> = (script.lines())
                 .filter(|line| line.starts_with(&format!("{name}=")))
@@ -459,21 +470,40 @@ fn a_version_that_went_in_on_a_second_try_is_no_longer_rolled_back() {
 /// Heavy jobs would have no room from the upgrade on: every one is refused by
 /// an ahjo that does not know the ledger.
 #[test]
-fn a_build_that_does_not_know_hosts_ledger_goes_in_only_where_host_is_not_in_charge() {
-    let trial = Trial::new(3);
+fn a_build_that_does_not_know_hosts_ledger_goes_in_with_host_switched_off() {
+    let trial = Trial::new(4);
+    let runs = |n: usize| trial.main[n][..7].to_owned();
+    let switched = || std::fs::read_to_string(trial.dir.join("switched")).unwrap_or_default();
+    let settings = trial.dir.join("host/settings.toml");
     std::fs::write(trial.dir.join("other-ledger"), "").unwrap();
     trial.deploys(1, 2);
+    assert_eq!(switched(), "", "Host is not in charge");
 
+    // Host cannot be switched off while a job runs: nothing is installed.
     std::fs::create_dir(trial.dir.join("host")).unwrap();
-    std::fs::write(trial.dir.join("host/settings.toml"), "").unwrap();
+    std::fs::write(&settings, "").unwrap();
+    std::fs::write(trial.dir.join("host-busy"), "").unwrap();
     let ran = trial.deploy(2);
     assert!(!ran.is_ok, "{}", ran.out);
     assert!(ran.err.contains("cannot read Host's ledger"), "{}", ran.err);
     assert_eq!(trial.node(), 1);
     assert_eq!(trial.tagged("deploy", "v3"), None);
+    std::fs::remove_file(trial.dir.join("host-busy")).unwrap();
+    std::fs::remove_file(trial.dir.join("switched")).unwrap();
 
+    // Off before the upgrade and on after it, also when that rolls back.
+    trial.rolls_back(2);
+    assert_eq!(switched(), format!("off {0}\non {0}\n", runs(1)));
+    std::fs::remove_file(trial.dir.join("switched")).unwrap();
+    trial.deploys(3, 4);
+    assert_eq!(switched(), format!("off {}\non {}\n", runs(1), runs(3)));
+    assert!(settings.exists());
+
+    // One that knows the ledger leaves Host alone.
     std::fs::remove_file(trial.dir.join("other-ledger")).unwrap();
-    trial.deploys(2, 3);
+    std::fs::remove_file(trial.dir.join("switched")).unwrap();
+    trial.deploys(3, 4);
+    assert_eq!(switched(), "");
 }
 
 /// ahjo-bnmc: the tag a rolled-back deploy kept reaches origin once a second
