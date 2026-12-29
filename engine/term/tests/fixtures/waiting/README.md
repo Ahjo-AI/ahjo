@@ -7,7 +7,7 @@ comes from:
   - `claude-trust.txt`: Claude Code 2.1.174's folder-trust prompt.
   - `claude-trust-unnumbered.txt`: Claude Code 2.1.337's folder-trust prompt, its options without numbers and `No, exit` chosen first (ahjo-iclt), captured 2026-12-07 in a fresh repository, the folder shortened.
   - `claude-ask.txt`, `claude-ask-several.txt` and `claude-ask-several-next.txt`: Claude Code 2.1.358's own multiple-choice question, captured 2026-12-25 in a scratch folder: one answer, several answers with the first ticked, and the same with the mark on `Next`, the row without a number (ahjo-0aqp).
-  - `codex-asked-in-turn.txt`: Codex 0.180.0 in Plan mode after two turns that each ended with a question (`request_user_input_async`), its composer empty again, captured 2026-12-29, the folder and the usage limits cut (ahjo-p22c).
+  - `codex-asked-in-turn.txt`: Codex 0.180.0 in Plan mode after two turns that each ended with a question (`request_user_input_async`), its composer empty again, captured 2026-12-29, the folder and the quota cut (ahjo-p22c).
   - `top.txt`, `vim.txt`, `shell.txt` and `man-page.txt`: programs that never wait.
   - `codex-update.txt`: Codex 0.167's update menu at start, at 94x43.
   - `codex-update-wide.txt`: Codex 0.170's update menu, met by `ahjo session launch` with a brief and `--harness codex`, its first option on one row.
