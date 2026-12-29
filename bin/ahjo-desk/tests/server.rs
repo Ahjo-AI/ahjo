@@ -2178,3 +2178,33 @@ fn an_answer_nobody_was_told_says_so_and_can_be_told(cx: &mut gpui::TestAppConte
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Another answer's offer stands when he presses: his is offered in its place,
+/// and the other after it (ahjo-wc4q).
+#[gpui::test]
+fn the_answer_he_presses_for_is_offered_first(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-pressed-first");
+    let server = Server::start(&dir, DESKS);
+    for title in ["Which wood?", "Which shade?", "Which oil?"] {
+        server.post("lamps", None, from_the_maker(title, None));
+    }
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["bystander"], &projects);
+    answer_in(&server, "L1", "ChatGPT");
+    answer_in(&server, "L2", "ChatGPT");
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    assert!(offered(&app, cx).starts_with("L1 "));
+    settled(&app, cx, 2);
+    app.update(cx, |a, cx| {
+        let has_it = |d: &ahjo_app_desk::app::DeskState| d.asks.iter().any(|ask| ask.id == "L2");
+        let d = a.desks.iter().position(has_it).unwrap();
+        a.tell_now((d, "L2".into()), cx);
+    });
+    let words = offered(&app, cx);
+    assert!(words.starts_with("L2 "), "{words}");
+    settled(&app, cx, 2);
+    click(cx, "status-close");
+    let next = offered(&app, cx);
+    assert!(next.starts_with("L1 "), "{next}");
+    let _ = std::fs::remove_dir_all(dir);
+}

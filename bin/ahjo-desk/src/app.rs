@@ -510,6 +510,8 @@ pub struct DeskApp {
     offer: Option<(DraftKey, Status)>,
     /// Whether another offer waits for what he has to see now.
     offers_wait: bool,
+    /// The answer he just asked to have told: no other is offered before it.
+    wanted: Option<DraftKey>,
     /// What he has not read yet of the answers that did not reach their
     /// sessions, the first said first ([`DeskApp::say`]).
     unread: VecDeque<Status>,
@@ -863,6 +865,7 @@ impl DeskApp {
             is_held: false,
             offer: None,
             offers_wait: false,
+            wanted: None,
             unread: Default::default(),
             silences: vec![],
             ends: Default::default(),
@@ -3206,7 +3209,7 @@ impl DeskApp {
 
     /// He asks for `key`'s answer to be told, whatever offer for it he closed:
     /// its session is told if it runs, and else he is offered what can be done.
-    pub(crate) fn tell_now(&mut self, key: Key, cx: &mut Context<Self>) {
+    pub fn tell_now(&mut self, key: Key, cx: &mut Context<Self>) {
         let Some(round) = self.ask(&key).map(|ask| ask.round) else {
             return;
         };
@@ -3215,9 +3218,13 @@ impl DeskApp {
         if (self.config.aside).remove(&desk::aside_line(&base, &id, round)) {
             self.keep_config(cx);
         }
+        let at: DraftKey = (base.clone(), id.clone(), round);
+        if self.telling_now.contains(&at) {
+            return self.toast(format!("{id} · its session is told once it can be"), cx);
+        }
         // Another offer that stands gives way, and is made again after this one.
+        self.wanted = Some(at);
         self.withdraw_offer(|_| true, cx);
-        self.offers_wait = true;
         let node = self.config.node();
         cx.spawn(async move |this, cx| {
             let (at, there) = (base.clone(), node.clone());
@@ -3267,11 +3274,13 @@ impl DeskApp {
                 }
                 Err(e) => Err(e),
             };
-            if let Err(e) = done {
-                let _ = this.update(cx, |app, cx| {
+            let _ = this.update(cx, |app, cx| {
+                app.wanted = None;
+                if let Err(e) = done {
                     app.fail(format!("{id} is not told yet: {}", e.message), cx);
-                });
-            }
+                }
+                app.tell_all_elsewhere(cx);
+            });
         })
         .detach();
     }
@@ -3340,6 +3349,7 @@ impl DeskApp {
         let is_silence = shown
             .is_some_and(|at| self.desks[key.0].silence == Some(at) || self.silences.contains(&at));
         (is_silence || !self.stands(cx))
+            && self.wanted.as_ref().is_none_or(|wanted| wanted == at)
             && !self.handing.contains(key)
             && !self.config.aside.contains(&line)
     }

@@ -1401,7 +1401,7 @@ impl DeskApp {
                 .items_center()
                 .gap(px(GAP_SMALL))
                 .debug_selector(|| "untold".into())
-                .child(words)
+                .child(div().flex_1().min_w_0().child(words))
                 .when(telling != crate::desk::Telling::Held, |d| {
                     d.child(
                         button(t, "tell-now", act, Kind::Quiet)
@@ -1415,7 +1415,7 @@ impl DeskApp {
         div()
             .flex_none()
             .flex()
-            .items_center()
+            .flex_col()
             .gap(px(GAP_SMALL))
             .p(px(GAP))
             .border_t_1()
@@ -1423,9 +1423,15 @@ impl DeskApp {
             .bg(t.surface)
             .text_size(px(META))
             .text_color(t.text2)
-            .child(div().size(px(tokens::DOT)).rounded_full().bg(t.done))
-            .child(div().flex_1().min_w_0().child(note))
             .children(untold)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(GAP_SMALL))
+                    .child(div().size(px(tokens::DOT)).rounded_full().bg(t.done))
+                    .child(note),
+            )
             .into_any_element()
     }
 
