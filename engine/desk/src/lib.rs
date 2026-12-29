@@ -24,7 +24,7 @@ mod stored;
 
 pub use backup::{Backed, Lack, Source};
 pub use copies::{Copies, Incoming, Waiting, read as hash};
-pub use deliveries::Delivery;
+pub use deliveries::{Delivery, Outcome, Telling, Untold};
 pub use feedback::{DraftAnswer, DraftComment, Seen, check_is_open, verdicts};
 pub use old::{Imported, Old};
 pub use page::{About, page};

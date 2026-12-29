@@ -170,6 +170,7 @@ fn answer(desk: &str, id: &str, n: usize, comment: &str) -> AskAnswer {
         attachments: Vec::new(),
         marks: None,
         via: None,
+        to_tell: false,
     }
 }
 

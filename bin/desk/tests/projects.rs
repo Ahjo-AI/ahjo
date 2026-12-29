@@ -6,7 +6,8 @@ mod home;
 use std::path::Path;
 
 use ahjo_desk_contract::{
-    Ask, AskAnswer, AskDone, AskMark, AskWait, DeskList, DesksListed, Verdict, World,
+    Ask, AskAnswer, AskDone, AskMark, AskTake, AskWait, DeskList, DesksListed, UntoldList, Verdict,
+    World,
 };
 use home::Home;
 use serde_json::json;
@@ -342,6 +343,49 @@ fn a_job_that_fails_its_check_stays_open_with_the_reasons_and_passes_later() {
     assert_eq!(home.desk(&["wait", "Q1", "--timeout", "0"]), passed);
 }
 
+/// A Desk app that sends a Done may end before the check does: the desk keeps
+/// that the session is to be told, once there is an answer (ahjo-5rhb).
+#[cfg(unix)]
+#[test]
+fn a_done_is_to_be_told_once_its_check_passes() {
+    let home = with_jobs();
+    let _server = home.serve();
+    let real = home.dir.path().canonicalize().unwrap();
+    let job = real.join("work/fit the hood");
+    home.desk(JOB);
+    let take = AskTake {
+        desk: None,
+        ids: vec!["Q1".into()],
+        session: "hood-fitter".into(),
+        tmux: None,
+    };
+    home.call(&take).unwrap();
+    let done = || {
+        let done = AskDone {
+            desk: None,
+            id: "Q1".into(),
+            round: 1,
+            comment: String::new(),
+            via: None,
+            to_tell: true,
+        };
+        home.call(&done).unwrap();
+        let wait = AskWait {
+            desk: None,
+            id: "Q1".into(),
+            seconds: None,
+            checked: true,
+        };
+        let is_ok = home.call(&wait).unwrap().now.check.unwrap().ok;
+        let untold = home.call(&UntoldList { desk: None }).unwrap().asks;
+        let whom: Vec<String> = untold.into_iter().map(|it| it.session).collect();
+        (is_ok, whom)
+    };
+    assert_eq!(done(), (false, vec![]), "nothing is answered");
+    touch(&job, "out/ok");
+    assert_eq!(done(), (true, vec!["hood-fitter".to_owned()]));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_check_runs_once_at_a_time_and_ends_with_the_desk() {
@@ -355,6 +399,7 @@ fn a_check_runs_once_at_a_time_and_ends_with_the_desk() {
         round,
         comment: " a bit long ".into(),
         via: None,
+        to_tell: false,
     };
     {
         let _server = home.serve();
@@ -472,6 +517,7 @@ fn a_hands_job_is_in_the_work_folder_and_only_done_answers_it() {
         attachments: Vec::new(),
         marks: None,
         via: None,
+        to_tell: false,
     };
     let refused = home.call(&answer("Q1", Verdict::Accept)).unwrap_err();
     assert!(

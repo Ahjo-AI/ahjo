@@ -6,9 +6,9 @@ mod home;
 use std::time::{Duration, Instant};
 
 use ahjo_desk_contract::{
-    ATTACHED_PATH, AskShow, Copied, DeskWait, DiscussionDrop, DiscussionTake, Status, Stored,
-    StoredDiscuss, StoredDrop, StoredList, StoredListed, StoredRef, StoredSave, StoredSend,
-    TypedCommand, UntoldList, UntoldTake, Verdict,
+    ATTACHED_PATH, AskShow, Copied, DeskWait, DiscussionDrop, DiscussionTake, Outcome, Status,
+    Stored, StoredDiscuss, StoredDrop, StoredList, StoredListed, StoredRef, StoredSave, StoredSend,
+    Telling, TypedCommand, UntoldEnd, UntoldList, UntoldTake, Verdict,
 };
 use home::{Home, http};
 
@@ -385,10 +385,33 @@ fn a_telling_waits_on_the_desk_for_the_app_that_takes_it() {
             desk: None,
             id: "L1".into(),
             round: 1,
+            again: None,
         };
-        home.call(&asked).unwrap().ask.is_some()
+        let taken = home.call(&asked).unwrap();
+        taken.ask.map(|_| taken.claim)
     };
-    assert_eq!([take(), take()], [true, false]);
+    let end = |claim: &str, outcome| {
+        let asked = UntoldEnd {
+            desk: None,
+            id: "L1".into(),
+            claim: claim.into(),
+            outcome,
+            why: String::new(),
+        };
+        home.call(&asked).unwrap().ended
+    };
+    let kept = || {
+        let untold = home.call(&UntoldList { desk: None }).unwrap().asks;
+        untold.first().map(|it| it.telling)
+    };
+    assert_eq!(kept(), Some(Telling::Free));
+    let first = take().unwrap();
+    assert_eq!((take(), kept()), (None, Some(Telling::Held)));
+    assert!(end(&first, Outcome::NotSent));
+    let second = take().expect("nothing of it was sent");
+    assert!(!end(&first, Outcome::Told), "not its to end any more");
+    assert!(end(&second, Outcome::Told));
+    assert_eq!((take(), kept()), (None, None));
 }
 
 /// An agent may have the whole of `/mcp`: what the user stored is not there.

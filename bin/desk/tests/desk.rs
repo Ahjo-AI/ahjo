@@ -799,6 +799,7 @@ fn a_grilling_round_is_answered_question_by_question() {
             attachments: Vec::new(),
             marks: None,
             via: None,
+            to_tell: false,
         })
     };
     for (verdict, answers, said) in [

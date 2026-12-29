@@ -20,6 +20,7 @@ pub use ahjo_app_kit::link::server::{OLDER, off, runtime};
 use ahjo_app_kit::profile::{App, Profile};
 use ahjo_app_kit::settings_file::SettingsFile;
 use ahjo_desk_contract::{Discussion, StoredRef, TypedCommand};
+pub use ahjo_desk_contract::{Outcome, Telling};
 use ahjo_terminals_contract::commands::SessionSend;
 pub use ahjo_terminals_contract::{NO_AGENT, NOT_SUBMITTED, PANE_INPUT_BLOCKED as TAKES_NOTHING};
 use serde::{Deserialize, Serialize};
@@ -110,9 +111,8 @@ pub struct Config {
     /// (`connections`).
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub told: std::collections::BTreeSet<String>,
-    /// The answers given elsewhere whose session does not run on this node
-    /// and whose offer of another he closed, as `aside_line` names them, while
-    /// their desk keeps the telling.
+    /// The answers whose offer to be told again, or to another session, he
+    /// closed, as `aside_line` names them, while their desk keeps the telling.
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub aside: std::collections::BTreeSet<String>,
     /// The window's title, read at the start; empty, the profile's own
@@ -654,8 +654,15 @@ async fn call(
 
 /// Types `note` into session `session` through the node at `node` and
 /// presses Enter (the node's `session_send`), only while an agent runs there:
-/// it is refused with [`NO_AGENT`] otherwise.
-pub async fn tell(node: String, session: String, note: String) -> Result<(), Error> {
+/// it is refused with [`NO_AGENT`] otherwise. One it was given `once` already
+/// with the same words, and took, it does not type again, as long as it
+/// remembers: not after its restart.
+pub async fn tell(
+    node: String,
+    session: String,
+    note: String,
+    once: Option<String>,
+) -> Result<(), Error> {
     let send = SessionSend {
         session,
         text: note,
@@ -664,7 +671,10 @@ pub async fn tell(node: String, session: String, note: String) -> Result<(), Err
         agent_only: Some(true),
         issue: None,
     };
-    let arguments = serde_json::json!(send);
+    let mut arguments = serde_json::json!(send);
+    if let Some(once) = once {
+        arguments["idempotency_key"] = once.into();
+    }
     match call(&node, SessionSend::NAME, arguments, Duration::from_secs(10)).await {
         // It refuses what it does not know, and nothing is sent.
         Err(e) if e.code == "invalid_argument" && e.message.contains("agent_only") => {
@@ -685,6 +695,32 @@ pub fn is_unsent(e: &Error) -> bool {
 /// Whether a note that failed with `e` may be in its session all the same.
 pub fn may_have_arrived(e: &Error) -> bool {
     [MAYBE_SENT, NOT_SUBMITTED].contains(&e.code.as_str())
+}
+
+/// The code of an app that did not find the session to send to.
+pub const UNLISTED: &str = "unlisted";
+
+/// What came of a note that failed with `e`: only what surely typed nothing is
+/// tried again without his word.
+pub fn outcome(e: &Error) -> Outcome {
+    match is_unsent(e) || [TAKES_NOTHING, NO_AGENT, UNLISTED].contains(&e.code.as_str()) {
+        true => Outcome::NotSent,
+        false => Outcome::Unsure,
+    }
+}
+
+/// What names the `note` on his answer to `ask` for `session`, so that the node
+/// types it there once. `created`: when that began, as a tmux server started
+/// anew gives its ids out again.
+pub fn once(ask: &Ask, session: &str, created: i64, note: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    // One text to a name: with another, the node would refuse it.
+    let mut words = std::hash::DefaultHasher::new();
+    note.hash(&mut words);
+    let at = ask.answer.as_ref().map_or("", |answer| &answer.at);
+    let (id, round, words) = (&ask.id, ask.round, words.finish());
+    let named = format!("desk note {id} r{round} {at} {words:x} to {created} {session}");
+    named.chars().take(200).collect()
 }
 
 /// A session running on a node: its id there, which it is sent to by, and its
@@ -1190,9 +1226,16 @@ pub async fn world(base: String) -> Result<WorldGiven, Error> {
 
 /// Done on a hands job: the desk runs its check on `out/`; a pass
 /// answers the ask, and the change feed says how it came out.
-pub async fn done(base: String, id: String, round: u32, words: String) -> Result<(), Error> {
+/// He is told through an app, when that is `to_tell`, as [`answer`] says.
+pub async fn done(
+    base: String,
+    id: String,
+    round: u32,
+    words: String,
+    to_tell: bool,
+) -> Result<(), Error> {
     match At::of(&base) {
-        Some(at) => at.done(id, round, words).await,
+        Some(at) => at.done(id, round, words, to_tell).await,
         None => before::done(base, id, round, words).await,
     }
 }
@@ -1227,16 +1270,18 @@ pub const STORED_CHANGED: &str = "stored_changed";
 /// Answers an ask, in place of the stored answer he has `seen`, by its change;
 /// the desk answers with the ask as it now is. `marks` go with it when he
 /// changed them: the whole list, refused with the answer when the ask moved on
-/// since the revision beside them.
+/// since the revision beside them. An app is `to_tell` the session that asked:
+/// the desk keeps that with the answer ([`untold`]).
 pub async fn answer(
     base: String,
     id: String,
     payload: serde_json::Value,
     seen: i64,
     marks: Option<(&[crate::model::Mark], u64)>,
+    to_tell: bool,
 ) -> Result<Ask, Error> {
     if let Some(at) = At::of(&base) {
-        return at.answer(id, payload, seen, marks).await;
+        return at.answer(id, payload, seen, marks, to_tell).await;
     }
     // That program takes them apart.
     if let Some((marks, revision)) = marks {
@@ -1364,7 +1409,7 @@ pub async fn discuss(
         }
     }
     if told.is_ok() {
-        told = tell(node, to.id, texts.join("\n\n")).await;
+        told = tell(node, to.id, texts.join("\n\n"), None).await;
     }
     if told.as_ref().is_err_and(|e| !may_have_arrived(e)) {
         for (server, id) in begun {
@@ -1394,13 +1439,18 @@ pub async fn drop_discussion(base: String, id: i64) -> Result<(), Error> {
     }
 }
 
-/// An ask whose session is still to be told of an answer given elsewhere.
+/// An ask whose session is still to be told of an answer.
 #[derive(Clone, Debug)]
 pub struct Untold {
     pub id: String,
     pub round: u32,
     pub session: String,
     pub tmux: Option<crate::model::Tmux>,
+    pub telling: Telling,
+    /// Why an unsure one is, when the app that told it said.
+    pub why: String,
+    /// What names the doubt of an unsure one, for his word to tell it again.
+    pub claim: String,
 }
 
 /// How the settings name an answer to an ask of the desk at `base`.
@@ -1408,9 +1458,23 @@ pub fn aside_line(base: &str, id: &str, round: u32) -> String {
     format!("{base} {id} r{round}")
 }
 
-/// The asks of the desk at `base` whose session is still to be told of an
-/// answer he gave in a chat or on the browser page, and the sessions to be
-/// told what he wants to discuss with them, begun on that page.
+/// Whether the desk at `base` keeps whom to tell of an answer, until it is
+/// told: the program before Ahjo Desk's server does not.
+pub fn keeps_tellings(base: &str) -> bool {
+    At::of(base).is_some()
+}
+
+/// The ask as the desk at `base` has it now.
+pub async fn ask(base: String, id: String) -> Result<Ask, Error> {
+    match At::of(&base) {
+        Some(at) => at.ask(id).await,
+        None => Err(Error::new("unknown_desk", "this desk keeps no tellings")),
+    }
+}
+
+/// The asks of the desk at `base` whose session is still to be told of his
+/// answer, and the sessions to be told what he wants to discuss with them,
+/// begun on the browser page.
 pub async fn untold(base: String) -> Result<(Vec<Untold>, Vec<Discussion>), Error> {
     match At::of(&base) {
         Some(at) => at.untold().await,
@@ -1418,13 +1482,55 @@ pub async fn untold(base: String) -> Result<(Vec<Untold>, Vec<Discussion>), Erro
     }
 }
 
-/// The ask as it is now, when this app is the one to tell its session of his
-/// answer to `round`: the desk says so to one, once.
-pub async fn take_telling(base: String, id: String, round: u32) -> Result<Option<Ask>, Error> {
-    match At::of(&base) {
-        Some(at) => at.take_telling(id, round).await,
-        None => Ok(None),
+/// A telling that this app took on: nobody else tells it for some minutes, and
+/// it is to be [ended](Self::end) by then.
+#[derive(Clone, Debug)]
+pub struct Taken {
+    /// The ask as it is now.
+    pub ask: Ask,
+    /// What names it on the desk.
+    pub claim: String,
+    base: String,
+}
+
+impl Taken {
+    /// Says how it `ended`; whether it was this app's to end still, as far as
+    /// the desk says: another answer may have taken the place of the one told. A desk that does not hear so has the user asked
+    /// once the minutes are over, which is why it is told more than once.
+    pub async fn end(&self, ended: &Result<(), Error>) -> bool {
+        let (outcome, why) = match ended {
+            Ok(()) => (Outcome::Told, String::new()),
+            Err(e) => (outcome(e), e.message.clone()),
+        };
+        let Some(at) = At::of(&self.base) else {
+            return true;
+        };
+        for wait in [0, 500, 3_000] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let (id, claim) = (self.ask.id.clone(), self.claim.clone());
+            let ended = at.end_telling(id, claim, outcome, why.clone()).await;
+            if let Ok(stood) = ended {
+                return stood;
+            }
+        }
+        true
     }
+}
+
+/// Takes it on to tell the session of the ask `id` of his answer to `round`,
+/// unless another app has or it is told. One that the session may have heard
+/// is given only to tell it `again`, on his word: for the claim it had then.
+pub async fn take_telling(
+    base: String,
+    id: String,
+    round: u32,
+    again: Option<String>,
+) -> Result<Option<Taken>, Error> {
+    let Some(at) = At::of(&base) else {
+        return Ok(None);
+    };
+    let taken = at.take_telling(id, round, again).await?;
+    Ok(taken.map(|(ask, claim)| Taken { ask, base, claim }))
 }
 
 /// Drops an open ask: it leaves his list, with `comment` when he wrote
@@ -1872,6 +1978,16 @@ mod profile_tests {
 #[cfg(test)]
 mod handover_tests {
     use super::*;
+
+    /// A tmux server started anew gives a session the id of another, which has
+    /// not heard what that one did (ahjo-5rhb).
+    #[test]
+    fn a_note_is_another_for_a_later_session_of_the_same_id() {
+        let ask = ask("L1", "lamps-1", "lamp-maker", "2026-12-25T10:00:00Z");
+        let to = |created| once(&ask, "$0", created, "Oak");
+        assert_eq!(to(7), to(7));
+        assert_ne!(to(7), to(8));
+    }
 
     fn project(prefix: &str, path: &str) -> Project {
         Project {

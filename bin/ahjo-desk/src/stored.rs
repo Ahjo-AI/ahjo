@@ -377,8 +377,11 @@ impl DeskApp {
         for (url, now) in done.sent {
             let Some(d) = place(self, &url) else { continue };
             self.desks[d].stored.retain(|it| it.id != now.id);
-            self.drafts.remove(&(url, now.id.clone(), now.round()));
+            self.drafts
+                .remove(&(url.clone(), now.id.clone(), now.round()));
             self.drafts_changed = true;
+            self.answered_here
+                .insert((url, now.id.clone(), now.round()));
             self.take_now(d, now);
             self.tell_elsewhere(d, cx);
         }
@@ -635,7 +638,7 @@ impl DeskApp {
                 let (at, node, to) = (base.clone(), node.to_owned(), to.id.clone());
                 desk::off(async move {
                     match desk::take_discussion(at, it.id).await? {
-                        Some(text) => desk::tell(node, to, text).await.map(|()| true),
+                        Some(text) => desk::tell(node, to, text, None).await.map(|()| true),
                         // Another app tells it.
                         None => Ok(false),
                     }

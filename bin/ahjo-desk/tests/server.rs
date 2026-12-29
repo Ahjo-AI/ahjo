@@ -585,6 +585,7 @@ fn answered(id: &str, via: &str) -> AskAnswer {
         attachments: vec![],
         marks: None,
         via: Some(via.into()),
+        to_tell: false,
     }
 }
 
@@ -712,8 +713,25 @@ fn an_answer_given_elsewhere_waits_for_the_node(cx: &mut gpui::TestAppContext) {
         cx.executor().advance_clock(again);
         node.sent().len() == 1
     });
-    assert!(untold(&server).is_empty());
+    all_told(&server, cx);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Until the desk has heard that all is told.
+fn all_told(server: &Server, cx: &mut VisualTestContext) {
+    until(cx, "nothing left to tell", |_| untold(server).is_empty());
+}
+
+/// What the desk knows of the first telling it keeps.
+fn telling(server: &Server) -> Option<wire::Telling> {
+    first_untold(server).map(|it| it.telling)
+}
+
+fn first_untold(server: &Server) -> Option<wire::Untold> {
+    let listed = server.call(&UntoldList {
+        desk: Some("lamps".into()),
+    });
+    listed.asks.into_iter().next()
 }
 
 /// The lamps' asks whose sessions are still to be told.
@@ -807,7 +825,7 @@ fn a_desk_without_the_session_leaves_it_to_the_one_that_has_it(cx: &mut gpui::Te
         cx.executor().advance_clock(again);
         has.sent().len() == 1
     });
-    assert!(untold(&server).is_empty());
+    all_told(&server, cx);
     click(cx, "status-action");
     until(cx, "that it was told meanwhile", |cx| {
         one.read_with(cx, |a, cx| {
@@ -1068,7 +1086,7 @@ fn a_telling_taken_is_told_though_he_turns_it_off(cx: &mut gpui::TestAppContext)
     answer_in(&server, "L1", "ChatGPT");
     // The desk has given it out, and the app has not heard so yet.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while !untold(&server).is_empty() {
+    while telling(&server) != Some(wire::Telling::Held) && !untold(&server).is_empty() {
         assert!(std::time::Instant::now() < deadline, "never taken");
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(20));
@@ -1145,8 +1163,10 @@ fn a_note_refused_for_a_question_is_tried_again(cx: &mut gpui::TestAppContext) {
     }
     let (app, cx) = open(&server, Some(&node), &dir, cx);
     answer_in(&server, "L1", "ChatGPT");
-    until(cx, "it taken", |_| untold(&server).is_empty());
-    some_tries(cx);
+    until(cx, "it refused", |cx| {
+        later(cx);
+        node.state.lock().unwrap().refused > 1
+    });
     assert!(node.sent().is_empty(), "{:?}", node.sent());
     assert!(standing(&app, cx).is_none(), "it waits, and is not lost");
     node.state.lock().unwrap().asking.clear();
@@ -1189,19 +1209,23 @@ fn each_answer_that_was_not_told_is_said_until_he_reads_it(cx: &mut gpui::TestAp
     settled(&app, cx, 4);
     // Words of something else take their place, and only put them off.
     app.update(cx, |a, cx| a.fail("The desk is away", cx));
-    let read: Vec<String> = (0..4)
-        .map(|_| {
-            let words = standing(&app, cx).map(|said| said.text).unwrap_or_default();
-            click(cx, "status-close");
-            words
-        })
-        .collect();
-    let not_told = |id| format!("{id} is answered, but lamp-maker was not told: ");
+    let mut read: Vec<String> = vec![];
+    for _ in 0..4 {
+        until(cx, "the next words", |cx| {
+            standing(&app, cx).is_some_and(|said| Some(&said.text) != read.last())
+        });
+        read.extend(standing(&app, cx).map(|said| said.text));
+        click(cx, "status-close");
+    }
     assert_eq!(read[0], "The desk is away");
-    assert!(read[1].starts_with(&not_told("L1")), "{read:?}");
-    assert!(read[2].starts_with(&not_told("L2")), "{read:?}");
-    let unsure = "L3 is answered, but lamp-maker may not have been told: ";
-    assert!(read[3].starts_with(unsure), "{read:?}");
+    let said = [
+        "L1 is answered, but lamp-maker was not told: ",
+        "L2 is answered, but lamp-maker may not have been told: ",
+        "L3 is answered, but lamp-maker may not have been told: ",
+    ];
+    for (read, said) in read[1..].iter().zip(said) {
+        assert!(read.starts_with(said), "{read:?}");
+    }
     let next = offered(&app, cx);
     assert!(next.starts_with("L4 "), "{next}");
     let _ = std::fs::remove_dir_all(dir);
@@ -1454,7 +1478,7 @@ fn an_agent_that_quits_before_the_enter_is_offered_for(cx: &mut gpui::TestAppCon
     sends(&app, cx, "L1");
     let words = offered(&app, cx);
     assert!(words.contains("lamp-maker runs no agent now"), "{words}");
-    let unsure = "The note may have reached lamp-maker: the text is in the pane, unsent";
+    let unsure = "The note may have arrived all the same: the text is in the pane, unsent";
     assert!(words.contains(unsure), "{words}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1476,7 +1500,9 @@ fn a_node_that_does_not_know_agent_only_is_sent_nothing(cx: &mut gpui::TestAppCo
     assert!(node.sent().is_empty(), "{:?}", node.sent());
     node.state.lock().unwrap().is_old = false;
     told(&node, cx, 1);
-    assert!(standing(&app, cx).is_none());
+    until(cx, "that it waits no more", |cx| {
+        standing(&app, cx).is_none()
+    });
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1507,29 +1533,26 @@ fn a_session_the_node_has_not_read_is_waited_for(cx: &mut gpui::TestAppContext) 
 /// answer can go (ahjo-umxu).
 #[gpui::test]
 fn a_note_that_waits_is_not_for_the_next_session_of_its_id(cx: &mut gpui::TestAppContext) {
-    let dir = scratch("server-id-again");
-    let server = Server::start(&dir, DESKS);
-    for (title, tmux) in [("Which wood?", Some("$0")), ("Which shade?", None)] {
-        server.post("lamps", None, from_the_maker(title, tmux));
-    }
-    let projects = [("/work/lamps", "lamps", "lamps")];
-    let node = FakeNode::start(&["lamp-maker"], &projects);
-    let (app, cx) = open(&server, Some(&node), &dir, cx);
-    for (id, why) in [
-        ("L1", "lamp-maker is not on this node"),
-        ("L2", "lamp-maker is another session now"),
+    for (tmux, why) in [
+        (Some("$0"), "lamp-maker is not on this node"),
+        (None, "lamp-maker is another session now"),
     ] {
+        let dir = scratch("server-id-again");
+        let server = Server::start(&dir, DESKS);
+        server.post("lamps", None, from_the_maker("Which wood?", tmux));
+        let projects = [("/work/lamps", "lamps", "lamps")];
+        let node = FakeNode::start(&["lamp-maker"], &projects);
+        let (app, cx) = open(&server, Some(&node), &dir, cx);
         {
             let mut state = node.state.lock().unwrap();
-            state.is_anew = false;
             state.asking = vec!["lamp-maker".into()];
             state.hides_asking = true;
         }
-        answer_in(&server, id, "ChatGPT");
+        answer_in(&server, "L1", "ChatGPT");
         until(cx, "it refused", |_| {
             std::mem::take(&mut node.state.lock().unwrap().refused) > 0
         });
-        assert!(untold(&server).is_empty(), "taken");
+        assert_eq!(untold(&server), ["L1"], "kept");
         {
             let mut state = node.state.lock().unwrap();
             state.asking.clear();
@@ -1543,9 +1566,8 @@ fn a_note_that_waits_is_not_for_the_next_session_of_its_id(cx: &mut gpui::TestAp
         });
         assert!(words.contains(why), "{words}");
         assert!(node.sent().is_empty(), "{:?}", node.sent());
-        click(cx, "status-close");
+        let _ = std::fs::remove_dir_all(dir);
     }
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// The node cannot list the server of the session he sends the answer to: that
@@ -1632,7 +1654,357 @@ fn an_answer_that_comes_while_another_is_told_is_told_too(cx: &mut gpui::TestApp
     node.state.lock().unwrap().holds_lists = false;
     until(cx, "both told", |_| node.sent().len() == 2);
     settled(&app, cx, 2);
+    all_told(&server, cx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// He answers L1 in a Desk app, which ends before it has told the session.
+fn answered_in_an_app(server: &Server) {
+    server.call(&AskAnswer {
+        via: None,
+        to_tell: true,
+        ..answered("L1", "")
+    });
+}
+
+/// The app that answered took the telling and ended: what the desk makes of
+/// that once the app's minutes are over.
+fn left_in_doubt(server: &Server) {
+    answered_in_an_app(server);
+    let taken = take(server);
+    end(server, taken, wire::Outcome::Unsure);
+    assert_eq!(telling(server), Some(wire::Telling::Unsure));
+}
+
+/// Another app takes the telling of L1.
+fn take(server: &Server) -> String {
+    take_again(server, None)
+}
+
+fn take_again(server: &Server, again: Option<String>) -> String {
+    let taken = server.call(&wire::UntoldTake {
+        desk: Some("lamps".into()),
+        id: "L1".into(),
+        round: 1,
+        again,
+    });
+    assert!(taken.ask.is_some(), "it is to be had");
+    taken.claim
+}
+
+fn end(server: &Server, claim: String, outcome: wire::Outcome) {
+    let ended = server.call(&wire::UntoldEnd {
+        desk: Some("lamps".into()),
+        id: "L1".into(),
+        claim,
+        outcome,
+        why: String::new(),
+    });
+    assert!(ended.ended);
+}
+
+/// The app he answered in ended before it sent a word: the next one tells the
+/// session by itself, once, also when two run (ahjo-5rhb).
+#[gpui::test]
+fn an_answer_whose_app_ended_is_told_by_the_next(cx: &mut gpui::TestAppContext) {
+    let (dir, other) = (scratch("server-ended"), scratch("server-ended-2"));
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    server.post("lamps", None, titled("One that waits for him"));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    // Both wait for the session, and hear at once that it can be told.
+    node.state.lock().unwrap().asking = vec!["lamp-maker".into()];
+    answered_in_an_app(&server);
+    let (one, cx) = open(&server, Some(&node), &dir, cx);
+    let (two, cx) = open(&server, Some(&node), &other, cx);
+    for app in [&one, &two] {
+        until(cx, "it waiting", |cx| app.read_with(cx, |a, _| a.tells()));
+    }
+    assert_eq!(telling(&server), Some(wire::Telling::Free));
+    node.state.lock().unwrap().asking.clear();
+    told(&node, cx, 1);
+    for app in [&one, &two] {
+        settled(app, cx, 1);
+    }
     assert!(untold(&server).is_empty());
+    let sent = node.sent();
+    assert!(
+        sent.len() == 1 && sent[0].0 == "lamp-maker" && sent[0].1.contains("L1 ("),
+        "{sent:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(other);
+}
+
+/// An app ended while it told a session, which may have heard: nobody tells it
+/// again by themselves. He is asked, also by the app started anew, and it is
+/// told when he says so (ahjo-5rhb).
+#[gpui::test]
+fn a_note_that_may_have_arrived_is_sent_again_only_on_his_word(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-doubt");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    server.post("lamps", None, titled("One that waits for him"));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    left_in_doubt(&server);
+    for _ in 0..2 {
+        let (app, cx) = open(&server, Some(&node), &dir, cx);
+        let words = offered(&app, cx);
+        let unsure = "L1 is answered, but lamp-maker may not have been told: the Desk that";
+        assert!(words.starts_with(unsure), "{words}");
+        // Other words take its place, and only put it off.
+        app.update(cx, |a, cx| a.fail("The desk is away", cx));
+        click(cx, "status-close");
+        assert_eq!(offered(&app, cx), words);
+        settled(&app, cx, 1);
+        assert!(node.sent().is_empty(), "{:?}", node.sent());
+        // As when it is closed: it looks no more.
+        app.update(cx, |a, _| a.config.tell_session = false);
+    }
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    offered(&app, cx);
+    click(cx, "status-action");
+    told(&node, cx, 1);
+    all_told(&server, cx);
+    settled(&app, cx, 1);
+    assert!(standing(&app, cx).is_none());
+    assert_eq!(node.sent().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A session that another app is telling is left to that one, until it says
+/// that it sent nothing (ahjo-5rhb).
+#[gpui::test]
+fn a_session_that_another_app_tells_is_left_to_it(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-held");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    server.post("lamps", None, titled("One that waits for him"));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    answered_in_an_app(&server);
+    let claim = take(&server);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    some_tries(cx);
+    assert!(node.sent().is_empty(), "{:?}", node.sent());
+    assert!(standing(&app, cx).is_none());
+    assert!(app.read_with(cx, |a, _| a.tells()), "it asks on");
+    end(&server, claim, wire::Outcome::NotSent);
+    told(&node, cx, 1);
+    all_told(&server, cx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An answer sent from an app waits on the desk while its session is busy, and
+/// an app whose node lacks that session does not offer it elsewhere at once: the
+/// one that sent it may be about to tell it (ahjo-5rhb).
+#[gpui::test]
+fn an_answer_another_app_sent_is_not_offered_at_once(cx: &mut gpui::TestAppContext) {
+    let (dir, other) = (scratch("server-strange"), scratch("server-strange-2"));
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$1")));
+    server.post("lamps", None, titled("One that waits for him"));
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let has = FakeNode::start(&["bystander", "lamp-maker"], &projects);
+    has.state.lock().unwrap().asking = vec!["lamp-maker".into()];
+    let lacks = FakeNode::start(&["bystander"], &projects);
+    let (one, cx) = open(&server, Some(&has), &dir, cx);
+    sends(&one, cx, "L1");
+    until(cx, "it kept by the desk", |_| {
+        telling(&server) == Some(wire::Telling::Free)
+    });
+    let (two, cx) = open(&server, Some(&lacks), &other, cx);
+    each_reads([&one, &two], cx);
+    until(cx, "its answer read", |cx| {
+        two.read_with(cx, |a, _| a.queue().len() == 1 && a.tells())
+    });
+    until(cx, "it looked", |_| lacks.state.lock().unwrap().lists > 0);
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(standing(&two, cx).is_none(), "offered at once");
+    let words = said_in_time(&two, cx);
+    assert!(words.contains("lamp-maker is gone"), "{words}");
+    has.state.lock().unwrap().asking.clear();
+    told(&has, cx, 1);
+    all_told(&server, cx);
+    assert!(lacks.sent().is_empty() && lacks.launched().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(other);
+}
+
+/// The word that a note of his arrived is lost: he can tell it again, and a
+/// node that remembers it types nothing more (ahjo-5rhb).
+#[gpui::test]
+fn a_note_told_again_is_typed_once_by_a_node_that_knows_it(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-again");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    node.state.lock().unwrap().loses_answers = true;
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    sends(&app, cx, "L1");
+    let words = offered(&app, cx);
+    let unsure = "L1 is answered, but lamp-maker may not have been told: ";
+    assert!(words.starts_with(unsure), "{words}");
+    assert_eq!(telling(&server), Some(wire::Telling::Unsure));
+    node.state.lock().unwrap().loses_answers = false;
+    click(cx, "status-action");
+    all_told(&server, cx);
+    settled(&app, cx, 1);
+    assert_eq!(node.sent().len(), 1, "{:?}", node.sent());
+    assert!(standing(&app, cx).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The session that may have heard has ended, and another has its name: Tell
+/// again is not for that one, which is offered nothing by itself (ahjo-5rhb).
+#[gpui::test]
+fn telling_again_is_not_for_another_session_of_the_name(cx: &mut gpui::TestAppContext) {
+    // Sent from this app, and as an app started since finds it.
+    for is_new in [false, true] {
+        let dir = scratch(&format!("server-namesake-{is_new}"));
+        let server = Server::start(&dir, DESKS);
+        server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+        server.post("lamps", None, titled("One that waits for him"));
+        let projects = [("/work/lamps", "lamps", "lamps")];
+        let node = FakeNode::start(&["lamp-maker"], &projects);
+        if is_new {
+            left_in_doubt(&server);
+        }
+        node.state.lock().unwrap().loses_answers = !is_new;
+        let (app, cx) = open(&server, Some(&node), &dir, cx);
+        if !is_new {
+            sends(&app, cx, "L1");
+        }
+        let words = offered(&app, cx);
+        assert!(words.contains("may not have been told"), "{words}");
+        let before = node.sent();
+        {
+            let mut state = node.state.lock().unwrap();
+            (state.is_anew, state.loses_answers) = (true, false);
+        }
+        click(cx, "status-action");
+        until(cx, "where else it can go", |cx| {
+            standing(&app, cx).is_some_and(|said| said.text.contains("is another session now"))
+        });
+        settled(&app, cx, 1);
+        assert_eq!(node.sent(), before);
+        assert_eq!(telling(&server), Some(wire::Telling::Unsure));
+        app.update(cx, |a, _| a.config.tell_session = false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// He says to tell it again while the session is busy, and another app does so
+/// first and is not sure either: his word was not for that, and he is asked anew
+/// (ahjo-5rhb).
+#[gpui::test]
+fn his_word_to_tell_it_again_is_for_the_doubt_he_saw(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-doubt-anew");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    server.post("lamps", None, titled("One that waits for him"));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    left_in_doubt(&server);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    offered(&app, cx);
+    let before = {
+        let mut state = node.state.lock().unwrap();
+        state.asking = vec!["lamp-maker".into()];
+        state.lists
+    };
+    click(cx, "status-action");
+    until(cx, "it waiting", |cx| {
+        cx.run_until_parked();
+        node.state.lock().unwrap().lists > before
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    let seen = first_untold(&server).unwrap().claim;
+    let claim = take_again(&server, Some(seen));
+    end(&server, claim, wire::Outcome::Unsure);
+    node.state.lock().unwrap().asking.clear();
+    later(cx);
+    let words = offered(&app, cx);
+    assert!(words.contains("may not have been told"), "{words}");
+    assert!(node.sent().is_empty(), "{:?}", node.sent());
+    click(cx, "status-action");
+    told(&node, cx, 1);
+    all_told(&server, cx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Another answer takes the place of one that is being told, which fails: the
+/// new one is told without his doing anything (ahjo-5rhb).
+#[gpui::test]
+fn an_answer_put_in_place_of_one_that_failed_is_told(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-replaced");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    server.post("lamps", None, titled("One that waits for him"));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    {
+        let mut state = node.state.lock().unwrap();
+        (state.holds_sends, state.loses_next) = (true, 1);
+    }
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    answer_in(&server, "L1", "ChatGPT");
+    let sending = || node.state.lock().unwrap().sending;
+    until(cx, "the first on its way", |_| sending() == 1);
+    let seen = server.ask("lamps", "L1").revision;
+    server.call(&AskAnswer {
+        revision: Some(seen),
+        comment: "Ash after all".into(),
+        ..answered("L1", "the browser page")
+    });
+    until(cx, "the second read", |cx| {
+        app.read_with(cx, |a, _| {
+            let mut asks = a.desks.iter().flat_map(|desk| &desk.asks);
+            let ask = asks.find(|ask| ask.id == "L1");
+            let answer = ask.and_then(|ask| ask.answer.as_ref());
+            answer.is_some_and(|answer| answer.comment == "Ash after all")
+        })
+    });
+    node.state.lock().unwrap().holds_sends = false;
+    told(&node, cx, 2);
+    all_told(&server, cx);
+    settled(&app, cx, 1);
+    let sent = node.sent();
+    assert!(sent[1].1.contains("on the browser page"), "{sent:?}");
+    assert!(standing(&app, cx).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// His answer may have reached a session that is gone now, and nothing of it
+/// reached the one he hands it to: when the first is back, it is still not told
+/// again without his word (ahjo-5rhb).
+#[gpui::test]
+fn a_hand_over_that_failed_leaves_the_doubt(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-doubt-handed");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", None));
+    let shade = Draft {
+        session: Some("shade-maker".into()),
+        ..titled("Which shade?")
+    };
+    server.post("lamps", None, shade);
+    left_in_doubt(&server);
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["shade-maker"], &projects);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    let words = offered(&app, cx);
+    let doubt = "The note may have arrived all the same: the Desk that";
+    assert!(words.contains(doubt), "{words}");
+    {
+        let mut state = node.state.lock().unwrap();
+        state.shells = vec!["shade-maker".into()];
+        state.live.push("lamp-maker".into());
+    }
+    click(cx, "status-action");
+    until(cx, "an offer to tell its own again", |cx| {
+        standing(&app, cx).is_some_and(|said| said.text.contains("lamp-maker may not have"))
+    });
+    assert_eq!(telling(&server), Some(wire::Telling::Unsure));
+    assert!(node.sent().is_empty(), "{:?}", node.sent());
     let _ = std::fs::remove_dir_all(dir);
 }
 

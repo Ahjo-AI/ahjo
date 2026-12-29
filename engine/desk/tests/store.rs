@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ahjo_desk_engine::{About, Desk, DraftAnswer, DraftComment, End, Seen, Store, page};
+use ahjo_desk_engine::{
+    About, Desk, DraftAnswer, DraftComment, End, Outcome, Seen, Store, Telling, page,
+};
 use ahjo_desk_model::{
     Ask, Draft, DraftChoice, DraftDoc, DraftQuestion, GrillAnswer, ReadBy, Status, Target, Verdict,
 };
@@ -622,8 +624,8 @@ fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
         waits.extend(is_told.then_some(ask.id));
     }
     let untold = |store: &Store| -> Vec<String> {
-        let asks = store.untold("lamps").unwrap();
-        asks.into_iter().map(|ask| ask.id).collect()
+        let asks = store.untold("lamps", 1_000).unwrap();
+        asks.into_iter().map(|it| it.ask.id).collect()
     };
     assert_eq!(untold(&store), waits);
     // It is no delivery of the server's, or given up as one: each ask has as
@@ -638,7 +640,11 @@ fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
 
     let store = open(dir.path());
     assert_eq!(untold(&store), waits, "kept");
-    let take = |round| store.take_telling("lamps", "L1", round).unwrap();
+    let take = |round| {
+        store
+            .take_telling("lamps", "L1", round, None, 1_000)
+            .unwrap()
+    };
     assert!(take(2).is_none(), "no such round");
     // Another answer took the first one's place before it was told.
     let first = store.ask("lamps", "L1").unwrap();
@@ -649,14 +655,97 @@ fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
     store
         .answer("lamps", "L1", saw(&first), other, None)
         .unwrap();
-    let taken = take(1).expect("to be told");
+    let (taken, claim) = take(1).expect("to be told");
     assert_eq!(taken.now.answer.unwrap().comment, "Ash after all");
     assert!(take(1).is_none(), "once");
+    let end = store.end_telling("lamps", "L1", &claim, Outcome::Told, "");
+    assert!(end.unwrap());
     // The agent has asked again: it has read the answer.
     let mut next = asked(Some("lamp-maker"));
     next.bead = None;
     store.post("lamps", next, Some("L2")).unwrap();
     assert!(untold(&store).is_empty());
+}
+
+/// An app that ends while it tells a session leaves the telling to the user,
+/// as the session may have heard; one that knows it has not leaves it to any
+/// app (ahjo-5rhb).
+#[test]
+fn a_telling_is_kept_until_its_app_says_what_came_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let asked = Draft {
+        session: Some("lamp-maker".into()),
+        ..draft("Which wood?")
+    };
+    let ask = store.post("lamps", asked, None).unwrap();
+    let send = |store: &Store, option: &str, to_tell| {
+        let seen = saw(&store.ask("lamps", "L1").unwrap());
+        let answer = pick(option);
+        (store.answer_to_tell("lamps", &ask.id, seen, answer, None, to_tell)).unwrap();
+    };
+    let is = |store: &Store, now| {
+        let kept = store.untold("lamps", now).unwrap();
+        kept.first().map(|it| (it.telling, it.why.clone()))
+    };
+    let take = |store: &Store, again: Option<&str>, now| {
+        let taken = store.take_telling("lamps", "L1", 1, again, now);
+        taken.unwrap().map(|(_, claim)| claim)
+    };
+    let end = |store: &Store, claim: &str, outcome, why| {
+        store
+            .end_telling("lamps", "L1", claim, outcome, why)
+            .unwrap()
+    };
+    let known = |telling| Some((telling, String::new()));
+    let (start, over) = (1_000, 10_000_000);
+
+    send(&store, "Oak", false);
+    assert_eq!(is(&store, start), None, "its app tells nobody");
+    send(&store, "Oak", true);
+    assert_eq!(is(&store, start), known(Telling::Free));
+
+    let first = take(&store, None, start).expect("free");
+    assert_eq!(take(&store, None, start), None, "another app has it");
+    assert_eq!(
+        take(&store, Some(&first), start),
+        None,
+        "nor again meanwhile"
+    );
+    assert_eq!(is(&store, start), known(Telling::Held));
+    assert!(end(&store, &first, Outcome::NotSent, ""));
+    assert_eq!(is(&store, start), known(Telling::Free));
+
+    // The app ended, and the server started anew.
+    let second = take(&store, None, start).expect("free again");
+    drop(store);
+    let store = open(dir.path());
+    assert_eq!(is(&store, start), known(Telling::Held));
+    assert_eq!(is(&store, over), known(Telling::Unsure));
+    assert_eq!(take(&store, None, over), None, "nobody by itself");
+    assert!(!end(&store, &first, Outcome::Told, ""), "an old claim");
+
+    // The user said so.
+    assert_eq!(take(&store, Some(&first), over), None, "of an older doubt");
+    let third = take(&store, Some(&second), over).expect("again");
+    assert!(!end(&store, &second, Outcome::NotSent, ""));
+    assert_eq!(is(&store, over), known(Telling::Held));
+    assert!(end(&store, &third, Outcome::Unsure, "no Enter"));
+    let unsure = Some((Telling::Unsure, "no Enter".to_owned()));
+    assert_eq!(is(&store, over), unsure);
+    // His word for the second is spent: what the third did, he has not heard.
+    assert_eq!(take(&store, Some(&second), over), None);
+    assert_eq!(store.untold("lamps", over).unwrap()[0].claim, third);
+
+    // The word of the last one who took it counts late too, but not for an
+    // answer that took the place of the one it told.
+    send(&store, "Ash", true);
+    assert!(!end(&store, &third, Outcome::Told, ""));
+    assert_eq!(is(&store, over), known(Telling::Free));
+    let last = take(&store, None, start).unwrap();
+    assert_eq!(is(&store, over), known(Telling::Unsure));
+    assert!(end(&store, &last, Outcome::Told, ""));
+    assert_eq!(is(&store, over), None);
 }
 
 /// The user's desks were made before answers could be stored.

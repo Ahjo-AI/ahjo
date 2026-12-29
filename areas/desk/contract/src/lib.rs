@@ -312,6 +312,9 @@ pub struct AskDone {
     /// Where the user said it, when not on the desk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// As an answer's, once the check passes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_tell: bool,
 }
 
 /// Put an ask to the user, or a new round of one. Answers once it is recorded.
@@ -420,9 +423,12 @@ pub struct AskAnswer {
     /// What the user marked, all of it, in place of the marks there: recorded with the answer, or refused with it. Left out, those there stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<Vec<Mark>>,
-    /// What the user answers in, such as `the browser page`. It is shown with the answer, and a Desk app then tells the session that asked. Only the Desk app leaves it out, and tells the session itself.
+    /// What the user answers in, such as `the browser page`. It is shown with the answer, and a Desk app then tells the session that asked. Only the Desk app leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// A Desk app is to tell the session that asked, once it has taken the telling with `untold_take`. So it is with a `via` anyway.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_tell: bool,
 }
 
 /// Record what the user marked on an ask's pictures and document, all of it: these take the place of the marks there. An agent never marks for the user.
@@ -616,7 +622,7 @@ pub struct AsksTaken {
     pub asks: Vec<AskLine>,
 }
 
-/// List the asks whose session is still to be told of an answer that was given in a chat or on the browser page. A Desk app tells it, once it has taken the telling with untold_take.
+/// List the asks whose session is still to be told of the user's answer. A Desk app tells it, once it has taken the telling with untold_take.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UntoldList {
@@ -640,9 +646,37 @@ pub struct Untold {
     pub session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmux: Option<Tmux>,
+    /// Left out for `free`.
+    #[serde(default, skip_serializing_if = "Telling::is_free")]
+    pub telling: Telling,
+    /// Why an `unsure` one may have arrived, when whoever told it said.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// Of an `unsure` one: what untold_take is given as `again` once the user says to tell it again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub claim: String,
 }
 
-/// Take it on to tell an ask's session of its answer. Only the first who asks is to tell it: whoever gets no ask tells nobody.
+/// What is known of a telling that is not done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Telling {
+    /// The session has not heard: whoever can tell it takes it.
+    #[default]
+    Free,
+    /// A Desk app has taken it, a moment ago.
+    Held,
+    /// The session may have heard: whoever took it is not sure, or never said. Only the user decides to tell it again.
+    Unsure,
+}
+
+impl Telling {
+    fn is_free(&self) -> bool {
+        *self == Self::Free
+    }
+}
+
+/// Take it on to tell an ask's session of its answer, just before doing so. For three minutes nobody else gets it: say what came of it with untold_end by then. Whoever gets no ask tells nobody.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UntoldTake {
@@ -651,6 +685,10 @@ pub struct UntoldTake {
     pub id: String,
     /// The round whose answer it is.
     pub round: i64,
+    /// The user said to tell it again, though the session may have heard: the `claim` it had then. An `unsure` one is given only for that, so not once somebody has told it again since.
+    // Sent even when there is none: a server from before it forgets what it
+    // gives, and has to refuse instead.
+    pub again: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -658,6 +696,40 @@ pub struct UntoldTaken {
     /// The ask with the answer to tell, as they are now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Ask>,
+    /// What untold_end is given, beside an ask.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub claim: String,
+}
+
+/// Say what came of telling a session, taken with untold_take. It counts after its three minutes too, until somebody takes the telling anew.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UntoldEnd {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub id: String,
+    pub claim: String,
+    pub outcome: Outcome,
+    /// Why an `unsure` one is, for the user.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// The session has it.
+    Told,
+    /// Nothing of it was typed: it is told once it can be.
+    NotSent,
+    /// It may have arrived: the user is asked whether to tell it again.
+    Unsure,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct UntoldEnded {
+    /// Whether the claim still stood.
+    pub ended: bool,
 }
 
 /// List the asks that changed since a reader last marked what it had seen, the latest change last. Marks nothing: do that with inbox_mark_seen once they are read.
@@ -745,6 +817,7 @@ ahjo_core::typed_commands! {
     AskEnd => "ask_end", Ask;
     UntoldList => "untold_list", UntoldListed;
     UntoldTake => "untold_take", UntoldTaken;
+    UntoldEnd => "untold_end", UntoldEnded;
     StoredSave => "stored_save", Stored;
     StoredList => "stored_list", StoredListed;
     StoredSend => "stored_send", StoredSent;

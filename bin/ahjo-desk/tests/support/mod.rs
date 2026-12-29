@@ -530,8 +530,15 @@ pub struct NodeState {
     pub is_unread: bool,
     /// It takes a send and its answer is lost.
     pub loses_answers: bool,
+    /// How many of the next sends it takes and loses the answers of.
+    pub loses_next: usize,
+    /// It answers no send until this is over, and how many wait.
+    pub holds_sends: bool,
+    pub sending: usize,
     /// How many of the next launches fail.
     pub fails_launches: usize,
+    /// The keys of the sends it took: a repeat of one it does not type again.
+    pub keys: Vec<Value>,
     /// Every send: the session's name and the text.
     pub sent: Vec<(String, String)>,
     /// Every launch's arguments.
@@ -583,8 +590,13 @@ impl FakeNode {
                     let call: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                     let reply = node_call(&call["params"], &state);
                     let is_send = call["params"]["name"] == "session_send";
-                    if is_send && state.lock().unwrap().loses_answers {
-                        return;
+                    if is_send {
+                        let mut state = state.lock().unwrap();
+                        let is_next = state.loses_next > 0;
+                        state.loses_next -= usize::from(is_next);
+                        if is_next || state.loses_answers {
+                            return;
+                        }
                     }
                     let bytes = json!({"jsonrpc": "2.0", "id": 1, "result": reply}).to_string();
                     let _ = write!(
@@ -635,6 +647,13 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
+    if params["name"] == "session_send" {
+        state.lock().unwrap().sending += 1;
+        while state.lock().unwrap().holds_sends {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        state.lock().unwrap().sending -= 1;
+    }
     let mut s = state.lock().unwrap();
     let args = &params["arguments"];
     let done = |value: Value| json!({"content": [{"type": "text", "text": value.to_string()}], "isError": false, "structuredContent": value});
@@ -675,6 +694,11 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             if s.deaf.contains(&session) {
                 return failed("session_failed", format!("{session} did not take the text"));
             }
+            let key = &args["idempotency_key"];
+            if s.keys.contains(key) {
+                return done(json!({"sent": true}));
+            }
+            s.keys.extend((!key.is_null()).then(|| key.clone()));
             s.sent
                 .push((session, args["text"].as_str().unwrap_or("").to_string()));
             done(json!({"sent": true}))

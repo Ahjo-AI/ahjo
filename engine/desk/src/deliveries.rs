@@ -14,7 +14,64 @@ const WAITS: [i64; 6] = [10_000, 60_000, 300_000, 1_800_000, 7_200_000, 21_600_0
 
 /// What `delivery.target` says of an answer whose session is still to be told
 /// of it. A Desk app tells it, not the server: it waits for one to take it.
+///
+/// Its `due` says who may tell: 0, any app by itself, as the session has surely
+/// not heard; a time to come, the app that holds it until then; one that is
+/// past, nobody without the user's word. `asked` counts how often it was taken.
 pub(crate) const SESSION: &str = "session";
+
+/// How long an app that took a telling holds it, in milliseconds: longer than
+/// the slowest thing it does with it, which is starting a session.
+const HOLD: i64 = 180_000;
+
+/// The `due` of a telling whose app does not know whether it arrived.
+const UNSURE: i64 = 1;
+
+/// What is known of a telling that a session still waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Telling {
+    /// The session has not heard.
+    Free,
+    /// An app is telling it.
+    Held,
+    /// It may have heard: the app that told it is not sure, or never said.
+    Unsure,
+}
+
+impl Telling {
+    fn of(due: i64, now: i64) -> Self {
+        match due {
+            0 => Self::Free,
+            due if due > now => Self::Held,
+            _ => Self::Unsure,
+        }
+    }
+}
+
+/// An ask whose session is still to be told of its answer.
+#[derive(Debug)]
+pub struct Untold {
+    pub ask: Ask,
+    pub telling: Telling,
+    /// Why the app that told it is not sure, when it said.
+    pub why: String,
+    /// What it was last taken with: the user's word to tell it again names it.
+    pub claim: String,
+}
+
+/// What names the taking of the telling `row` that made it `asked` times.
+fn claim(row: i64, asked: i64) -> String {
+    format!("{row}.{asked}")
+}
+
+/// How a telling that an app took has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Told,
+    /// Nothing of it reached the session.
+    NotSent,
+    Unsure,
+}
 
 /// One thing to pass on.
 #[derive(Debug)]
@@ -64,8 +121,8 @@ pub(crate) fn queue(
 }
 
 /// The session that asked is to be told of an answer given in a chat or on
-/// the browser page. The Desk app tells it of one it sends itself, and of an
-/// ask that has moved on there is nothing left to tell.
+/// the browser page. Of one that a Desk app sends, the app says whether it is
+/// to be told, and of an ask that has moved on there is nothing left to tell.
 fn queue_telling_elsewhere(
     db: &Connection,
     key: i64,
@@ -266,38 +323,113 @@ impl Store {
         rows.and_then(Iterator::collect).map_err(failed)
     }
 
-    /// The asks of `desk` whose session is still to be told of an answer, the
-    /// oldest answer first.
-    pub fn untold(&self, desk: &str) -> Result<Vec<Ask>, Error> {
+    /// The asks of `desk` whose session is still to be told of an answer, as of
+    /// `now` in milliseconds since 1970, the oldest answer first.
+    pub fn untold(&self, desk: &str, now: i64) -> Result<Vec<Untold>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         let db = self.db();
         let mut found = db
             .prepare_cached(
-                "SELECT number FROM delivery JOIN ask ON ask.id = delivery.ask \
+                "SELECT number, due, why, delivery.id, asked FROM delivery JOIN ask ON ask.id = delivery.ask \
                  WHERE desk = ?1 AND target = ?2 ORDER BY delivery.id",
             )
             .map_err(failed)?;
-        let rows = found.query_map(params![desk_id, SESSION], |row| row.get(0));
-        let numbers: Vec<i64> = rows.and_then(Iterator::collect).map_err(failed)?;
+        let rows = found.query_map(params![desk_id, SESSION], |row| {
+            let claim = claim(row.get(3)?, row.get(4)?);
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, claim))
+        });
+        let kept: Vec<(i64, i64, String, String)> =
+            rows.and_then(Iterator::collect).map_err(failed)?;
         let ask = |number: i64| read(&db, *desk_id, desk, &format!("{}{number}", desk.prefix));
-        (numbers.into_iter())
-            .map(|number| Ok(ask(number)?.1))
-            .collect()
+        let untold = |(number, due, why, claim)| {
+            Ok(Untold {
+                ask: ask(number)?.1,
+                telling: Telling::of(due, now),
+                why,
+                claim,
+            })
+        };
+        kept.into_iter().map(untold).collect()
     }
 
     /// The ask `id` as it is now, when whoever asks is the one to tell its
-    /// session of the answer to `round`: the first who asks is, and nobody
-    /// after. An answer may have been put in place of the one they had read.
-    pub fn take_telling(&self, desk: &str, id: &str, round: i64) -> Result<Option<Ask>, Error> {
+    /// session of the answer to `round`, and the claim to end that with
+    /// ([`Self::end_telling`]). Nobody else gets it for a while. One that the
+    /// session may have heard is given only `again`: with the claim it had when
+    /// the user said so, as his word counts for no later doubt.
+    /// An answer may have been put in place of the one they had read.
+    pub fn take_telling(
+        &self,
+        desk: &str,
+        id: &str,
+        round: i64,
+        again: Option<&str>,
+        now: i64,
+    ) -> Result<Option<(Ask, String)>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         self.write(|tx| {
             let (key, ask) = read(tx, *desk_id, desk, id)?;
             if ask.now.round != round {
                 return Ok(None);
             }
-            let its = "DELETE FROM delivery WHERE ask = ?1 AND target = ?2";
-            let taken = tx.execute(its, params![key, SESSION]).map_err(failed)?;
-            Ok((taken > 0).then_some(ask))
+            let kept: Option<(i64, i64, i64)> = tx
+                .query_row(
+                    "SELECT id, asked, due FROM delivery WHERE ask = ?1 AND target = ?2",
+                    params![key, SESSION],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(failed)?;
+            let may = |(row, asked, due): &(i64, i64, i64)| match Telling::of(*due, now) {
+                Telling::Free => true,
+                Telling::Held => false,
+                Telling::Unsure => again == Some(claim(*row, *asked).as_str()),
+            };
+            let Some((row, ..)) = kept.filter(may) else {
+                return Ok(None);
+            };
+            let asked: i64 = tx
+                .query_row(
+                    "UPDATE delivery SET due = ?2, asked = asked + 1, why = '' WHERE id = ?1 \
+                     RETURNING asked",
+                    [row, now + HOLD],
+                    |row| row.get(0),
+                )
+                .map_err(failed)?;
+            Ok(Some((ask, claim(row, asked))))
+        })
+    }
+
+    /// Ends what was taken with `claim`; whether that still stood. One whose
+    /// hold ran out does, until somebody takes the telling anew or another
+    /// answer takes the place of the one it was for.
+    pub fn end_telling(
+        &self,
+        desk: &str,
+        id: &str,
+        claim: &str,
+        outcome: Outcome,
+        why: &str,
+    ) -> Result<bool, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        self.write(|tx| {
+            let (key, _) = read(tx, *desk_id, desk, id)?;
+            let its = "WHERE ask = ?1 AND target = ?2 AND due <> 0 AND id || '.' || asked = ?3";
+            let done = match outcome {
+                Outcome::Told => tx.execute(
+                    &format!("DELETE FROM delivery {its}"),
+                    params![key, SESSION, claim],
+                ),
+                Outcome::NotSent => tx.execute(
+                    &format!("UPDATE delivery SET due = 0, why = '' {its}"),
+                    params![key, SESSION, claim],
+                ),
+                Outcome::Unsure => tx.execute(
+                    &format!("UPDATE delivery SET due = ?4, why = ?5 {its}"),
+                    params![key, SESSION, claim, UNSURE, why],
+                ),
+            };
+            Ok(done.map_err(failed)? > 0)
         })
     }
 

@@ -98,8 +98,8 @@ use ahjo_desk_contract::{
     DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged,
     DeskFind, DeskFound, DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed,
     InboxMarkSeen, InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite,
-    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, Untold, UntoldList, UntoldListed,
-    UntoldTake, UntoldTaken, Verdict, WorkShow,
+    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, UntoldEnd, UntoldEnded, UntoldList,
+    UntoldListed, UntoldTake, UntoldTaken, Verdict, WorkShow,
 };
 pub use ahjo_desk_engine::{Backed, Copies, Imported, Lack, Old, hash};
 use ahjo_desk_engine::{DraftAnswer, Store};
@@ -281,11 +281,11 @@ impl Area for Desk {
                 let (user, media) = (self.settings.user.clone(), self.media.clone());
                 move |store, desk, mut asked: AskAnswer| {
                     let marks = asked.marks.take();
-                    let id = asked.id.clone();
+                    let (id, to_tell) = (asked.id.clone(), asked.to_tell);
                     let (seen, answer) = wire::answer(asked, &user);
                     let files = answer.attachments.iter();
                     media::came(&media.copies, files, "attach it again")?;
-                    store.answer(desk, &id, seen, answer, marks)
+                    store.answer_to_tell(desk, &id, seen, answer, marks, to_tell)
                 }
             }),
             self.command(Effect::Writes, |store, desk, asked: AskMark| {
@@ -348,19 +348,26 @@ impl Area for Desk {
                 })
             }),
             self.command(Effect::Reads, |store, desk, _: UntoldList| {
-                let line = |ask: Ask| Untold {
-                    round: ask.now.round,
-                    session: ask.now.posted.session.unwrap_or_default(),
-                    tmux: ask.now.posted.tmux,
-                    id: ask.id,
-                };
-                let asks = store.untold(desk)?.into_iter().map(line).collect();
+                let untold = store.untold(desk, deliver::now())?;
+                let asks = untold.into_iter().map(wire::untold).collect();
                 let discussions = store.discussions(desk)?;
                 Ok(UntoldListed { asks, discussions })
             }),
             self.command(Effect::Writes, |store, desk, asked: UntoldTake| {
-                let ask = store.take_telling(desk, &asked.id, asked.round)?;
-                Ok(UntoldTaken { ask })
+                let (id, now) = (&asked.id, deliver::now());
+                let again = asked.again.as_deref();
+                let taken = store.take_telling(desk, id, asked.round, again, now)?;
+                let (ask, claim) = taken.unzip();
+                Ok(UntoldTaken {
+                    ask,
+                    claim: claim.unwrap_or_default(),
+                })
+            }),
+            self.command(Effect::Writes, |store, desk, asked: UntoldEnd| {
+                let outcome = wire::outcome(asked.outcome);
+                let ended =
+                    store.end_telling(desk, &asked.id, &asked.claim, outcome, &asked.why)?;
+                Ok(UntoldEnded { ended })
             }),
             self.store_answer(),
             self.stored(),
@@ -716,14 +723,15 @@ impl Desk {
                         let _turn = turn.lock().await;
                         checker.check(Path::new(&folder)).await
                     };
-                    let (id, round) = (asked.id, asked.round);
+                    let (id, round, to_tell) = (asked.id, asked.round, asked.to_tell);
                     let found = tokio::select! {
                         found = check => found,
                         // The new round's check waits for the folder.
                         () = replaced(&store, &desk, &id, round) => return,
                     };
                     let of = id.clone();
-                    let finish = move || store.finish_check(&desk, &id, round, found, done);
+                    let finish =
+                        move || store.finish_check(&desk, &id, round, found, done, to_tell);
                     if let Err(error) = blocking(finish).await {
                         eprintln!("desk: the check of {of} is not recorded: {}", error.message);
                     }

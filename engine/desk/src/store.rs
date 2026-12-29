@@ -18,7 +18,7 @@ use ahjo_desk_model::{
     Round, Status, Tmux,
 };
 
-use crate::deliveries::queue;
+use crate::deliveries::{queue, queue_telling};
 use crate::draft::{Around, TEXT, bad, check_session, text};
 use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over, check_is_open};
 use crate::old::Came;
@@ -232,6 +232,21 @@ impl Store {
         draft: DraftAnswer,
         marks: Option<Vec<Mark>>,
     ) -> Result<Ask, Error> {
+        self.answer_to_tell(desk, id, seen, draft, marks, false)
+    }
+
+    /// [`Self::answer`], which a Desk app is `to_tell` the session that asked,
+    /// as it always is with a `via`: neither is recorded without the other.
+    pub fn answer_to_tell(
+        &self,
+        desk: &str,
+        id: &str,
+        seen: Seen,
+        draft: DraftAnswer,
+        marks: Option<Vec<Mark>>,
+        to_tell: bool,
+    ) -> Result<Ask, Error> {
+        let to_tell = to_tell && draft.via.is_none();
         let (desk_id, desk) = self.desk(desk)?;
         // An answer that an agent records for the user is not what they
         // stored: that stays theirs to send or drop.
@@ -240,6 +255,9 @@ impl Store {
             let (key, ask) = read(tx, *desk_id, desk, id)?;
             seen.check(&ask)?;
             let ask = send(tx, *desk_id, desk, key, ask, draft, marks)?;
+            if to_tell {
+                queue_telling(tx, key, &ask)?;
+            }
             if is_the_users {
                 stored::check_seen(tx, key, id, seen)?;
             }
@@ -339,7 +357,7 @@ impl Store {
 
     /// Records what the check of round `round` found. A job that passes is
     /// answered with it, if nothing else has ended it meanwhile; one that
-    /// does not stays open.
+    /// does not stays open. `to_tell`: see [`Self::answer_to_tell`].
     pub fn finish_check(
         &self,
         desk: &str,
@@ -347,6 +365,7 @@ impl Store {
         round: i64,
         found: JobCheck,
         done: DraftAnswer,
+        to_tell: bool,
     ) -> Result<Ask, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         self.write(|tx| {
@@ -357,10 +376,14 @@ impl Store {
             }
             record(tx, *desk_id, key, round, "checked", &content(&found)?)?;
             if found.ok && ask.now.status == Status::Open {
+                let to_tell = to_tell && done.via.is_none();
                 let answer = done.of_a_job();
                 record(tx, *desk_id, key, round, "answered", &content(&answer)?)?;
                 let (_, ask) = read(tx, *desk_id, desk, id)?;
                 queue(tx, desk, key, &ask, "answered")?;
+                if to_tell {
+                    queue_telling(tx, key, &ask)?;
+                }
             }
             Ok(read(tx, *desk_id, desk, id)?.1)
         })

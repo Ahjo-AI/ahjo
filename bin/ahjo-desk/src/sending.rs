@@ -474,6 +474,7 @@ impl DeskApp {
             way,
         } = answer;
         let dropping = way == Way::Dropped;
+        let tells = self.config.tell_session;
         let (storing, unstoring) = (way == Way::Stored, way == Way::Unstored);
         cx.spawn(async move |this, cx| {
             let sent = desk::off(async move {
@@ -493,7 +494,7 @@ impl DeskApp {
                     return now.map(Box::new).map(Now::Stored);
                 }
                 let marks = changed.then_some((&*marks, revision));
-                desk::answer(base, id, payload, stored, marks)
+                desk::answer(base, id, payload, stored, marks, tells)
                     .await
                     .map(Box::new)
                     .map(Now::Ask)

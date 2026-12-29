@@ -132,13 +132,20 @@ impl<'a> At<'a> {
         })
     }
 
-    pub async fn done(self, id: String, round: u32, comment: String) -> Result<(), Error> {
+    pub async fn done(
+        self,
+        id: String,
+        round: u32,
+        comment: String,
+        to_tell: bool,
+    ) -> Result<(), Error> {
         let asked = wire::AskDone {
             desk: self.desk(),
             id,
             round: round.into(),
             comment,
             via: None,
+            to_tell,
         };
         self.call(&asked).await.map(|ask| drop(self.now(ask)))
     }
@@ -178,9 +185,7 @@ impl<'a> At<'a> {
             tmux: None,
         };
         self.call(&taken).await?;
-        let desk = self.desk();
-        let ask = self.call(&wire::AskShow { desk, id }).await?;
-        Ok(self.now(ask))
+        self.ask(id).await
     }
 
     pub async fn answer(
@@ -189,6 +194,7 @@ impl<'a> At<'a> {
         payload: serde_json::Value,
         stored: i64,
         marks: Option<(&[model::Mark], u64)>,
+        to_tell: bool,
     ) -> Result<Ask, Error> {
         let revision = marks.and_then(|(_, revision)| i64::try_from(revision).ok());
         let marks = marks.map(|(marks, _)| wire_marks(marks)).transpose()?;
@@ -206,6 +212,7 @@ impl<'a> At<'a> {
             attachments,
             marks,
             via: None,
+            to_tell,
         };
         Ok(self.now(self.call(&asked).await?))
     }
@@ -265,8 +272,12 @@ impl<'a> At<'a> {
         Ok(self.now(self.call(&asked).await?))
     }
 
-    /// The asks whose session is to be told of an answer given elsewhere, and
-    /// the sessions to be told what he wants to discuss with them.
+    pub async fn ask(self, id: String) -> Result<Ask, Error> {
+        let desk = self.desk();
+        Ok(self.now(self.call(&wire::AskShow { desk, id }).await?))
+    }
+
+    /// The asks whose session is to be told of an answer, and the sessions to be told what he wants to discuss with them.
     pub async fn untold(self) -> Result<(Vec<Untold>, Vec<wire::Discussion>), Error> {
         let asked = wire::UntoldList { desk: self.desk() };
         let line = |it: wire::Untold| Untold {
@@ -274,20 +285,49 @@ impl<'a> At<'a> {
             round: u32::try_from(it.round).unwrap_or_default(),
             session: it.session,
             tmux: it.tmux.map(tmux),
+            telling: it.telling,
+            why: it.why,
+            claim: it.claim,
         };
         let listed = self.call(&asked).await?;
         let asks = listed.asks.into_iter().map(line).collect();
         Ok((asks, listed.discussions))
     }
 
-    /// The ask, when this app is the one to tell its session of the answer.
-    pub async fn take_telling(self, id: String, round: u32) -> Result<Option<Ask>, Error> {
+    /// The ask, when this app is the one to tell its session of the answer, and
+    /// the claim to end that with.
+    pub async fn take_telling(
+        self,
+        id: String,
+        round: u32,
+        again: Option<String>,
+    ) -> Result<Option<(Ask, String)>, Error> {
         let asked = wire::UntoldTake {
             desk: self.desk(),
             id,
             round: round.into(),
+            again,
         };
-        Ok(self.call(&asked).await?.ask.map(|ask| self.now(ask)))
+        let taken = self.call(&asked).await?;
+        Ok(taken.ask.map(|ask| (self.now(ask), taken.claim)))
+    }
+
+    /// Whether the claim still stood.
+    pub async fn end_telling(
+        self,
+        id: String,
+        claim: String,
+        outcome: wire::Outcome,
+        why: String,
+    ) -> Result<bool, Error> {
+        let asked = wire::UntoldEnd {
+            desk: self.desk(),
+            id,
+            claim,
+            outcome,
+            why,
+        };
+        self.call(&asked).await.map(|it| it.ended)
     }
 
     /// The changes last read.
@@ -471,7 +511,22 @@ struct Said {
 /// it is one this app works with.
 async fn call<C: TypedCommand>(server: &str, request: &C) -> Result<C::Output, Error> {
     let said = DESK.greet(server).await?;
-    DESK.call(server, &said, request).await
+    let done = DESK.call(server, &said, request).await;
+    done.map_err(|e| of_older(e, &said.version))
+}
+
+/// `e` as he can act on it when the server, of release `version`, does not know
+/// something this app sends: it did nothing.
+fn of_older(e: Error, version: &str) -> Error {
+    match e.code == "invalid_argument" && e.message.starts_with("unknown argument") {
+        true => Error::new(
+            super::OLDER,
+            format!(
+                "the desk's server runs {version}, older than this app: run ahjo upgrade there"
+            ),
+        ),
+        false => e,
+    }
 }
 
 // ---- Attached files ----
@@ -875,6 +930,24 @@ mod tests {
             "at": "2026-12-25T10:00:00Z" });
         let read = answer(serde_json::from_value(given).unwrap());
         assert_eq!(read.via.as_deref(), Some("ChatGPT"));
+    }
+
+    /// A server from before `again` forgets a telling as it gives it, and would
+    /// lose one that then fails: it has to refuse to (ahjo-5rhb).
+    #[test]
+    fn an_older_server_refuses_to_give_a_telling() {
+        let asked = wire::UntoldTake {
+            desk: None,
+            id: "L1".into(),
+            round: 1,
+            again: None,
+        };
+        let sent = serde_json::to_value(&asked).unwrap();
+        assert!(sent.as_object().unwrap().contains_key("again"), "{sent}");
+        let said = "unknown arguments: again; accepted fields: desk, id, round";
+        let e = of_older(Error::new("invalid_argument", said), "1.0.0");
+        assert_eq!(e.code, super::super::OLDER);
+        assert!(e.message.contains("run ahjo upgrade"), "{}", e.message);
     }
 
     #[test]

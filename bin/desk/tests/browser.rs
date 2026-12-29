@@ -37,6 +37,7 @@ fn answer(attachments: Vec<Copied>) -> AskAnswer {
         attachments,
         marks: None,
         via: None,
+        to_tell: false,
     }
 }
 

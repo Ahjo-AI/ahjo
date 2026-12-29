@@ -740,6 +740,7 @@ async fn answer(args: Args) -> Result<(), Failed> {
             attachments: Vec::new(),
             marks: None,
             via: Some(COMMAND_LINE.into()),
+            to_tell: false,
         })
         .await?;
     let words = answered.line().to_string();
@@ -863,6 +864,7 @@ async fn done(args: Args) -> Result<(), Failed> {
         round,
         comment: String::new(),
         via: Some(COMMAND_LINE.into()),
+        to_tell: false,
     };
     server.call(&done).await?;
     let watched = watch(&server, id, None, true).await?;
