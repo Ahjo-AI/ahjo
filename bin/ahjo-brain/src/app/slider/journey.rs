@@ -353,9 +353,9 @@ fn a_brain_of_one_day_has_one(cx: &mut TestAppContext) {
 /// A brain read through Swarm's node has its days and what was worked on;
 /// that its changes are not told is said, and a page opens as it is.
 #[gpui::test]
-fn a_server_from_before_spans_still_has_days(cx: &mut TestAppContext) {
+fn a_brain_through_a_node_still_has_days(cx: &mut TestAppContext) {
     let made = worked_on();
-    let served = made.serve_as_before();
+    let served = made.serve_through_node();
     let (app, cx) = open((&made, &served.url), 1600., None, cx);
     open_days(&app, cx);
     counted(&app, cx);

@@ -217,12 +217,12 @@ impl Panel {
             }
             return (out, chosen.map(|at| at + first));
         }
-        if let Some(e) = &b.git_error {
+        if let Some(e) = &b.changes_error {
             out.push(note(e.clone(), t.error).into_any_element());
         }
         if !b.arrivals_read {
             out.push(pane::empty(t, "Reading the brain…", None).into_any_element());
-        } else if b.arrivals.is_empty() && b.git_error.is_none() {
+        } else if b.arrivals.is_empty() && b.changes_error.is_none() {
             out.push(pane::empty(t, "Nothing has arrived yet.", None).into_any_element());
         } else if !b.arrivals.is_empty() {
             out.push(pane::label(t, "Arrived lately").into_any_element());

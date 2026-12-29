@@ -1,4 +1,4 @@
-use super::made::{BROKEN, HELD, INBOX, Made};
+use super::made::{INBOX, Made};
 use super::*;
 use ahjo_app_kit::link::server::runtime;
 use std::time::{Duration, Instant};
@@ -129,30 +129,32 @@ fn a_brain_works_on_its_own_server() {
 #[test]
 fn a_brain_works_through_swarms_node() {
     let made = made();
-    let node = made.serve_as_before();
+    let node = made.serve_through_node();
     works(&made, &made.at(&[&node.url]));
 }
 
-/// The node says it with a conflict's status and with a proxy's.
+/// The node answers a page somebody works on with a conflict's status, which
+/// is no change of the page read.
 #[test]
-fn a_nodes_refusal_is_told_in_its_own_words() {
+fn a_refusal_through_a_node_says_why() {
     let made = made();
-    let node = made.serve_as_before();
+    let node = made.serve_through_node();
     let brain = made.at(&[&node.url]);
     let tides = now(brain.show("sea/tides.md")).unwrap();
-    for why in [HELD, BROKEN] {
-        for (path, over) in [
-            ("sea/tides.md", Over::Version(tides.version.clone())),
-            ("sea/foam.md", Over::Nothing),
-        ] {
-            match now(brain.write(path, &format!("# Foam\n\n{why}\n"), "Edit", over)) {
-                Err(NotWritten::Refused(told)) => {
-                    assert!(told.message.contains(why) && !is_away(&told), "{told:?}");
-                }
-                other => panic!("{path}: {other:?}"),
-            }
-        }
-    }
+    let write = |path: &str, text: &str, over: Over| match now(brain.write(path, text, "Edit", over))
+    {
+        Err(NotWritten::Refused(told)) if !is_away(&told) => told.message,
+        other => panic!("{path}: {other:?}"),
+    };
+    let told = write("sea/foam.md", "# Foam\n\n[[nope]]\n", Over::Nothing);
+    assert!(
+        told.starts_with("The brain's check found: ") && told.contains("nope"),
+        "{told}"
+    );
+    made.write("sea/tides.md", "# Tides\n\nHalf wri");
+    let over = Over::Version(tides.version);
+    let told = write("sea/tides.md", "# Tides\n\nMine.\n", over);
+    assert!(told.contains("sea/tides.md"), "{told}");
 }
 
 #[test]
@@ -221,7 +223,7 @@ fn a_brain_without_pages_may_get_another_inbox() {
 #[test]
 fn a_node_is_asked_only_for_what_changed() {
     let made = made();
-    let node = made.serve_as_before();
+    let node = made.serve_through_node();
     follows(&made, &made.at(&[&node.url]));
 }
 
@@ -277,7 +279,7 @@ fn the_next_start_has_what_the_last_one_read() {
 #[test]
 fn a_brain_that_moved_is_not_read_where_it_was() {
     let (made, old) = (made(), made());
-    let node = old.serve_as_before();
+    let node = old.serve_through_node();
     let server = made.serve();
     let (at, node_at) = (server.url.clone(), node.url.clone());
     drop(server);
@@ -341,7 +343,7 @@ fn a_failed_push_is_told_where_it_can_be() {
     });
     assert!(told.contains("push"), "{told}");
 
-    let node = made.serve_as_before();
+    let node = made.serve_through_node();
     assert_eq!(pushes(&made.at(&[&node.url])), Pushes::Untold);
 }
 
@@ -365,19 +367,5 @@ fn a_named_address_comes_before_the_brain_beside_it() {
             "http://lantern:7330",
             "http://lantern:7300"
         ]
-    );
-}
-
-#[test]
-fn a_refusal_says_what_the_check_found() {
-    let said = "brain: brain check refuses this commit; fix and commit again (nothing was \
-                committed):\nbroken link [[nope]] in a.md";
-    assert_eq!(
-        before::plain(said),
-        "The brain's check found: broken link [[nope]] in a.md"
-    );
-    assert_eq!(
-        before::plain(" x has an uncommitted change "),
-        "x has an uncommitted change"
     );
 }

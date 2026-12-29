@@ -1,23 +1,11 @@
+//! The brain's commands as a person and an agent call them: on the command
+//! line, over MCP and by name.
+use ahjo_node_kit::product::{self, BRAIN, Instance};
 use ahjo_node_kit::{NodeClient, cli};
-use ahjo_testkit::{fresh_dir, node::Node};
+use ahjo_testkit::brain::{connected, git, pages};
+use ahjo_testkit::node::Node;
 use axum::http::Method;
 use serde_json::json;
-use std::path::Path;
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = ahjo_testkit::git()
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
 
 async fn run(node: &Node, args: &[&str]) -> (i32, String) {
     let mut full = vec!["--node".to_string(), format!("{}/", node.url())];
@@ -38,8 +26,6 @@ async fn brain_commands_save_and_read_changes() {
             "brain_delete",
             "brain_list_collections",
             "brain_list_changes",
-            "brain_list_files",
-            "brain_read_texts",
             "brain_list_collection",
             "brain_send",
             "brain_sync",
@@ -47,56 +33,22 @@ async fn brain_commands_save_and_read_changes() {
             "brain_list_filed",
         ]
     );
-    let root = fresh_dir("brain-commands-corpus");
-    std::fs::create_dir(root.join("notes")).unwrap();
-    std::fs::create_dir(root.join("other")).unwrap();
-    std::fs::write(root.join("notes/page.md"), "# First\n").unwrap();
-    std::fs::write(root.join("other/older.md"), "# Older\n").unwrap();
-    git(&root, &["init", "-q"]);
-    git(&root, &["config", "user.name", "Fixture"]);
-    git(&root, &["config", "user.email", "fixture@example.org"]);
-    git(&root, &["add", "."]);
-    git(&root, &["commit", "-qm", "Initial"]);
-    let base = git(&root, &["rev-parse", "HEAD"]);
-    // Citadel writes the page and commits it, its message followed by the
-    // caller's origin.
-    let corpus = root.clone();
-    let router = axum::Router::new()
-        .route("/v1/library/search", axum::routing::post(|| async {
-            axum::Json(json!({"results":[{"path":"notes/page.md", "title":"First", "collection":"notes"}]}))
-        }))
-        .route(
-            "/v1/library/write",
-            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-                let root = corpus.clone();
-                async move {
-                    let path = body["path"].as_str().unwrap();
-                    // Citadel refuses a page moved since the base.
-                    if let Some(base) = body["base"].as_str()
-                        && git(&root, &["log", "-1", "--format=%H", "--", path]) != base
-                    {
-                        let error = json!({"error": format!("{path} changed since the base revision")});
-                        return (axum::http::StatusCode::CONFLICT, axum::Json(error));
-                    }
-                    std::fs::write(root.join(path), body["content"].as_str().unwrap()).unwrap();
-                    let message = format!("{} (local)", body["message"].as_str().unwrap());
-                    git(&root, &["add", path]);
-                    git(&root, &["commit", "-qm", &message, "--", path]);
-                    (axum::http::StatusCode::OK, axum::Json(json!({"path": path, "committed": true})))
-                }
-            }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let config = format!(
-        "[brain]\ncorpus = {:?}\ncitadel = {:?}\n",
-        root.to_str().unwrap(),
-        format!("http://{addr}")
+    let root = pages(
+        "brain-commands-pages",
+        &[
+            ("notes/page.md", "# First\n"),
+            ("other/older.md", "# Older\n"),
+        ],
     );
-    let node = Node::start(
+    let base = git(&root, &["rev-parse", "HEAD"]);
+    let dir = connected("brain-commands", &root);
+    let brain = Instance::find(BRAIN, Some("main")).unwrap();
+    let server = product::serve(&brain, &[ahjo_brain_server::LISTING]);
+    let server = server.await.unwrap();
+    let node = Node::start_in(
+        dir,
         &[ahjo_brain::LISTING, ahjo_testkit::sessions::LISTING],
-        &config,
+        "",
     )
     .await
     .unwrap();
@@ -111,7 +63,7 @@ async fn brain_commands_save_and_read_changes() {
         .await
         .unwrap();
     let tools = answer["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 11);
     for (name, output_field) in [
         ("brain_search", "results"),
         ("brain_read", "body"),
@@ -120,8 +72,6 @@ async fn brain_commands_save_and_read_changes() {
         ("brain_list_collections", "collections"),
         ("brain_list_changes", "changes"),
         ("brain_send", "sent"),
-        ("brain_list_files", "files"),
-        ("brain_read_texts", "texts"),
         ("brain_list_collection", "pages"),
         ("brain_sync", "pages"),
         ("brain_list_days", "days"),
@@ -217,10 +167,7 @@ async fn brain_commands_save_and_read_changes() {
         "# Updated\n"
     );
     assert_eq!(git(&root, &["rev-list", "--count", "HEAD"]), "2");
-    assert_eq!(
-        git(&root, &["log", "-1", "--format=%s"]),
-        "Shelve update (local)"
-    );
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "Shelve update");
     let (status, _) = run(
         &node,
         &[
@@ -267,6 +214,6 @@ async fn brain_commands_save_and_read_changes() {
         "bad_request"
     );
     node.stop().await;
-    server.abort();
+    server.stop().await.unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

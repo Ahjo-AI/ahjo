@@ -2,8 +2,10 @@
 //! into a scratch tmux session.
 #![cfg(unix)]
 use ahjo_app_kit::{Host, Mounted, link::client::LinkState, mount};
+use ahjo_node_kit::product::{self, BRAIN, Instance};
 use ahjo_terminals_app::Terminals;
 use ahjo_testkit::app::{Served, Started, click, serve, until};
+use ahjo_testkit::brain::{connected, pages};
 use ahjo_testkit::{fresh_dir, node::Node, tmux::Server};
 use gpui::{Entity, TestAppContext, VisualTestContext, Window};
 use std::cell::RefCell;
@@ -19,39 +21,17 @@ fn start() -> Option<Served<()>> {
     let tmux = Server::start_in("brain-send-journey")?;
     Some(serve(move || async move {
         tmux.new_session("alpha", 100, 30);
-        let corpus = fresh_dir("brain-send-corpus");
-        std::fs::create_dir(corpus.join("notes")).unwrap();
-        std::fs::write(corpus.join("notes/page.md"), "# Page\n").unwrap();
-        // A page arrives by a commit.
-        for args in [
-            &["init", "-q"][..],
-            &["config", "user.name", "Fixture"],
-            &["config", "user.email", "fixture@example.org"],
-            &["add", "."],
-            &["commit", "-qm", "Fixture"],
-        ] {
-            let done = ahjo_testkit::git()
-                .arg("-C")
-                .arg(&corpus)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                done.status.success(),
-                "{}",
-                String::from_utf8_lossy(&done.stderr)
-            );
-        }
-        let config = format!(
-            "[brain]\ncorpus = {:?}\n[terminals]\nsocket = {:?}\n",
-            corpus,
-            tmux.socket_path()
-        );
-        let node = Node::start(&[ahjo_terminals::LISTING, ahjo_brain::LISTING], &config)
-            .await
-            .unwrap();
+        let pages = pages("brain-send-pages", &[("notes/page.md", "# Page\n")]);
+        let dir = connected("brain-send", &pages);
+        let brain = Instance::find(BRAIN, Some("main")).unwrap();
+        let server = product::serve(&brain, &[ahjo_brain_server::LISTING]);
+        let server = server.await.unwrap();
+        let config = format!("[terminals]\nsocket = {:?}\n", tmux.socket_path());
+        let areas = [ahjo_terminals::LISTING, ahjo_brain::LISTING];
+        let node = Node::start_in(dir, &areas, &config).await.unwrap();
         Started::new(node, ()).then(move || {
-            std::fs::remove_dir_all(corpus).unwrap();
+            drop(server);
+            std::fs::remove_dir_all(pages).unwrap();
             drop(tmux);
         })
     }))

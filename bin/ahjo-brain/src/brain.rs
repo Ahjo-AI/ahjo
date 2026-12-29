@@ -8,10 +8,10 @@
 //! home is away.
 
 mod ahjo;
-mod before;
 mod kept;
+mod node;
 
-pub use before::NODE;
+pub use node::NODE;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -448,7 +448,7 @@ impl Home {
         let brain = match ahjo::BRAIN.greet(url).await {
             Ok(said) => Some(said),
             Err(error) if error.code == server::NOT_ONE => {
-                if !before::is_node(url).await? {
+                if !node::is_node(url).await? {
                     return Ok(None);
                 }
                 None
@@ -464,7 +464,7 @@ impl Home {
     async fn synced(&self, after: PageMark) -> Result<PagesSynced, Error> {
         match &self.brain {
             Some(said) => ahjo::At(&self.url, said).synced(after).await,
-            None => before::synced(&self.url, after).await,
+            None => node::synced(&self.url, after).await,
         }
     }
 
@@ -478,14 +478,14 @@ impl Home {
     async fn search(&self, words: &str) -> Result<Vec<Hit>, Error> {
         match &self.brain {
             Some(said) => ahjo::At(&self.url, said).search(words).await,
-            None => before::search(&self.url, words).await,
+            None => node::search(&self.url, words).await,
         }
     }
 
     async fn show(&self, path: &str) -> Result<Shown, Error> {
         match &self.brain {
             Some(said) => ahjo::At(&self.url, said).show(path).await,
-            None => before::show(&self.url, path).await,
+            None => node::show(&self.url, path).await,
         }
     }
 
@@ -501,35 +501,35 @@ impl Home {
                 let at = ahjo::At(&self.url, said);
                 at.write(path, text, message, over).await
             }
-            None => before::write(&self.url, path, text, message, over).await,
+            None => node::write(&self.url, path, text, message, over).await,
         }
     }
 
     async fn days(&self, zone: &str) -> Result<DaysListed, Error> {
         match &self.brain {
             Some(said) => ahjo::At(&self.url, said).days(zone).await,
-            None => before::days(&self.url).await,
+            None => node::days(&self.url).await,
         }
     }
 
     async fn span(&self, span: DaySpan, page: Option<String>) -> Result<SpanShown, Error> {
         match &self.brain {
             Some(said) => ahjo::At(&self.url, said).span(span, page).await,
-            None => Err(before::no_spans(&self.url)),
+            None => Err(node::no_spans(&self.url)),
         }
     }
 
     async fn sum_up(&self, span: DaySpan) -> Result<SpanSummed, Error> {
         match &self.brain {
             Some(said) => ahjo::At(&self.url, said).sum_up(span).await,
-            None => Err(before::no_spans(&self.url)),
+            None => Err(node::no_spans(&self.url)),
         }
     }
 
     async fn filed(&self) -> Result<FiledListed, Error> {
         match &self.brain {
             Some(said) => ahjo::At(&self.url, said).filed().await,
-            None => before::filed(&self.url).await,
+            None => node::filed(&self.url).await,
         }
     }
 }

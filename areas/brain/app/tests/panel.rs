@@ -3,72 +3,48 @@
 //! sends the page as `ahjo brain send` words it, and closes with the
 //! keyboard back where it was.
 use ahjo_app_kit::link::client::LinkState;
+use ahjo_node_kit::product::{self, BRAIN, Instance};
 use ahjo_testkit::app::{Served, Started, click, serve, until};
+use ahjo_testkit::brain::{connected, pages};
 use ahjo_testkit::{fresh_dir, node::Node};
-use axum::{Json, routing::post};
 use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext, point, px};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{cell::RefCell, time::Duration};
 
-/// A node serving a corpus of a few pages in git, its search answered by
-/// a stand-in Citadel.
+/// A node connected to a brain of a few pages, which has read them all.
 fn start() -> Served<()> {
     serve(move || async move {
-        let corpus = fresh_dir("brain-panel-corpus");
-        std::fs::create_dir(corpus.join("notes")).unwrap();
-        std::fs::create_dir(corpus.join("other")).unwrap();
-        std::fs::write(corpus.join("other/third.md"), "# Third\n").unwrap();
-        std::fs::write(
-            corpus.join("notes/first.md"),
-            "# First\n\n[[second|Second]]\n",
-        )
-        .unwrap();
-        std::fs::write(corpus.join("notes/second.md"), "# Second\n\nLinked page.\n").unwrap();
-        let git = |args: &[&str]| {
-            let output = ahjo_testkit::git()
-                .arg("-C")
-                .arg(&corpus)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+        let pages = pages(
+            "brain-panel-pages",
+            &[
+                (
+                    "notes/first.md",
+                    "---\nkind: note\n---\n[[second|Second]] is linked first.\n",
+                ),
+                (
+                    "notes/second.md",
+                    "# Second\n\nThe first linked page, first of two.\n",
+                ),
+                ("other/third.md", "# Third\n\nNot the first.\n"),
+            ],
+        );
+        let dir = connected("brain-panel", &pages);
+        let brain = Instance::find(BRAIN, Some("main")).unwrap();
+        let server = product::serve(&brain, &[ahjo_brain_server::LISTING]);
+        let server = server.await.unwrap();
+        let node = Node::start_in(dir, &[ahjo_brain::LISTING], "")
+            .await
+            .unwrap();
+        let has_read = async || {
+            let found = node.call("brain_search", json!({"query": "first"}));
+            found.await.unwrap()["partial"].is_null()
         };
-        git(&["init", "-q"]);
-        git(&["config", "user.name", "Fixture"]);
-        git(&["config", "user.email", "fixture@example.org"]);
-        git(&["add", "."]);
-        git(&["commit", "-qm", "Fixture"]);
-        let citadel = axum::Router::new().route(
-            "/v1/library/search",
-            post(|Json(query): Json<Value>| async move {
-                let results = if query["query"] == "first" {
-                    json!([
-                        { "path": "notes/first.md", "title": "First", "collection": "notes", "kind": "note" },
-                        { "path": "notes/second.md", "title": "Second", "collection": "notes" },
-                        { "path": "other/third.md", "title": "Third", "collection": "other" }
-                    ])
-                } else {
-                    json!([])
-                };
-                Json(json!({"results": results}))
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, citadel).await.unwrap() });
-        let config = format!(
-            "[brain]\ncorpus = {:?}\ncitadel = {:?}\n",
-            corpus.to_str().unwrap(),
-            format!("http://{addr}")
-        );
-        let node = Node::start(&[ahjo_brain::LISTING], &config).await.unwrap();
+        while !has_read().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         Started::new(node, ()).then(move || {
-            server.abort();
-            std::fs::remove_dir_all(corpus).unwrap();
+            drop(server);
+            std::fs::remove_dir_all(pages).unwrap();
         })
     })
 }

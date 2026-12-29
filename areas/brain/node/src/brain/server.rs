@@ -325,7 +325,7 @@ impl From<Error> for Refusal {
 fn searched(answer: PagesFound) -> Searched {
     let is_cut = answer.found.len() == RESULTS;
     let found = answer.found.into_iter().map(|found| Found {
-        snippet: found.excerpt.replace(['»', '«'], ""),
+        snippet: found.excerpt,
         path: found.page.path,
         title: found.page.title,
         kind: found.page.kind,

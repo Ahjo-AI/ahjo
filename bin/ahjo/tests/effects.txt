@@ -95,8 +95,6 @@ brain_write writes
 brain_delete destroys
 brain_list_collections reads
 brain_list_changes reads
-brain_list_files reads
-brain_read_texts reads
 brain_list_collection reads
 brain_send writes
 brain_sync reads

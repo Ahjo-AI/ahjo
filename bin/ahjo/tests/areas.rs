@@ -645,12 +645,10 @@ const VERBS: &[&str] = &[
     "search_snapshot",
     "list_collections",
     "list_changes",
-    "list_files",
     // The days a brain was worked on, and what left its inbox (brain_list_days,
     // brain_list_filed).
     "list_days",
     "list_filed",
-    "read_texts",
     "list_collection",
     "search_paths",
     "create_folder",

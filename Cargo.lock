@@ -354,7 +354,6 @@ name = "ahjo-brain"
 version = "0.1.1"
 dependencies = [
  "ahjo-brain-contract",
- "ahjo-brain-engine",
  "ahjo-brain-server",
  "ahjo-core",
  "ahjo-node-kit",
@@ -362,14 +361,10 @@ dependencies = [
  "ahjo-testkit",
  "anyhow",
  "axum",
- "http-body-util",
- "hyper",
- "hyper-util",
  "schemars",
  "serde",
  "serde_json",
  "tokio",
- "tower",
 ]
 
 [[package]]
@@ -380,12 +375,12 @@ dependencies = [
  "ahjo-app-shell",
  "ahjo-brain",
  "ahjo-brain-contract",
+ "ahjo-brain-server",
  "ahjo-core",
  "ahjo-node-kit",
  "ahjo-terminals",
  "ahjo-terminals-app",
  "ahjo-testkit",
- "axum",
  "gpui-pre",
  "jiff",
  "serde",

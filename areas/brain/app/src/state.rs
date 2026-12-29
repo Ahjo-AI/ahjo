@@ -57,8 +57,8 @@ pub struct Brain {
     /// node has answered yet.
     pub arrivals: Vec<Listed>,
     pub arrivals_read: bool,
-    /// What git said when it would not read the corpus.
-    pub git_error: Option<String>,
+    /// Why the changes could not be read.
+    pub changes_error: Option<String>,
 }
 
 impl Brain {
@@ -173,9 +173,9 @@ impl Brain {
                     }
                 }
                 self.arrivals = arrivals;
-                self.git_error = c.error;
+                self.changes_error = None;
             }
-            Err(error) => self.git_error = Some(error.message),
+            Err(error) => self.changes_error = Some(error.message),
         }
     }
 
@@ -473,7 +473,6 @@ mod tests {
                         .collect(),
                 })
                 .collect(),
-            error: None,
         }
     }
 

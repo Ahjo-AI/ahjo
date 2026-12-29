@@ -370,7 +370,7 @@ fn a_page_is_written_on_its_own_server(cx: &mut TestAppContext) {
 fn a_page_is_written_through_swarms_node(cx: &mut TestAppContext) {
     let (made, server) = sea_and_wood();
     drop(server);
-    let node = made.serve_as_before();
+    let node = made.serve_through_node();
     a_page_is_written(&made, &node.url, cx);
 }
 

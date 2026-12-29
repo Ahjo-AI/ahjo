@@ -1,6 +1,6 @@
-//! Ahjo Swarm's node, for a brain that has no server of its own yet: the node
-//! reads its files, and Context Citadel searches and writes it. It goes once
-//! no brain is read so.
+//! Ahjo Swarm's node, for a device that reaches the brain through it: the node
+//! asks the brain's own server. It cannot tell how pages changed in some days,
+//! nor of pushes.
 
 use ahjo_app_kit::Error;
 use ahjo_app_kit::link::http;
@@ -9,7 +9,7 @@ use ahjo_brain_contract::commands::{
     BrainListDays, BrainListFiled, BrainRead, BrainSearch, BrainSync, BrainWrite,
 };
 use ahjo_brain_contract::pages::{DaysListed, FiledListed, PageMark, PagesSynced};
-use ahjo_brain_contract::{CONFLICT, NO_SERVER, TypedCommand};
+use ahjo_brain_contract::{CHECK_REFUSED, CONFLICT, NO_SERVER, TypedCommand};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ pub const NODE: Product = Product {
     unsure: super::ahjo::BRAIN.unsure,
 };
 /// A search and a page are read at once; a write runs the brain's check and
-/// commits, which Citadel gives two minutes.
+/// commits, which may take two minutes.
 const WAIT: Duration = Duration::from_secs(15);
 const WRITING: Duration = Duration::from_secs(130);
 
@@ -147,8 +147,11 @@ pub async fn write(
             return Err(NotWritten::Changed);
         }
         Err(e) => {
-            let why = Error::new(e.code, plain(&e.message));
-            return Err(NotWritten::Refused(why));
+            let why = match e.code == CHECK_REFUSED {
+                true => format!("The brain's check found: {}", e.message),
+                false => e.message,
+            };
+            return Err(NotWritten::Refused(Error::new(e.code, why)));
         }
     };
     Ok(Written {
@@ -185,18 +188,6 @@ pub fn no_spans(url: &str) -> Error {
 
 pub async fn filed(url: &str) -> Result<FiledListed, Error> {
     call(url, &BrainListFiled {}).await
-}
-
-/// What Citadel said of a page it refused, without the advice that is meant
-/// for an agent's commit.
-pub fn plain(said: &str) -> String {
-    match said.split_once("brain check refuses this commit") {
-        Some((_, rest)) => {
-            let found = rest.split_once(":\n").map_or(rest, |(_, found)| found);
-            format!("The brain's check found: {}", found.trim())
-        }
-        None => said.trim().to_owned(),
-    }
 }
 
 #[cfg(test)]

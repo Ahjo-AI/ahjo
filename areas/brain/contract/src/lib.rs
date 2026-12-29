@@ -7,7 +7,6 @@ pub mod pages;
 
 /// Stable error codes returned by Brain.
 pub const BAD_REQUEST: &str = "bad_request";
-pub const FORBIDDEN: &str = "forbidden";
 pub const NOT_FOUND: &str = "not_found";
 pub const CONFLICT: &str = "conflict";
 pub const TOO_LARGE: &str = "too_large";
@@ -15,14 +14,14 @@ pub const UNAVAILABLE: &str = "unavailable";
 /// The node is connected to an Ahjo Brain whose server does not answer.
 pub const NO_SERVER: &str = "no_server";
 pub const BRAIN_ERROR: &str = "brain_error";
-/// Citadel's brain check refused the change (a broken link, missing front
+/// The brain's check refused the change (a broken link, missing front
 /// matter); the message says what to fix.
 pub const CHECK_REFUSED: &str = "check_refused";
 /// A change to an existing page named neither the commit it was read at
 /// (base) nor replace; the message names the page's newest commit.
 pub const BASE_REQUIRED: &str = "base_required";
 
-/// One hit, in Citadel's order: best first. The snippet marks matched words
+/// One hit, in the brain's order: best first. The snippet marks matched words
 /// between `»` and `«`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct Found {
@@ -67,12 +66,12 @@ pub struct Page {
     pub author: String,
     /// The commits that touched it, newest first.
     pub history: Vec<Commit>,
-    /// Why there is no history, when git would not read the corpus.
+    /// Why there is no history, when Git would not read the pages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_error: Option<String>,
 }
 
-/// A top-level folder of the corpus and how many pages it holds.
+/// A top-level folder of the pages and how many pages it holds.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct Collection {
     pub name: String,
@@ -127,20 +126,4 @@ impl Page {
     pub fn text(&self) -> String {
         format!("{}{}", self.front, self.body)
     }
-}
-
-/// A page file of the corpus as it stands: what an app reading the brain
-/// from another machine lists before it asks for the texts that changed.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, JsonSchema)]
-pub struct File {
-    pub path: String,
-    pub size: u64,
-    /// When it last changed, in nanoseconds since 1970.
-    pub modified: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, JsonSchema)]
-pub struct Text {
-    pub path: String,
-    pub text: String,
 }

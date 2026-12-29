@@ -1,6 +1,7 @@
 //! What tests start: a node holding only the areas a test names
 //! ([`node`]), a tmux server of the test's own ([`tmux`]), a whole
-//! `ahjo serve` process ([`process`]), a stand-in for the sessions
+//! `ahjo serve` process ([`process`]), the folder of a node connected to a
+//! brain ([`brain`]), a stand-in for the sessions
 //! ([`sessions`]) and, with the `app` feature, what app tests share
 //! ([`app`]).
 
@@ -8,6 +9,7 @@
 pub mod app;
 #[cfg(unix)]
 pub mod beads;
+pub mod brain;
 pub mod node;
 pub mod process;
 pub mod sessions;

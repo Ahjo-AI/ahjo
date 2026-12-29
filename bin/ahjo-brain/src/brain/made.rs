@@ -1,20 +1,13 @@
 //! A brain of a test's own, served by Ahjo Brain's server, or read through
-//! Ahjo Swarm's node with a stand-in for Context Citadel beside it.
+//! Ahjo Swarm's node connected to that server.
 
 use super::Brain;
-use ahjo_node_kit::product::{BRAIN, Instance};
+use ahjo_node_kit::product::{self, BRAIN, Instance};
 use ahjo_testkit::app::{Served, Started, serve};
-use axum::http::StatusCode;
-use axum::routing::post;
-use axum::{Json, Router};
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 pub const INBOX: &str = "notes/_inbox";
-/// Texts that Context Citadel's stand-in refuses with these words.
-pub const HELD: &str = "an uncommitted change by another writer";
-pub const BROKEN: &str = "the commit hook failed";
 
 /// The pages of a brain, in Git, in a folder that goes when it drops.
 pub struct Made {
@@ -94,7 +87,7 @@ impl Made {
         git(&self.pages(), args);
     }
 
-    fn write(&self, path: &str, text: &str) {
+    pub fn write(&self, path: &str, text: &str) {
         let file = self.pages().join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
@@ -140,7 +133,7 @@ impl Made {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             runtime.block_on(async {
                 let areas = [ahjo_brain_server::LISTING];
-                let server = ahjo_node_kit::product::serve(&instance, &areas);
+                let server = product::serve(&instance, &areas);
                 let server = server.await.unwrap();
                 says.send(server.address).unwrap();
                 let _ = stopped.await;
@@ -155,16 +148,17 @@ impl Made {
         }
     }
 
-    /// Serves it as Ahjo Swarm's node does.
-    pub fn serve_as_before(&self) -> Served<()> {
+    /// Serves it as Ahjo Brain does, and a node of Ahjo Swarm connected to it,
+    /// whose address this is.
+    pub fn serve_through_node(&self) -> Served<()> {
         let pages = self.pages();
         serve(move || async move {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let at = listener.local_addr().unwrap();
-            let config = format!("[brain]\ncorpus = {pages:?}\ncitadel = \"http://{at}\"\n");
-            tokio::spawn(async move { axum::serve(listener, citadel(pages)).await.unwrap() });
-            let node = ahjo_testkit::node::Node::start(&[ahjo_brain::LISTING], &config);
-            Started::new(node.await.unwrap(), ())
+            let dir = ahjo_testkit::brain::connected("ahjo-app-brain-node", &pages);
+            let brain = Instance::find(BRAIN, Some("main")).unwrap();
+            let server = product::serve(&brain, &[ahjo_brain_server::LISTING]);
+            let server = server.await.unwrap();
+            let node = ahjo_testkit::node::Node::start_in(dir, &[ahjo_brain::LISTING], "");
+            Started::new(node.await.unwrap(), ()).then(move || drop(server))
         })
     }
 
@@ -187,61 +181,6 @@ fn git(pages: &Path, args: &[&str]) -> String {
     let ran = ran.unwrap();
     assert!(ran.status.success(), "{ran:?}");
     String::from_utf8(ran.stdout).unwrap()
-}
-
-/// Context Citadel, as far as the node uses it: the pages that have the
-/// words, and a page written and committed, over nothing or over its newest
-/// commit, as the writer asks.
-fn citadel(pages: PathBuf) -> Router {
-    let search = {
-        let pages = pages.clone();
-        move |Json(asked): Json<Value>| async move {
-            let words = asked["query"].as_str().unwrap().to_owned();
-            let all = git(&pages, &["ls-files", "*.md"]);
-            let found = all.lines().filter_map(|path| {
-                let text = std::fs::read_to_string(pages.join(path)).ok()?;
-                let at = text.contains(&words).then(|| format!("»{words}«"))?;
-                Some(json!({"path": path, "title": path, "snippet": at}))
-            });
-            Json(json!({"results": found.collect::<Vec<_>>()}))
-        }
-    };
-    let write = move |Json(asked): Json<Value>| async move {
-        let (path, text) = (
-            asked["path"].as_str().unwrap(),
-            asked["content"].as_str().unwrap(),
-        );
-        let file = pages.join(path);
-        let is_as_asked = match asked["base"].as_str() {
-            Some(base) => git(&pages, &["log", "-1", "--format=%H", "--", path]).trim() == base,
-            None => asked["new"] == json!(true) && !file.exists(),
-        };
-        let refused = |status, why: String| (status, Json(json!({"error": why})));
-        if !is_as_asked {
-            return refused(StatusCode::CONFLICT, format!("{path} is not what it was"));
-        }
-        // What it says of a page that somebody works on, and of a failure.
-        if text.contains(HELD) {
-            return refused(StatusCode::CONFLICT, HELD.into());
-        }
-        if text.contains(BROKEN) {
-            return refused(StatusCode::INTERNAL_SERVER_ERROR, BROKEN.into());
-        }
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text).unwrap();
-        git(&pages, &["add", path]);
-        git(
-            &pages,
-            &["commit", "-qm", asked["message"].as_str().unwrap()],
-        );
-        (
-            StatusCode::OK,
-            Json(json!({"path": path, "committed": true})),
-        )
-    };
-    Router::new()
-        .route("/v1/library/search", post(search))
-        .route("/v1/library/write", post(write))
 }
 
 /// Ahjo Brain's server on a thread of its own, stopped when dropped.

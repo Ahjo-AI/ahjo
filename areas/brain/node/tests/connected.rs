@@ -4,62 +4,35 @@
 use ahjo_brain_contract::NO_SERVER;
 use ahjo_node_kit::product::{self, BRAIN, Instance};
 use ahjo_node_kit::{NodeClient, NodeError};
-use ahjo_testkit::{fresh_dir, node::Node};
+use ahjo_testkit::brain::{git, pages};
+use ahjo_testkit::node::Node;
 use axum::http::Method;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
 const POLICY: &str = "inbox = \"tea/inbox\"\n";
 
-fn git(pages: &Path, args: &[&str]) -> String {
-    let ran = ahjo_testkit::git().arg("-C").arg(pages).args(args).output();
-    let ran = ran.unwrap();
-    assert!(ran.status.success(), "{ran:?}");
-    String::from_utf8(ran.stdout).unwrap().trim().to_owned()
-}
-
-/// A node's folder, its home with the Brain `main` in it, that brain's pages
-/// in Git, and the node connected to it.
+/// The folder of a node connected to a brain, and that brain's pages.
 fn connected() -> (PathBuf, PathBuf) {
-    let dir = fresh_dir("ahjo-node");
-    let home = dir.join("home");
-    ahjo_testkit::home(&home);
-    let pages = home.join("pages");
-    for (path, text) in [
-        ("brain.toml", POLICY),
-        (
-            "tea/oolong.md",
-            "---\nkind: note\n---\n# Oolong\n\nSteeped in [[water]], never [[sand]].\n",
-        ),
-        ("tea/water.md", "# Water\n\nSoft.\n"),
-        (
-            "logs/monday.md",
-            "# Monday\n\nTried [the oolong](../tea/oolong.md).\n",
-        ),
-    ] {
-        let file = pages.join(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text).unwrap();
-    }
-    git(&pages, &["init", "-q"]);
-    git(&pages, &["config", "user.name", "Robin"]);
-    git(&pages, &["config", "user.email", "robin@example.org"]);
-    git(&pages, &["add", "-A"]);
-    git(&pages, &["commit", "-qm", "First pages"]);
-    let config = home.join(".config/ahjo/brain");
-    std::fs::create_dir_all(&config).unwrap();
-    let file = format!(
-        "[server]\ndata = '{}'\nlisten = \"127.0.0.1:0\"\n[brain]\npages = '{}'\n",
-        home.join("brain").display(),
-        pages.display()
+    let pages = pages(
+        "brain-connected-pages",
+        &[
+            ("brain.toml", POLICY),
+            (
+                "tea/oolong.md",
+                "---\nkind: note\n---\n# Oolong\n\nSteeped in [[water]], never [[sand]].\n",
+            ),
+            ("tea/water.md", "# Water\n\nSoft.\n"),
+            (
+                "logs/monday.md",
+                "# Monday\n\nTried [the oolong](../tea/oolong.md).\n",
+            ),
+        ],
     );
-    std::fs::write(config.join("main.toml"), file).unwrap();
-    let on = json!({"schema": 1, "connections": {"brain": {"instance": "main", "on": true}}});
-    std::fs::write(dir.join("connections.json"), on.to_string()).unwrap();
-    (dir, pages)
+    (ahjo_testkit::brain::connected("ahjo-node", &pages), pages)
 }
 
 struct Asked(NodeClient);
@@ -173,11 +146,6 @@ async fn a_connected_node_reads_searches_and_writes_through_the_brains_server() 
     let synced = node.ok("brain_sync", json!({})).await;
     assert_eq!(synced["pages"].as_array().unwrap().len(), 2);
     assert_eq!(synced["inbox"], "tea/inbox");
-
-    // An app that copies every file is told what to do instead.
-    let (status, why) = node.call("brain_list_files", json!({})).await.unwrap_err();
-    assert_eq!(status, 503);
-    assert!(why.ends_with("update the app"), "{why}");
 
     // Stopped, the brain is away: the node reads nothing else in its place.
     server.stop().await.unwrap();

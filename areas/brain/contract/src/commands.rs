@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::pages::{DaysListed, FiledListed, PageMark, PagesSynced, PartialIndex};
-use crate::{Collection, Commit, File, Found, Listed, Page, PageRef, Text};
+use crate::{Collection, Commit, Found, Listed, Page, PageRef};
 
 /// Search the brain for pages.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -19,7 +19,7 @@ pub struct BrainSearch {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrainRead {
-    /// Page path relative to the corpus.
+    /// Page path relative to the brain's pages.
     pub path: String,
 }
 
@@ -27,7 +27,7 @@ pub struct BrainRead {
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrainWrite {
-    /// Page path relative to the corpus, a .md file in a collection.
+    /// Page path relative to the brain's pages, a .md file in a collection.
     pub path: String,
     /// The page's full text, including its front matter.
     pub text: String,
@@ -49,7 +49,7 @@ pub struct BrainWrite {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrainDelete {
-    /// Page path relative to the corpus.
+    /// Page path relative to the brain's pages.
     pub path: String,
     /// Commit message: why the page goes (superseded by, abandoned, merged into).
     pub summary: String,
@@ -75,7 +75,7 @@ pub struct BrainListChanges {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrainSend {
-    /// Page path relative to the corpus.
+    /// Page path relative to the brain's pages.
     pub path: String,
     /// Session id or name. Use user/name for another Unix user's session.
     pub session: String,
@@ -107,7 +107,7 @@ pub struct BrainPage {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct BrainSaved {
     pub node: String,
-    /// The page's path as the corpus names it.
+    /// The page's path as the brain names it.
     pub path: String,
     /// False when the page already read that way and nothing changed.
     pub committed: bool,
@@ -118,7 +118,7 @@ pub struct BrainSaved {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct BrainDeleted {
     pub node: String,
-    /// The page's path as the corpus names it.
+    /// The page's path as the brain names it.
     pub path: String,
     /// The commit that removed it.
     pub commit: Commit,
@@ -134,7 +134,6 @@ pub struct BrainCollectionsResult {
 pub struct BrainChangesResult {
     pub node: String,
     pub changes: Vec<BrainChange>,
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -154,19 +153,6 @@ pub struct BrainSent {
     pub sent: bool,
 }
 
-/// List the page files of this node's brain.
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BrainListFiles {}
-
-/// Read the full text of selected page files.
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BrainReadTexts {
-    /// Corpus-relative page paths.
-    pub paths: Vec<String>,
-}
-
 /// List the pages in one collection and their latest changes.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -183,22 +169,9 @@ pub struct BrainListCollection {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct BrainFilesResult {
-    pub node: String,
-    pub files: Vec<File>,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct BrainTextsResult {
-    pub node: String,
-    pub texts: Vec<Text>,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct BrainCollectionResult {
     pub node: String,
     pub pages: Vec<Listed>,
-    pub error: Option<String>,
     /// There are more pages: pass this as cursor for the next ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
@@ -236,8 +209,6 @@ ahjo_core::typed_commands! {
     BrainDelete => "brain_delete", BrainDeleted;
     BrainListCollections => "brain_list_collections", BrainCollectionsResult;
     BrainListChanges => "brain_list_changes", BrainChangesResult;
-    BrainListFiles => "brain_list_files", BrainFilesResult;
-    BrainReadTexts => "brain_read_texts", BrainTextsResult;
     BrainListCollection => "brain_list_collection", BrainCollectionResult;
     BrainSend => "brain_send", BrainSent;
     BrainSync => "brain_sync", PagesSynced, timeout READING;

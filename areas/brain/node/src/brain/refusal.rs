@@ -1,8 +1,7 @@
 //! Why the Brain could not answer, as an HTTP status and a sentence.
 
 use ahjo_brain_contract::{
-    BAD_REQUEST, BASE_REQUIRED, BRAIN_ERROR, CHECK_REFUSED, CONFLICT, FORBIDDEN, NOT_FOUND,
-    TOO_LARGE, UNAVAILABLE,
+    BAD_REQUEST, BASE_REQUIRED, BRAIN_ERROR, CHECK_REFUSED, CONFLICT, NOT_FOUND, UNAVAILABLE,
 };
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -49,10 +48,8 @@ impl IntoResponse for Refusal {
 pub fn code(status: StatusCode) -> &'static str {
     match status.as_u16() {
         400 => BAD_REQUEST,
-        403 => FORBIDDEN,
         404 => NOT_FOUND,
         409 => CONFLICT,
-        413 => TOO_LARGE,
         422 => CHECK_REFUSED,
         428 => BASE_REQUIRED,
         503 => UNAVAILABLE,

@@ -3,10 +3,9 @@ use ahjo_brain_contract::{
     BAD_REQUEST, BASE_REQUIRED, BRAIN_ERROR, CHECK_REFUSED, NOT_FOUND, UNAVAILABLE,
     commands::{
         BrainChange, BrainChangesResult, BrainCollectionResult, BrainCollectionsResult,
-        BrainDelete, BrainDeleted, BrainFilesResult, BrainListChanges, BrainListCollection,
-        BrainListCollections, BrainListDays, BrainListFiled, BrainListFiles, BrainPage, BrainRead,
-        BrainReadTexts, BrainSaved, BrainSearch, BrainSearchResults, BrainSend, BrainSent,
-        BrainSync, BrainTextsResult, BrainWrite,
+        BrainDelete, BrainDeleted, BrainListChanges, BrainListCollection, BrainListCollections,
+        BrainListDays, BrainListFiled, BrainPage, BrainRead, BrainSaved, BrainSearch,
+        BrainSearchResults, BrainSend, BrainSent, BrainSync, BrainWrite,
     },
 };
 use ahjo_core::{Error, TypedCommand};
@@ -81,22 +80,6 @@ pub fn commands(
             },
         ),
         command(&ctx, Effect::Reads, changes),
-        command(&ctx, Effect::Reads, |ctx, _: BrainListFiles| async move {
-            Ok(BrainFilesResult {
-                node: ctx.node.clone(),
-                files: ctx.brain.files().await.map_err(refused)?,
-            })
-        }),
-        command(
-            &ctx,
-            Effect::Reads,
-            |ctx, args: BrainReadTexts| async move {
-                Ok(BrainTextsResult {
-                    node: ctx.node.clone(),
-                    texts: ctx.brain.texts(args.paths).await.map_err(refused)?,
-                })
-            },
-        ),
         command(&ctx, Effect::Reads, collection),
         command(&ctx, Effect::Writes, send),
         command(&ctx, Effect::Reads, |ctx, args: BrainSync| async move {
@@ -111,8 +94,8 @@ pub fn commands(
     ]
 }
 
-/// A change Citadel's brain check refused is the caller's to fix; one
-/// Citadel failed otherwise (a hook) is Citadel's.
+/// A change the brain's check refused is the caller's to fix; one that failed
+/// otherwise (a hook) is the brain's.
 fn change_status(error: &Error) -> Option<axum::http::StatusCode> {
     match error.code.as_str() {
         CHECK_REFUSED => Some(axum::http::StatusCode::UNPROCESSABLE_ENTITY),
@@ -140,10 +123,9 @@ async fn collection(
         .limit
         .unwrap_or(COLLECTION_DEFAULT)
         .min(COLLECTION_LIMIT);
-    let read = ctx.brain.collection(&args.name).await.map_err(refused)?;
+    let found = ctx.brain.collection(&args.name).await.map_err(refused)?;
     // By path: the cursor is the last path given.
-    let mut pages: Vec<_> = read
-        .found
+    let mut pages: Vec<_> = found
         .into_iter()
         .filter(|listed| {
             args.cursor
@@ -156,7 +138,6 @@ async fn collection(
     Ok(BrainCollectionResult {
         node: ctx.node.clone(),
         pages,
-        error: read.error,
         next_cursor,
     })
 }
@@ -230,9 +211,8 @@ async fn changes(ctx: Arc<Ctx>, args: BrainListChanges) -> Result<BrainChangesRe
             "limit must be a positive whole number",
         ));
     }
-    let read = ctx.brain.changes(args.limit).await.map_err(refused)?;
-    let changes = read
-        .found
+    let found = ctx.brain.changes(args.limit).await.map_err(refused)?;
+    let changes = found
         .into_iter()
         .map(|change| BrainChange {
             commit: change.commit,
@@ -248,7 +228,6 @@ async fn changes(ctx: Arc<Ctx>, args: BrainListChanges) -> Result<BrainChangesRe
     Ok(BrainChangesResult {
         node: ctx.node.clone(),
         changes,
-        error: read.error,
     })
 }
 
