@@ -19,6 +19,7 @@ const SCRIPT: &str = concat!(
 /// `lint`, `test` or `guard` is there.
 const CARGO: &str = r#"#!/bin/sh
 echo "cargo $* (jobs $CARGO_BUILD_JOBS, tmux $AHJO_REQUIRE_TMUX)" >> "$TRIAL/calls"
+[ "$TMPDIR" = "$TRIAL/tmp" ] || exit 65
 case "$*" in
   fmt*)
     [ ! -e "$TRIAL/format" ] || {
@@ -45,9 +46,11 @@ case "$*" in
 esac
 "#;
 
+/// Says so if it is given the caller's TMPDIR, which the compile cache it
+/// starts would keep (ahjo-mdbz); the job itself has it.
 const HEAVY: &str = r#"#!/bin/sh
 [ "$1 $2 $4" = "run --memory --" ] || exit 64
-echo "heavy $3" >> "$TRIAL/calls"
+echo "heavy $3${TMPDIR:+ in $TMPDIR}" >> "$TRIAL/calls"
 shift 4
 "$@"
 "#;

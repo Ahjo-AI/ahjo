@@ -76,7 +76,11 @@ done
 
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/ahjo-check.XXXXXX")
 part fmt cargo fmt --check
-heavy run --memory "$MEMORY" -- "$SELF" --parts "$OUT" "${CRATES[@]}" ||
+# The job has the TMPDIR of whoever runs this, `heavy` itself does not: the
+# compile cache's server it may start serves every worktree, and failed all
+# their builds once the folder it was started with was gone (ahjo-mdbz).
+env -u TMPDIR heavy run --memory "$MEMORY" -- env ${TMPDIR:+"TMPDIR=$TMPDIR"} \
+  "$SELF" --parts "$OUT" "${CRATES[@]}" ||
   echo "check: the job in heavy ended early" >&2
 
 failed=0

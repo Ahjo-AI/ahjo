@@ -11,7 +11,8 @@ usage() {
   cat <<'EOF'
 usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm|desk|brain]... [--config <toml>]... [--clip <mp4>] [--out <dir>]
 
-  <commit>  any commit /srv/ahjo knows (default origin/main, fetched first)
+  <commit>  any commit /srv/ahjo knows (default origin/main, fetched first);
+            HEAD is that of the Ahjo worktree you are in
   --page    a Swarm page to capture, as `ahjo view open` takes it but opened
             as by the user, so a session shows in a window: the page
             (sessions, files, harness, agents, issue, relays, scheduled,
@@ -165,7 +166,10 @@ session=
 echo "$commit${session:+, from session $session}, pid $$ in $PWD, since $(date +%H:%M:%S)" > "$LOCK"
 
 git -C $REPO fetch -q origin
-sha=$(git -C $REPO rev-parse --verify "$commit^{commit}") || die "no commit $commit"
+# A worktree's HEAD is its own; the shared checkout's is another commit.
+asked_in=$REPO
+[ "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" != $REPO/.git ] || asked_in=$PWD
+sha=$(git -C "$asked_in" rev-parse --verify "$commit^{commit}") || die "no commit $commit"
 short=${sha:0:7}
 stamp=$(date +%Y%m%d-%H%M%S)
 out=${out:-$HOME/.cache/ahjo-dev/try-shots/$short-$stamp}

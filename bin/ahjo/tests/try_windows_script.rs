@@ -18,8 +18,14 @@ const SCRIPT: &str = concat!(
     "/../../skills/change-ahjo/try-windows"
 );
 
+/// Every commit is one of the shared checkout's, but for what is asked in the
+/// trial's folder where that is a worktree of it.
 const GIT: &str = r#"#!/bin/sh
-case "$*" in *rev-parse*) echo 0123456789abcdef0123456789abcdef01234567 ;; esac
+case "$*" in
+  *git-common-dir*) [ ! -e "$TRIAL/worktree" ] || echo /srv/ahjo/.git ;;
+  "-C $TRIAL rev-parse"*) echo 89abcdef0123456789abcdef0123456789abcdef ;;
+  *rev-parse*) echo 0123456789abcdef0123456789abcdef01234567 ;;
+esac
 "#;
 
 /// A build that leaves a server running, as cargo may leave sccache's, has a
@@ -174,6 +180,22 @@ fn a_second_try_waits_its_turn_and_says_whose_it_waits_for() {
             "the second try waited for what the first one's build left running"
         );
     }
+}
+
+/// ahjo-2hrt: HEAD, asked for in a worktree, was the shared checkout's.
+#[test]
+fn a_commit_is_looked_up_in_the_worktree_the_try_is_started_in() {
+    let trial = Trial::new();
+    std::fs::write(trial.dir.join("go"), "").unwrap();
+    let builds = || {
+        let out = trial.start("HEAD").wait_with_output().unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let said = builds();
+    assert!(said.contains("building 0123456"), "{said}");
+    std::fs::write(trial.dir.join("worktree"), "").unwrap();
+    let said = builds();
+    assert!(said.contains("building 89abcde"), "{said}");
 }
 
 /// The next try uses the same checkouts, so a stopped one leaves no build at
