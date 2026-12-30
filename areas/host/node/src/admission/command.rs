@@ -880,9 +880,13 @@ impl Settings {
             .and_then(|text| machine::meminfo(&text))
             .map_err(|why| format!("{}: {why}", meminfo.display()))?;
         let program = |path: PathBuf| Program {
+            // Its own: WSL can fail to start one of Windows' in a folder that
+            // is not on a Windows drive.
+            folder: path
+                .parent()
+                .filter(|folder| folder.is_absolute())
+                .map(Into::into),
             path,
-            // One of Windows' starts in no folder of WSL's.
-            folder: Some("/".into()),
             within: PROGRAM_WITHIN,
         };
         Ok(Settings {

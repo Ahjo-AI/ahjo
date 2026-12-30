@@ -91,6 +91,7 @@ pub struct Reader<'a> {
     windows_errors: Errors,
     recent_windows: Option<Taken<Windows>>,
     windows_recent_for: Duration,
+    has_told_not_read: bool,
     card_errors: Errors,
     hand_back: Vec<OsString>,
     handing_back: Option<Child>,
@@ -169,6 +170,7 @@ impl<'a> Reader<'a> {
             windows_errors: errors(),
             recent_windows: None,
             windows_recent_for: programs.windows_recent_for,
+            has_told_not_read: false,
             card_errors: errors(),
             windows: programs.windows.map(asking),
             card: programs.card.map(asking),
@@ -193,16 +195,23 @@ impl<'a> Reader<'a> {
                 _ => Err(NoAnswer::Failed("it does not read as expected".into())),
             }
         });
-        match answer {
+        let why = match answer {
             Ok(windows) => {
                 self.windows_errors.row = None;
-                Some(windows)
+                return Some(windows);
             }
-            Err(NoAnswer::Silent) => None,
-            Err(NoAnswer::NotThere(_)) => Some(Windows::Absent),
+            Err(NoAnswer::Silent) => return None,
             // Once is no sign that there is none: its floor holds.
-            Err(NoAnswer::Failed(_)) => self.windows_errors.one_more().then_some(Windows::Absent),
+            Err(NoAnswer::Failed(_)) if !self.windows_errors.one_more() => return None,
+            Err(NoAnswer::Failed(why) | NoAnswer::NotThere(why)) => why,
+        };
+        if !self.has_told_not_read {
+            self.has_told_not_read = true;
+            (self.admission.tell)(&format!(
+                "Windows' memory was not read, so its floor is not kept: {why}"
+            ));
         }
+        Some(Windows::Absent)
     }
 
     /// The card, or why it is not to be waited for.

@@ -1000,6 +1000,33 @@ fn the_programs_host_asks_leave_the_callers_input_to_the_job() {
     assert_eq!(asked.declared.gpu, Some(GpuNeed::Memory(6 * GIB)));
 }
 
+/// As WSL does for `powershell.exe` in a session of its own service.
+const STARTS_ON_ITS_DRIVE: &str = r#"#!/bin/sh
+[ "$PWD" = "$D/bin" ] || { echo "powershell.exe: Invalid argument" >&2; exit 1; }
+echo '33554432 5242880'
+"#;
+
+#[test]
+fn windows_is_read_from_its_own_drive_and_its_floor_holds() {
+    let machine = Machine::new("drive");
+    machine.script("windows", STARTS_ON_ITS_DRIVE);
+    let windows = format!("windows = \"{}/bin/windows\"\n", machine.dir.display());
+    machine.settings(&windows);
+    let (code, said) = machine.told(&["run", "--memory=1", "--", "true"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        !said.contains("waits") && !said.contains("not read"),
+        "{said}"
+    );
+
+    // It has 5 GiB free.
+    machine.settings(&format!("{windows}windows_floor_gib = 6\n"));
+    let mut run = machine.start(&["--memory=1"], "true");
+    machine.until_said("waits: Windows needs 6 GiB free");
+    run.send("TERM");
+    run.ends();
+}
+
 #[test]
 fn a_new_binary_in_its_place_stops_no_job_that_runs_or_waits() {
     let machine = Machine::new("upgrade");
