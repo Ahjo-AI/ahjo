@@ -1295,7 +1295,11 @@ async fn roll_back(mut parts: Vec<Part>, failure: String, timeout: Duration) -> 
                     expected,
                     is_swarm,
                     &server.service,
-                    timeout.max(WAIT),
+                    if server.crashed {
+                        timeout
+                    } else {
+                        timeout.max(WAIT)
+                    },
                 )
                 .await
                 {

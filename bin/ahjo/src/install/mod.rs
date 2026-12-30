@@ -37,8 +37,9 @@ use serde_json::{Value, json};
 
 /// How long install and upgrade wait for a server to answer when
 /// `--timeout` does not say, and the least an upgrade waits for a server it
-/// puts back: that build ran here before, so only a slow machine keeps it
-/// from answering, and giving up on it leaves the machine without a server.
+/// puts back that had not crashed: that build ran here before, so only a slow
+/// machine keeps it from answering, and giving up on it leaves the machine
+/// without a server.
 const WAIT: Duration = Duration::from_secs(30);
 
 pub use connect::HELP as CONNECT_HELP;
@@ -147,7 +148,8 @@ build, it puts them in place for that build and restarts nothing.
   --unit      name: Swarm's unit is <name>.service (default ahjo)
   --unit-dir  dir: where units live (default ~/.config/systemd/user)
   --timeout   seconds to wait for each server to answer (default 30); one
-              put back after a failure is waited for at least 30
+              put back after a failure is waited for at least 30, unless it
+              had crashed before
   --json      the answer as JSON";
 
 pub const UNINSTALL_HELP: &str = "usage: ahjo uninstall [--unit name] [--unit-dir dir] [--json]

@@ -3726,21 +3726,10 @@ impl AllInstalled {
 
 /// A stop the upgrade hears, at any step before every server has answered,
 /// puts everything back before the command ends; after that it finishes
-/// (ahjo-y461).
-#[tokio::test(flavor = "multi_thread")]
-async fn an_upgrade_asked_to_stop_puts_everything_back_or_finishes() {
-    let Some(all) = all_to_stop("ahjo-upgrade-stop").await else {
-        return;
-    };
-    for stops in [
-        "kept=TERM",
-        "placed desk=HUP",
-        "placed ahjo=TERM",
-        "restarted ahjo-desk-main.service=INT",
-        "answered ahjo-brain-main.service=HUP",
-        "restarted ahjo-install-test.service=TERM",
-        "answered ahjo-install-test.service=HUP",
-    ] {
+/// (ahjo-y461). Each stop is a whole upgrade, 15 to 20 s on a CI runner, so
+/// they are dealt over three tests.
+async fn puts_everything_back(all: &AllInstalled, stops: &[&str]) {
+    for stops in stops {
         let out = all.upgrade_stopped(stops);
         let said = all.machine.refused(&out, "upgrade_failed");
         let signal = stops.split_once('=').unwrap().1;
@@ -3748,6 +3737,40 @@ async fn an_upgrade_asked_to_stop_puts_everything_back_or_finishes() {
         all.is_whole(&all.old, 1, stops).await;
     }
     shows(&all.machine, "alpha", "kept-42").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_stopped_before_the_brain_restarts_puts_everything_back() {
+    let Some(all) = all_to_stop("ahjo-upgrade-stop-early").await else {
+        return;
+    };
+    let stops = [
+        "kept=TERM",
+        "placed desk=HUP",
+        "placed ahjo=TERM",
+        "restarted ahjo-desk-main.service=INT",
+    ];
+    puts_everything_back(&all, &stops).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_stopped_before_the_node_answers_puts_everything_back() {
+    let Some(all) = all_to_stop("ahjo-upgrade-stop-late").await else {
+        return;
+    };
+    let stops = [
+        "answered ahjo-brain-main.service=HUP",
+        "restarted ahjo-install-test.service=TERM",
+    ];
+    puts_everything_back(&all, &stops).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_stopped_at_its_end_puts_everything_back_or_finishes() {
+    let Some(all) = all_to_stop("ahjo-upgrade-stop-end").await else {
+        return;
+    };
+    puts_everything_back(&all, &["answered ahjo-install-test.service=HUP"]).await;
 
     let out = all.upgrade_stopped("held=TERM");
     all.machine.succeeded(&out);
