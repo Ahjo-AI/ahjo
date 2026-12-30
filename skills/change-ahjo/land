@@ -4,9 +4,10 @@ set -euo pipefail
 [ $# -eq 0 ] || { cat >&2 <<'EOT'; exit 2; }
 usage: land
 
-Run it in your worktree, rebased on origin/main, once its checks passed. It
+Run it in your worktree, rebased on origin/main, once its branch's CI passed. It
 pushes HEAD to main, starts `deploy --landed` as a systemd user unit, which goes
-on without you, and brings the shared checkout up to main. You hear from the
+on without you, brings the shared checkout up to main and removes your
+worktree's target folder. You hear from the
 deploy only when the commit was not installed.
 EOT
 here=$(dirname "$(realpath "$0")")
@@ -18,3 +19,5 @@ if [ "$(git -C "$shared" branch --show-current)" = main ]; then
   git -C "$shared" merge -q --ff-only origin/main ||
     echo "land: landed, and the install goes on; only $shared is not up to main" >&2
 fi
+mine=$(git rev-parse --show-toplevel)
+[ "$mine" = "$shared" ] || rm -rf "$mine/target"

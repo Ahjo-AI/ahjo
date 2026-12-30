@@ -32,13 +32,10 @@ single_range_in_vec_init = "allow"
 inherits = "release"
 panic = "unwind"
 
-# Many agents build from their own worktrees into one target folder. Full
-# debug info and incremental caches for each filled the disk (262 GB), so a
-# debug build keeps only what a backtrace needs and rebuilds a changed crate
-# whole.
+# Many agents build at once, each in a worktree with its own target folder, so
+# a debug build keeps only what a backtrace needs. `land` removes the folder.
 [profile.dev]
 debug = "line-tables-only"
-incremental = false
 
 # What checks and unpacks a release runs optimized even in a debug build:
 # unoptimized, publishing or upgrading to a release of the 200 MB debug
