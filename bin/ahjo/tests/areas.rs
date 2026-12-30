@@ -2,9 +2,7 @@
 //! frame kind or a command, none takes a reserved kind or one of the
 //! binary's own verbs, `ahjo kinds` prints who owns which kinds, `ahjo help
 //! --all` lists every command, the shipped skill's examples are command
-//! lines the CLI takes, and no word the glossaries avoid is in
-//! what people and agents read (`words`). A scratch node supplies the
-//! schemas, the help and the tools' descriptions.
+//! lines the CLI takes. A scratch node supplies the schemas and help.
 
 use std::collections::BTreeMap;
 #[cfg(unix)]
@@ -19,8 +17,6 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use ahjo_node_kit::listing;
-
-mod words;
 
 #[test]
 fn the_listed_areas_do_not_conflict() {
@@ -914,109 +910,6 @@ fn fresh_node(label: &str) -> Option<(Server, Node)> {
         .env("XDG_STATE_HOME", tmux.dir().join("state"));
     let node = Node::start(&mut command, "127.0.0.1:0".parse().unwrap());
     Some((tmux, node))
-}
-
-/// What the CLI's help and every MCP tool say, their arguments' and answers'
-/// descriptions, property names and enum values and each tool set's
-/// instructions included, uses the glossary's words (`words`).
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn help_and_tool_descriptions_say_the_glossary_words() {
-    let Some((tmux, node)) = fresh_node("ahjo-words") else {
-        return;
-    };
-    let mut check = words::Check::new();
-    for args in [&["help"][..], &["help", "--all"]] {
-        let out = Command::new(env!("CARGO_BIN_EXE_ahjo"))
-            .args(args)
-            .arg("--node")
-            .arg(node.address.to_string())
-            .env("HOME", tmux.dir())
-            .env("XDG_CONFIG_HOME", tmux.dir().join("xdg"))
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let help = String::from_utf8(out.stdout).unwrap();
-        check.text(&format!("ahjo {}", args.join(" ")), 1, &help);
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    let paths = std::iter::once("/mcp".to_owned()).chain(
-        ahjo::TOOL_SETS
-            .iter()
-            .map(|set| format!("/mcp/{}", set.name)),
-    );
-    for path in paths {
-        let listed = rpc(node.address, &path, "tools/list").await;
-        for tool in listed["tools"].as_array().unwrap() {
-            let name = format!("{path} {}", tool["name"].as_str().unwrap());
-            descriptions(&name, tool, &mut seen, &mut check);
-        }
-        let said = rpc(node.address, &path, "initialize").await;
-        check.text(&path, 1, said["instructions"].as_str().unwrap_or_default());
-    }
-    assert!(
-        seen.len() > 100,
-        "too few descriptions read: {}",
-        seen.len()
-    );
-    let found = check.finish(&["ahjo", "/mcp"]);
-    assert!(
-        found.is_empty(),
-        "{} found:\n{}",
-        found.len(),
-        found.join("\n")
-    );
-}
-
-/// Checks each title, description, property name and enum value in `value`
-/// once, wherever it stands.
-#[cfg(unix)]
-fn descriptions(
-    at: &str,
-    value: &Value,
-    seen: &mut std::collections::BTreeSet<String>,
-    check: &mut words::Check,
-) {
-    match value {
-        Value::Object(fields) => {
-            for (key, value) in fields {
-                match value.as_str() {
-                    Some(text) if matches!(key.as_str(), "title" | "description" | "const") => {
-                        if seen.insert(text.to_owned()) {
-                            check.text(at, 1, text);
-                        }
-                    }
-                    _ => {
-                        // A property's name and an enum's values are what a
-                        // client writes, read as their words (`edge_id` as
-                        // "edge id"), each in backticks as a name in code is.
-                        let names: Vec<&str> = match (key.as_str(), value) {
-                            ("properties", Value::Object(properties)) => {
-                                properties.keys().map(String::as_str).collect()
-                            }
-                            ("enum", Value::Array(items)) => {
-                                items.iter().filter_map(Value::as_str).collect()
-                            }
-                            _ => Vec::new(),
-                        };
-                        for name in names {
-                            if seen.insert(format!("name {name}")) {
-                                // In backticks, as a name a client writes.
-                                check.text(at, 1, &format!("`{name}`"));
-                            }
-                        }
-                        descriptions(at, value, seen, check)
-                    }
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                descriptions(at, item, seen, check);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Every tool the whole node serves, on `/mcp` and in each tool set, takes

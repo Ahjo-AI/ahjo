@@ -387,5 +387,6 @@ Who and what a node trusts, and where its guards stand, is in `SECURITY.md`.
 
 The words and what they mean are in `GLOSSARY.md`, which builds on
 `/srv/GLOSSARY.md`. New code, schema fields and command names use only
-glossary words. `bin/ahjo/tests/words` keeps the words under _Avoid_ out of
-the docs, skills, help, tool descriptions and app strings.
+glossary words. `bin/ahjo/tests/areas.rs` checks command and schema
+names and exercises CLI examples. Reviewers judge the meaning of words
+in documentation, help and user interfaces in context.

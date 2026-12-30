@@ -24,9 +24,7 @@ Skip the mechanical rules in a review. Automatic checks already cover them:
   sizes, corners and colours written as literal numbers. `areas.rs` checks
   command registration, verbs, retired words in command and schema names,
   that `ahjo help --all` lists every command and the `ahjo` skill's examples
-  are command lines the CLI takes, and (`tests/words`) that no word under
-  _Avoid_ in either glossary is in `docs/` (except ADRs), skills, help, tool descriptions
-  or app strings. `mcp_quality.rs` checks that the MCP's tool lists, the
+  are command lines the CLI takes. `mcp_quality.rs` checks that the MCP's tool lists, the
   brain's tools included, grow no more than its slack past the recorded size, and that a search in an
   agent's own words still finds the right tool.
 - A handler's failure is typed as `kit/core`'s error.
@@ -35,7 +33,7 @@ Skip the mechanical rules in a review. Automatic checks already cover them:
 
 **A name says what its value is, with one meaning on every layer.**
 
-Take domain words from `GLOSSARY.md`. Review top-level prose in context.
+Take domain words from `GLOSSARY.md`. Review prose, help and interface text in context.
 A common word can have an ordinary meaning outside its use as a name in Ahjo.
 
 - Name an id after what it identifies: `step_id`, or `card_id` where it may be
@@ -49,9 +47,8 @@ A common word can have an ordinary meaning outside its use as a name in Ahjo.
 - Use one verb per action, whatever the noun: `list`, `show`, `create`,
   `edit`, `delete`.
 
-Fix names where your change touches them. Do not run a renaming campaign,
-except for a word the glossary avoids, which is renamed everywhere at once
-(GLOSSARY.md).
+Fix ambiguous names where your change touches them. For a rename, follow
+Changes across callers below.
 
 Why: `--role` was stored as `agentId` and shown as role, and `sessionStem` held
 a role id (ahjo-biq.1). Both names pass a spelling check, and readers built on
