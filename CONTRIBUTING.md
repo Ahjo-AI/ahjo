@@ -19,12 +19,13 @@ enthusiasm for this kind of work. Please reach out.
 Build Ahjo from source as the [README](README.md#build-from-source) says.
 For changes confined to the top-level prose listed in
 [CI](.github/workflows/ci.yml), read the result in context and check its
-claims and links. For other changes, run what CI runs before opening a pull request:
+claims and links. For other changes, check the crates you changed before opening
+a pull request. CI runs the rest:
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo nextest run --workspace
+cargo clippy -p <crate> --all-targets -- -D warnings
+cargo nextest run --profile check -p <crate>
 ```
 
 The tests start their own tmux servers and Ahjo nodes, so they never touch

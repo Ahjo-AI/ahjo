@@ -48,7 +48,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 [profile.check]
 default-filter = """
 not (package(ahjo) and binary(/^(layout|areas|mcp|mcp_quality|install)$/))
-and not (package(ahjo-brain-engine) and test(/killed_at_any_step|killed_too|killed_again|edit_after_a_kill|edit_at_any_step|second_recovery/))
+and not (package(ahjo-brain-engine) and test(/killed_at_any_step|killed_too|killed_again|edit_after_a_kill|edit_at_any_step|second_recovery|every_answer_after_many_changes/))
 and not (package(brain) and test(/a_large_brain|mixed::/))
 """
 

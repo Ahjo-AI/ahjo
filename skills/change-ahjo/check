@@ -16,7 +16,7 @@ cargo fmt --check
 # one crate for each of 24 threads, the app crates outgrew theirs.
 memory=4 crates=()
 for crate; do
-  case $crate in ahjo-app* | ahjo-*-app | *'*'*) memory=9 ;; esac
+  case $crate in ahjo-app* | ahjo-*-app) memory=9 ;; esac
   crates+=(-p "$crate")
 done
 export CARGO_BUILD_JOBS=6 AHJO_REQUIRE_TMUX=1

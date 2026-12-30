@@ -48,12 +48,24 @@ Then, for everything but top-level prose:
 1. Edit. `skills/change-ahjo/check <crate>...` tells you quickly whether the
    crates you changed hold: format, Clippy and their ordinary tests, up to the
    first failure. It may wait for room: run it as a background job.
-2. Commit, `cargo fmt --check` and push your branch. Its CI runs everything,
-   in about 8 minutes, and must be green before you land. Find the run with
+2. Commit, with the lines below in your messages, run `cargo fmt --check` and
+   push your branch. Its CI runs every test, in about 8 minutes, and must be
+   green before you land. Find the run with
    `gh run list -R Ahjo-AI/ahjo --branch <name>` and wait with
    `gh run watch -R Ahjo-AI/ahjo <id> --exit-status --interval 60`.
 3. When it is red, fix the cause and push again. Investigate flakes before
    trying again.
+
+What an install needs to know goes in your commit messages, each on one line
+that starts with the word:
+
+- `Note: <App or page>: <what the user can now do or see>` for each change the
+  user will notice, such as `Note: Desk: an answer whose session is gone offers
+  to start one`. These lines are the version's notes. They are public: no
+  private project's content, no prompts and nothing about the user.
+- `By-hand: <why>` when stored data converts, a setting must change first or
+  the version of Host's ledger changes. Nothing is installed until the lead
+  does it.
 
 Also run what you changed: a script with representative inputs, a screen as
 in See it on screen. For a build or test of your own use
@@ -67,17 +79,7 @@ and run `git diff --check`. Decisions about meaning belong to Perttu.
 ## Land
 
 Landing puts your commits on main and installs them on the user's machine.
-First write in your commit messages, each on one line that starts with the word:
-
-- `Note: <App or page>: <what the user can now do or see>` for each change the
-  user will notice, such as `Note: Desk: an answer whose session is gone offers
-  to start one`. These lines are the version's notes. They are public: no
-  private project's content, no prompts and nothing about the user.
-- `By-hand: <why>` when stored data converts, a setting must change first or
-  the version of Host's ledger changes. Nothing is installed until the lead
-  does it.
-
-When CI is green:
+When your branch's CI is green, or your prose is read:
 
 ```sh
 git fetch origin && git rebase origin/main && skills/change-ahjo/land
@@ -88,8 +90,9 @@ deploys and for running relay runs. Sessions live on. You get a message only
 when something failed or waits for the lead: find the cause and land a fix, or pass a
 `By-hand` message to the lead.
 
-If the rebase brought in other commits, check main's run too
-(`gh run list -R Ahjo-AI/ahjo --branch main`). Afterwards remove what you made:
+Check main's run too (`gh run list -R Ahjo-AI/ahjo --branch main`): it tests
+your commit with the others and is the only one to build a release. Afterwards
+remove what you made:
 `git -C /srv/ahjo worktree remove /srv/ahjo-worktrees/<name>` and
 `git -C /srv/ahjo branch -d <name>`. If you pushed the branch to GitHub,
 delete it there once your change is on main, even if the rebase gave the

@@ -333,11 +333,8 @@ before you install anything. Then:
   [`GLOSSARY.md`](GLOSSARY.md) what its words mean and
   [`SECURITY.md`](SECURITY.md) whom a node trusts.
 - To change Ahjo itself, build it as
-  [Build from source](#build-from-source) says and run what CI runs before
-  you open a pull request: `cargo fmt --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings` and
-  `cargo nextest run --workspace`, which needs tmux and
-  [cargo-nextest](https://nexte.st). [`skills/change-ahjo`](skills/change-ahjo/SKILL.md)
+  [Build from source](#build-from-source) says and check it as
+  [CONTRIBUTING.md](CONTRIBUTING.md#making-a-change) says. [`skills/change-ahjo`](skills/change-ahjo/SKILL.md)
   says where each kind of change lives, but its paths, worktrees and `heavy`
   are the author's own machine's: leave those steps out.
 
