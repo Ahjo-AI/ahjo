@@ -23,7 +23,7 @@ and make reversible design choices within the agreed intent yourself.
 
 ## Delivery
 
-Verify what changed. Read prose in context. For code, run the relevant
-checks in the change skill. Investigate failures, including flakes. Fix
+Verify what changed. Read prose in context. Code lands when its branch's CI
+is green. Investigate failures, including flakes. Fix
 a broken main forward. Tell affected owners when a contract or Kit
 interface they use changes.

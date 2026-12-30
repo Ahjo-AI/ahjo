@@ -43,6 +43,15 @@ retries = 0
 # but for those above.
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# What skills/change-ahjo/check runs: not the source guards, nor the slow tests,
+# which are CI's.
+[profile.check]
+default-filter = """
+not (package(ahjo) and binary(/^(layout|areas|mcp|mcp_quality|install)$/))
+and not (package(ahjo-brain-engine) and test(/killed_at_any_step|killed_too|killed_again|edit_after_a_kill|edit_at_any_step|second_recovery/))
+and not (package(brain) and test(/a_large_brain|mixed::/))
+"""
+
 [profile.ci]
 fail-fast = false
 failure-output = "immediate-final"

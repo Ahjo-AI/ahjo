@@ -43,27 +43,26 @@ git -C /srv/ahjo fetch origin
 git -C /srv/ahjo worktree add /srv/ahjo-worktrees/<name> -b <name> origin/main
 ```
 
-Choose checks for what can break.
+Then, for everything but top-level prose:
 
-- **Top-level prose only** (the files in `.github/workflows/ci.yml` under
-  `paths-ignore`): read the result in context, verify claims, links and
-  terminology, and run `git diff --check`. No application build or CI.
-  Decisions about meaning still belong to Perttu.
-- **Other changes**: exercise the affected behaviour. Check a script with
-  representative inputs. For changes to the glossary, documentation with
-  tested examples or skills, run the guards that read them.
-- **Code**: run `skills/change-ahjo/check <crate>...` for the changed
-  crates. For a shared Kit change include `--apps` before the crate names.
-  This runs formatting, source guards, Clippy and the selected tests.
-  Alternatively use branch CI. Mixed changes need all applicable checks.
-  When a check catches a mistake, fix the cause and repeat what the fix
-  could affect. Investigate flakes before trying again.
+1. Edit. `skills/change-ahjo/check <crate>...` tells you quickly whether the
+   crates you changed hold: format, Clippy and their ordinary tests, up to the
+   first failure. It may wait for room: run it as a background job.
+2. Commit, `cargo fmt --check` and push your branch. Its CI runs everything,
+   in about 8 minutes, and must be green before you land. Find the run with
+   `gh run list -R Ahjo-AI/ahjo --branch <name>` and wait with
+   `gh run watch -R Ahjo-AI/ahjo <id> --exit-status --interval 60`.
+3. When it is red, fix the cause and push again. Investigate flakes before
+   trying again.
 
-For individual builds and tests use `heavy run --memory <GiB> --` with
-the environment from `check` (9 GiB for apps, 4 otherwise). For branch
-CI run `cargo fmt --check`, push your branch and find the run with
-`gh run list -R Ahjo-AI/ahjo --branch <name>`. Watch with
-`gh run watch -R Ahjo-AI/ahjo <id> --exit-status --interval 60`.
+Also run what you changed: a script with representative inputs, a screen as
+in See it on screen. For a build or test of your own use
+`heavy run --memory <GiB> --` with the environment from `check` (9 GiB for
+apps, 4 otherwise).
+
+Top-level prose (the files in `.github/workflows/ci.yml` under `paths-ignore`)
+needs no build or CI: read it in context, verify claims, links and terminology,
+and run `git diff --check`. Decisions about meaning belong to Perttu.
 
 ## Land
 
@@ -78,7 +77,7 @@ First write in your commit messages, each on one line that starts with the word:
   the version of Host's ledger changes. Nothing is installed until the lead
   does it.
 
-When the relevant checks pass:
+When CI is green:
 
 ```sh
 git fetch origin && git rebase origin/main && skills/change-ahjo/land
@@ -89,8 +88,8 @@ deploys and for running relay runs. Sessions live on. You get a message only
 when something failed or waits for the lead: find the cause and land a fix, or pass a
 `By-hand` message to the lead.
 
-For changes that trigger CI, check the run (`gh run list -R Ahjo-AI/ahjo`).
-Afterwards remove what you made:
+If the rebase brought in other commits, check main's run too
+(`gh run list -R Ahjo-AI/ahjo --branch main`). Afterwards remove what you made:
 `git -C /srv/ahjo worktree remove /srv/ahjo-worktrees/<name>` and
 `git -C /srv/ahjo branch -d <name>`. If you pushed the branch to GitHub,
 delete it there once your change is on main, even if the rebase gave the
