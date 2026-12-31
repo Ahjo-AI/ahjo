@@ -40,6 +40,13 @@ before sending it again.
 finished, with its last report. Read `effort_policy` in
 `ahjo agent list --json` before choosing an effort.
 
+## Thinking with an agent
+
+When you need someone to think with, talk to them as you would to Perttu. Say
+where you are, what is bothering you and where you might be wrong, and let
+their answer change the question. Check what they raise, then go back to them.
+Give tasks to your own subagents.
+
 ## Who is speaking
 
 When you send another agent a message or a brief from your tmux pane, Ahjo puts
