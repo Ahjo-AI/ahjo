@@ -46,7 +46,7 @@ mod vectors;
 mod watch;
 mod writes;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -78,7 +78,7 @@ pub use relation::Relation;
 use remote::Remote;
 pub use remote::Unpushed;
 pub use said::{Said, Whose};
-pub use search::{Found, Partial, Results, Search};
+pub use search::{Covered, Found, Partial, Results, Search};
 pub use signs::{Sign, SignKind, Signs};
 pub use sources::Unread;
 pub use tend::{Left, Moved, Tended, Way};
@@ -460,6 +460,14 @@ impl Brain {
                 return Err(Error::new("bad_request", message));
             }
         }
+        if let Some(name) = (asked.about.iter()).find(|name| {
+            name.is_empty() || !view.moment.pages.iter().any(|page| page.goes_by(name))
+        }) {
+            let message = format!(
+                "no page goes by {name:?}: `brain search --about` lists the names there are"
+            );
+            return Err(Error::new("bad_request", message));
+        }
         let _busy = Busy;
         let found = view.search(&self.folder.root, asked, self.meaning.as_ref());
         found.map_err(|failed| self.follower.told(&view.db, failed))
@@ -736,6 +744,80 @@ impl Brain {
             .collect())
     }
 
+    /// The names a search can be narrowed by, each once with how many pages
+    /// go by it, the most first: the facets, then the folders of each
+    /// collection, then the origins that are neither. A search takes a day or
+    /// a sentence too, which are not listed.
+    pub fn names(&self) -> Result<Vec<Names>, Error> {
+        let _busy = Busy;
+        let now = self.folder.now()?;
+        let held = || now.pages.iter().filter(|page| !page.is_archived);
+        let keeps_records = |name: &str| {
+            (now.policy.collections.as_ref())
+                .and_then(|all| all.get(name))
+                .is_some_and(|collection| collection.records)
+        };
+        // A folder counts to the collection that has it nearest to its top, and
+        // to one that only keeps records where no other has it as near.
+        let mut folders: BTreeMap<String, (usize, bool, &str)> = BTreeMap::new();
+        let mut facets = BTreeSet::new();
+        let mut origins = BTreeSet::new();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for page in held() {
+            let mut own = BTreeSet::new();
+            for (depth, name) in page.folders().enumerate() {
+                let of = page.collection.as_str();
+                let place = (depth, keeps_records(of), of);
+                let name = name.to_lowercase();
+                (folders.entry(name.clone()))
+                    .and_modify(|first| *first = place.min(*first))
+                    .or_insert(place);
+                own.insert(name);
+            }
+            for facet in &page.facets {
+                facets.insert(facet.to_lowercase());
+                own.insert(facet.to_lowercase());
+            }
+            if !page.origin.is_empty() {
+                origins.insert(page.origin.to_lowercase());
+                own.insert(page.origin.to_lowercase());
+            }
+            for name in own {
+                *counts.entry(name).or_default() += 1;
+            }
+        }
+        // A day and a sentence say where a page came from and name no subject.
+        let is_name = |name: &String| {
+            name.starts_with(|first: char| first.is_alphabetic()) && !name.contains(' ')
+                || facets.contains(name)
+        };
+        folders.retain(|name, _| is_name(name));
+        origins
+            .retain(|name| is_name(name) && !facets.contains(name) && !folders.contains_key(name));
+        let mut groups = vec![("facets".to_owned(), facets.iter().cloned().collect())];
+        for collection in collections(&now) {
+            let of_it = (folders.iter())
+                .filter(|(name, (.., of))| *of == collection && !facets.contains(*name))
+                .map(|(name, _)| name.clone())
+                .collect();
+            groups.push((collection.to_owned(), of_it));
+        }
+        groups.push((
+            "origins".to_owned(),
+            origins.into_iter().collect::<Vec<_>>(),
+        ));
+        Ok((groups.into_iter())
+            .filter(|(_, names)| !names.is_empty())
+            .map(|(group, names)| {
+                let mut names: Vec<(String, usize)> = (names.into_iter())
+                    .map(|name| (name.clone(), counts.get(&name).copied().unwrap_or_default()))
+                    .collect();
+                names.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                (group, names)
+            })
+            .collect())
+    }
+
     /// The pages that are on the map, by path, of one `facet` if one is
     /// named; and the facets the brain lists, or its pages have where it lists
     /// none.
@@ -828,6 +910,9 @@ fn collections(now: &Moment) -> BTreeSet<&str> {
     known.remove("");
     known
 }
+
+/// What a group of names is of, and each name with how many pages go by it.
+pub type Names = (String, Vec<(String, usize)>);
 
 /// The pages that are on the map.
 fn mapped(now: &Moment) -> impl Iterator<Item = &Arc<Page>> {

@@ -51,8 +51,8 @@ use ahjo_brain_contract::pages::{
     AGENT_FAILED, BASE_REQUIRED, BrainStatus, COMMIT_UNCLEAR, ChangeList, ChangesListed, DayList,
     EDIT_UNCLEAR, EntitiesListed, EntitiesShown, EntityList, EntityShow, FiledList, FiledListed,
     GIT_BUSY, JUDGED_UNREADABLE, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES,
-    NO_AGENT, PAGE_CHANGED, PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit,
-    PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync,
+    NO_AGENT, NameList, PAGE_CHANGED, PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete,
+    PageEdit, PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync,
     PageVersionShow, PageVersionShown, PageVersions, PageWrite, PageWritten, PagesChecked,
     PagesCommitted, PagesPulled, QuestionAnswered, QuestionAsk, RelationList, RelationsListed,
     SECTION_UNCLEAR, STAGED_OTHERWISE, Settling, SignJudge, SignList, SourceAdd, SpanShow,
@@ -189,6 +189,7 @@ impl Area for Server {
                 let changed_on = changed_on(brain, &results.found);
                 Ok(wire::found(results, changed_on))
             }),
+            self.reads(|brain, _: NameList| Ok(wire::names(brain.names()?))),
             self.asks(|asked: QuestionAsk| asked.question),
             self.reads(|brain, asked: PageSync| {
                 Ok(wire::synced(brain.since(&wire::mark(asked.after))?))

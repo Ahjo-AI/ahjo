@@ -5,8 +5,8 @@ use std::sync::Arc;
 use ahjo_brain_contract::pages as wire;
 use ahjo_brain_engine::{
     Brain, Changed, Changes, Commit, Days, Direction, Entity, Filed, Finding, Kept, Link, Mark,
-    New, NotReady, Page, Partial, Recent, Results, Search, Section, Shown, Sign, SignKind, Span,
-    Spanned, Step, Stopped, Then, Unpushed, Version, Whose, Worked, Written, signer,
+    Names, New, NotReady, Page, Partial, Recent, Results, Search, Section, Shown, Sign, SignKind,
+    Span, Spanned, Step, Stopped, Then, Unpushed, Version, Whose, Worked, Written, signer,
 };
 use ahjo_core::Error;
 use ahjo_node_kit::mcp::is_chat_name;
@@ -172,6 +172,7 @@ pub fn search(asked: wire::PageSearch) -> Search {
         words: asked.words,
         kind: asked.kind,
         facet: asked.facet,
+        about: asked.about,
         collection: asked.collection,
         is_archive: asked.expired,
         limit: asked.limit,
@@ -211,6 +212,22 @@ pub fn found(results: Results, changed_on: Vec<Option<String>>) -> wire::PagesFo
                 text,
             }
         }),
+        covered: results.covered.map(|covered| wire::Covered {
+            pages: covered.pages,
+            of: covered.of,
+            outside: covered.outside,
+        }),
+    }
+}
+
+pub fn names(groups: Vec<Names>) -> wire::NamesListed {
+    let counted = |(name, pages)| wire::CountedName { name, pages };
+    let group = |(of, names): (_, Vec<_>)| wire::NameGroup {
+        of,
+        names: names.into_iter().map(counted).collect(),
+    };
+    wire::NamesListed {
+        groups: groups.into_iter().map(group).collect(),
     }
 }
 

@@ -914,10 +914,12 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
         unmended,
         partial,
         not_by_meaning,
+        covered: _,
     } = brain.search(&Asked {
         words: asked.query,
         kind: asked.kind,
         facet: asked.facet,
+        about: Vec::new(),
         collection,
         is_archive: false,
         limit: Some(start + limit + 1),

@@ -2,9 +2,9 @@
 
 use ahjo_brain_contract::pages::{
     Became, BrainStatus, Citation, Direction, EntityShown, Finding, FoundPage, KeptCleared,
-    KeptFiles, PageLine, PageShown, PageVersions, PageWritten, PagesChecked, PagesCommitted,
-    PagesFound, PagesPulled, QuestionAnswered, RelationsListed, SignsListed, SpanShown, SpanSummed,
-    Statement, TendingShown, UnsupportedClaim, Whose,
+    KeptFiles, NameGroup, NamesListed, PageLine, PageShown, PageVersions, PageWritten,
+    PagesChecked, PagesCommitted, PagesFound, PagesPulled, QuestionAnswered, RelationsListed,
+    SignsListed, SpanShown, SpanSummed, Statement, TendingShown, UnsupportedClaim, Whose,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -183,9 +183,34 @@ fn recorded(source: &Citation) -> String {
     }
 }
 
-/// What there is to say of a search besides the pages it found.
-pub fn of_search(asked: &str, found: &PagesFound) -> Vec<String> {
+/// A line for each group, as it is read to choose a name from.
+pub fn names(listed: &NamesListed) -> String {
+    let line = |group: &NameGroup| {
+        let names = (group.names.iter()).map(|one| format!("{} {}", one.name, one.pages));
+        format!("{}: {}", group.of, names.collect::<Vec<_>>().join(", "))
+    };
+    (listed.groups.iter().map(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What there is to say of a search besides the pages it found; `about` are
+/// the names that it was narrowed by.
+pub fn of_search(asked: &str, about: &[String], found: &PagesFound) -> Vec<String> {
     let mut notes = Vec::new();
+    if let Some(covered) = &found.covered {
+        notes.push(format!(
+            "Searched only the {} of {} pages that go by {} (folder, origin or facet). \
+             Leave out --about to search them all.",
+            covered.pages,
+            covered.of,
+            about.join(" and ")
+        ));
+        if !covered.outside.is_empty() {
+            let outside = covered.outside.join(", ");
+            notes.push(format!("Close matches outside it: {outside}."));
+        }
+    }
     if let Some(partial) = &found.partial {
         let why = match partial.was_damaged {
             true => "The search index was damaged and is being made again",

@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use corpus::{BAD, GOOD, POLICY};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// How long a step may take on a busy machine.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -975,6 +975,76 @@ fn a_search_finds_pages_and_says_how_well() {
         )
     );
     holds(&err, &["Nothing matches"]);
+}
+
+#[test]
+fn a_search_can_be_narrowed_to_what_goes_by_a_name() {
+    let lesson =
+        "---\nkind: note\nfacets: [design]\norigin: raft\n---\n# Knots\n\nThe rope holds.\n";
+    let (home, _serving) = filled(&[
+        (
+            "projects/raft/project-raft.md",
+            "# Plan\n\nThe rope is hemp.\n",
+        ),
+        (
+            "evidence/raft/2031-02-03/r1.md",
+            "# Which rope\n\nHemp rope.\n",
+        ),
+        ("knowledge/crew/knots.md", lesson),
+        (
+            "knowledge/crew/raft-trip.md",
+            "# Trip\n\nThe raft had rope.\n",
+        ),
+        ("self/rope.md", "# Rope\n\nA rope for the swing.\n"),
+    ]);
+    let slugs = |args: &[&str]| -> Vec<String> {
+        let found = home.json(&[&["search", "rope"], args].concat());
+        let mut slugs: Vec<String> = (found["found"].as_array().unwrap().iter())
+            .map(|found| found["page"]["slug"].as_str().unwrap().to_owned())
+            .collect();
+        slugs.sort();
+        slugs
+    };
+    assert_eq!(
+        slugs(&[]),
+        ["knots", "project-raft", "r1", "raft-trip", "rope"]
+    );
+    // By folder, by origin, and not by what the text speaks of.
+    assert_eq!(slugs(&["--about", "raft"]), ["knots", "project-raft", "r1"]);
+    assert_eq!(slugs(&["--about", "Raft"]).len(), 3);
+    // Each name narrows further.
+    assert_eq!(slugs(&["--about", "raft", "--about", "design"]), ["knots"]);
+    assert_eq!(slugs(&["--about", "raft", "--projects"]), ["project-raft"]);
+
+    // It says what it went through, also where nothing is found.
+    let told = "Searched only the 3 of 5 pages that go by raft (folder, origin or facet). \
+                Leave out --about to search them all.\n";
+    let (out, _, _) = home.run(&["search", "rope", "--about", "raft"]);
+    assert!(out.starts_with(told), "{out}");
+    // And names what is close but filed elsewhere.
+    holds(&out, &["Close matches outside it: rope.\n"]);
+    // What a limit cuts off is not outside.
+    let found = home.json(&["search", "rope", "--about", "raft", "--limit", "1"]);
+    assert_eq!(found["covered"]["outside"], json!(["rope"]));
+    let (_, err, _) = home.run(&["search", "qqqqqqqq", "--about", "raft", "--brief"]);
+    assert!(err.starts_with(told), "{err}");
+    let (out, err, _) = home.run(&["search", "rope", "--brief"]);
+    assert!(!(out + &err).contains("Searched only"));
+
+    // The names there are, each once, where it is nearest to the top; no days.
+    assert_eq!(
+        home.brain(&["search", "--about"]),
+        "facets: design 1\nknowledge: crew 2\nprojects: raft 3\n"
+    );
+    let (_, err, code) = home.run(&["search", "rope", "--about", "rfat"]);
+    assert_eq!(code, 2);
+    holds(
+        &err,
+        &["no page goes by \"rfat\": `brain search --about` lists the names there are"],
+    );
+    let (_, err, code) = home.run(&["search", "rope", "--about"]);
+    assert_eq!(code, 2);
+    holds(&err, &["`brain search --about` lists the names"]);
 }
 
 #[test]

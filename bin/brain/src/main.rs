@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use ahjo_brain_contract::pages::{
-    DaySpan, Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow,
+    DaySpan, Direction, EntityList, EntityShow, MapShow, NameList, PageCheck, PageSearch, PageShow,
     QuestionAsk, RelationList, SpanShow, SpanSumUp, UNKNOWN_PAGE,
 };
 use ahjo_brain_server::{LISTING, Places, repair};
@@ -29,15 +29,19 @@ const USAGE: &str = "brain: read what is known, and write it down.
 
 usage:
   brain map [FACET]                       the pages by facet, with their summaries
-  brain search WORDS [--COLLECTION|--expired] [--kind KIND] [--facet FACET] [--limit N] [--brief]
-                                          the pages that hold the words, best first; in one
+  brain search WORDS [--COLLECTION|--expired] [--kind KIND] [--facet FACET] [--about NAME]...
+               [--limit N] [--brief]      the pages that hold the words, best first; in one
                                           folder at the top, such as --notes, or in the archive;
+                                          --about: only those that go by NAME, a project, subject,
+                                          facet or origin, and by each one given; the answer says how
+                                          many that is
                                           Among hits, exact page names follow numbered records.
                                           A question, or words that no page matches closely, also
                                           finds pages by meaning, shown as weak.
                                           With only weak leads, text shortens entries after the third.
                                           --brief: a line each, with the section that matches and its
                                           words, if one does; what else is said on error output
+  brain search --about                    the names there are, with how many pages go by each
   brain show PAGE [--section NAME]        a page, what it names and what names it; or only the section
                                           that brain search named, and how much of the page that is
   brain ask QUESTION                      the answer from the pages, each claim with the words of the
@@ -445,6 +449,7 @@ async fn search(words: &[String]) -> Result<ExitCode, Failed> {
         "--in=",
         "--kind=",
         "--facet=",
+        "--about=",
         "--limit=",
         "--expired",
         "--all",
@@ -461,12 +466,28 @@ async fn search(words: &[String]) -> Result<ExitCode, Failed> {
             _ => word.clone(),
         })
         .collect();
+    if words.iter().any(|word| word == "--about")
+        && words
+            .iter()
+            .all(|word| word == "--about" || word == "--json")
+    {
+        let args = Args::read(&words, &[&["--about"], COMMON], 0..=0, "")?;
+        let names = meant(None)?.call(&NameList {}).await?;
+        print(&args, &names, show::names(&names))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let args = Args::read(
         &words,
         &[FLAGS, COMMON],
         1..=usize::MAX,
         "name what to find",
-    )?;
+    )
+    .map_err(|bad| match bad.0.as_str() {
+        "--about needs a value" => {
+            BadWords(format!("{}: `brain search --about` lists the names", bad.0))
+        }
+        _ => bad,
+    })?;
     let limit = (args.number("--limit")?)
         .map(|limit| usize::try_from(limit).map_err(|_| Failed::usage("--limit is from 1 to 100")))
         .transpose()?;
@@ -481,16 +502,22 @@ async fn search(words: &[String]) -> Result<ExitCode, Failed> {
         words: asked.clone(),
         kind: own("--kind"),
         facet: own("--facet"),
+        about: args.values("--about").map(str::to_owned).collect(),
         collection: own("--in"),
         expired: args.has("--expired"),
         limit,
     };
     let brain = meant(None)?;
     let found = brain.call(&request).await?;
+    if !request.about.is_empty() && found.covered.is_none() {
+        return Err(Failed::usage(
+            "this brain's server is older and searches everything: leave out --about",
+        ));
+    }
     let top: Vec<&str> = (found.found.iter().take(3))
         .map(|one| one.page.slug.as_str())
         .collect();
-    let what = json!({
+    let mut what = json!({
         "cmd": "search",
         "query": asked,
         "collection": if request.expired { Some("expired") } else { request.collection.as_deref() },
@@ -498,8 +525,11 @@ async fn search(words: &[String]) -> Result<ExitCode, Failed> {
         "has_match": found.has_match,
         "top": top,
     });
+    if !request.about.is_empty() {
+        what["about"] = json!(request.about);
+    }
     used::tell(&brain, what);
-    let mut notes = show::of_search(&asked, &found);
+    let mut notes = show::of_search(&asked, &request.about, &found);
     let shorten =
         !found.has_match && limit.is_none() && !args.has("--json") && found.found.len() > 3;
     if shorten {

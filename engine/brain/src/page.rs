@@ -56,6 +56,21 @@ pub struct Page {
 }
 
 impl Page {
+    /// The folders it is in, below the one at the top.
+    pub(crate) fn folders(&self) -> impl Iterator<Item = &str> {
+        let (folder, _) = self.path.rsplit_once('/').unwrap_or_default();
+        folder.split('/').skip(1)
+    }
+
+    /// Whether `name` is one of its folders below the top, its origin or one
+    /// of its facets. Its text may speak of `name` all the same.
+    pub fn goes_by(&self, name: &str) -> bool {
+        (self.folders())
+            .chain([self.origin.as_str()])
+            .chain(self.facets.iter().map(String::as_str))
+            .any(|own| own.eq_ignore_ascii_case(name))
+    }
+
     /// Whether its file could be read.
     pub(crate) fn is_read(&self) -> bool {
         self.fault.is_none()

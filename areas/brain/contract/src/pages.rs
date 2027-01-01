@@ -73,6 +73,10 @@ pub struct PageSearch {
     /// Only the pages of this facet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facet: Option<String>,
+    /// Only pages that go by every one of these names, each a project, a
+    /// subject or another folder below the top, an origin or a facet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub about: Vec<String>,
     /// Only pages in this folder at the top of the brain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection: Option<String>,
@@ -84,6 +88,11 @@ pub struct PageSearch {
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<usize>,
 }
+
+/// List the names a search can be narrowed by: facets, projects, subjects and
+/// other folders, and origins.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct NameList {}
 
 /// Answer a question from the pages, each claim with the words it rests on,
 /// or say that the brain does not hold it. The user's own coding agent on the
@@ -547,6 +556,39 @@ pub struct PagesFound {
     /// only some pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_by_meaning: Option<NotByMeaning>,
+    /// How much was searched, where it was narrowed by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered: Option<Covered>,
+}
+
+/// The pages that a search narrowed by name went through, of those that it
+/// would have without the names.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Covered {
+    pub pages: usize,
+    pub of: usize,
+    /// The slugs of the closest matches among the others.
+    pub outside: Vec<String>,
+}
+
+/// The names a search can be narrowed by.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct NamesListed {
+    pub groups: Vec<NameGroup>,
+}
+
+/// Facets, the folders of one collection, or origins that are neither.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct NameGroup {
+    pub of: String,
+    /// The one with the most pages first.
+    pub names: Vec<CountedName>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct CountedName {
+    pub name: String,
+    pub pages: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1330,6 +1372,7 @@ ahjo_core::typed_commands! {
     names NAMES;
     PageShow => "page_show", PageShown;
     PageSearch => "page_search", PagesFound;
+    NameList => "name_list", NamesListed;
     QuestionAsk => "question_ask", QuestionAnswered, timeout ASKING;
     PageSync => "page_sync", PagesSynced, timeout CHECKING;
     RelationList => "relation_list", RelationsListed;

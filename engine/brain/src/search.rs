@@ -29,6 +29,8 @@ const MOST_WORDS: usize = 64;
 /// A section is shorter than its page, so the same words score more in it.
 const SECTION_WEIGHT: f64 = 0.45;
 const LIMIT: usize = 12;
+/// How many close matches a narrowed search names of those it left out.
+const OUTSIDE: usize = 3;
 
 /// What to find.
 #[derive(Clone, Debug, Default)]
@@ -36,6 +38,8 @@ pub struct Search {
     pub words: String,
     pub kind: Option<String>,
     pub facet: Option<String>,
+    /// Only pages that go by every one of these names: see [`Page::goes_by`].
+    pub about: Vec<String>,
     /// Only pages in this folder at the top.
     pub collection: Option<String>,
     /// Pages that no longer hold, and no others.
@@ -66,6 +70,19 @@ pub struct Results {
     /// Why a search that goes by meaning went by its words alone, or by the
     /// meaning of some pages only.
     pub not_by_meaning: Option<NotReady>,
+    /// How much was searched, where the search was narrowed by name.
+    pub covered: Option<Covered>,
+}
+
+/// The pages that a narrowed search went through, of those that it would
+/// have without the names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Covered {
+    pub pages: usize,
+    pub of: usize,
+    /// The slugs of the closest matches among the others: a page on the
+    /// subject may be filed elsewhere.
+    pub outside: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -147,17 +164,37 @@ impl View {
             partial: self.partial.clone(),
             ..Results::default()
         };
-        if terms.is_empty() {
-            return Ok(answer);
-        }
         let day = today();
-        let is_asked = |page: &Page| {
+        let is_about = |page: &Page| asked.about.iter().all(|name| page.goes_by(name));
+        let is_held = |page: &Page| {
             page.is_archived == asked.is_archive
                 && (asked.is_archive || page.expires.as_ref().is_none_or(|until| *until >= day))
                 && (asked.kind.as_ref()).is_none_or(|kind| *kind == page.kind)
                 && (asked.facet.as_ref()).is_none_or(|facet| page.facets.contains(facet))
                 && (asked.collection.as_ref()).is_none_or(|name| *name == page.collection)
         };
+        let is_asked = |page: &Page| is_held(page) && is_about(page);
+        if !asked.about.is_empty() {
+            let mut covered = Covered::default();
+            for page in self.moment.pages.iter().filter(|page| is_held(page)) {
+                covered.of += 1;
+                covered.pages += usize::from(is_about(page));
+            }
+            let everywhere = Search {
+                about: Vec::new(),
+                limit: None,
+                ..asked.clone()
+            };
+            covered.outside = (self.search(root, &everywhere, meaning)?.found.iter())
+                .filter(|found| !found.is_weak && !is_about(&found.page))
+                .map(|found| found.page.slug.clone())
+                .take(OUTSIDE)
+                .collect();
+            answer.covered = Some(covered);
+        }
+        if terms.is_empty() {
+            return Ok(answer);
+        }
         let lifted: Vec<Lifted> = (policy.lifts.iter())
             .map(|lift| Lifted {
                 lift,
