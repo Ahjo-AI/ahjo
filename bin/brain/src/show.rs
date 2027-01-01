@@ -239,10 +239,20 @@ pub fn found(one: &FoundPage, is_brief: bool, title_only: bool) -> String {
         } else {
             said
         };
+        // A long page's summary seldom says what the part that matches does.
+        let part = match &one.section {
+            Some(section) if !title_only => {
+                let excerpt = one.excerpt.replace(['»', '«'], "");
+                let heading = format!("## {section}");
+                let words = excerpt.strip_prefix(&heading).unwrap_or(&excerpt);
+                format!(" | section \"{section}\": {}", words.trim_start())
+            }
+            _ => String::new(),
+        };
         let weak = if one.is_weak { "(weak) " } else { "" };
         let replaced = replaced.map_or_else(String::new, |replaced| format!(" ({replaced})"));
         let changed = changed.map_or_else(String::new, |day| format!(" (changed {day})"));
-        return format!("{slug}  [{kind}]  {path}  {weak}{said}{until}{replaced}{changed}");
+        return format!("{slug}  [{kind}]  {path}  {weak}{said}{part}{until}{replaced}{changed}");
     }
     let match_ = if one.is_weak { "Weak match" } else { "Match" };
     let mut lines = vec![format!("{slug}  [{kind}]  {said}{until}"), path.clone()];

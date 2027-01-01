@@ -36,7 +36,8 @@ usage:
                                           A question, or words that no page matches closely, also
                                           finds pages by meaning, shown as weak.
                                           With only weak leads, text shortens entries after the third.
-                                          --brief: a line each, and what else is said on error output
+                                          --brief: a line each, with the section that matches and its
+                                          words, if one does; what else is said on error output
   brain show PAGE [--section NAME]        a page, what it names and what names it; or only the section
                                           that brain search named, and how much of the page that is
   brain ask QUESTION                      the answer from the pages, each claim with the words of the

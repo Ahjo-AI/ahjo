@@ -853,7 +853,11 @@ fn a_section_that_a_search_named_is_shown_alone() {
     );
     holds(
         &home.brain(&["search", "dog", "watch", "--brief"]),
-        &[" (changed 2031-02-03)\n"],
+        &[
+            " | section \"At night\": ",
+            "stand the dog watch.",
+            " (changed 2031-02-03)\n",
+        ],
     );
     let shown = home.brain(&["show", "watch", "--section", "At night"]);
     let of = text.chars().count();
@@ -965,7 +969,8 @@ fn a_search_finds_pages_and_says_how_well() {
     assert_eq!(
         (out.as_str(), code),
         (
-            "watch  [note]  knowledge/crew/watch.md  (weak) Who wakes whom (until 2099-01-01)\n",
+            "watch  [note]  knowledge/crew/watch.md  (weak) Who wakes whom | section \"Under way\": \
+             Allow for drift. (until 2099-01-01)\n",
             0
         )
     );
@@ -1298,4 +1303,35 @@ fn a_miss_keeps_every_lead_and_says_how_to_read_the_details() {
         home.brain(&["search", "mast", "--brief"]).lines().count(),
         4
     );
+}
+
+#[test]
+fn a_lead_by_its_title_alone_names_no_section() {
+    let text = format!(
+        "# Spars\n\n{}\n## Deck\n\nThe mast stands.\n",
+        "The river was calm all day.\n".repeat(300)
+    );
+    // A word that every section holds would tell none from its page.
+    let other = "# Keel\n\n## Below\n\nIt is oak, and it is wet.\n";
+    let (home, _serving) = filled(&[
+        ("self/one.md", &text),
+        ("self/two.md", &text),
+        ("self/three.md", &text),
+        ("self/four.md", &text),
+        ("self/five.md", other),
+        ("self/six.md", other),
+        ("self/seven.md", other),
+        ("self/eight.md", other),
+    ]);
+    let (out, _, code) = home.run(&["search", "mast qqqqqqqq zzzzzzzz", "--brief"]);
+    assert_eq!(code, 0);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 4, "{out}");
+    for line in &lines[..3] {
+        assert!(
+            line.ends_with("| section \"Deck\": The mast stands."),
+            "{out}"
+        );
+    }
+    assert!(lines[3].ends_with("  (weak) Spars"), "{out}");
 }
