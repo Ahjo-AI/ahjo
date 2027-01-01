@@ -3,7 +3,7 @@
 A world is what Ahjo Desk wears around one project's asks: its colours, its
 faces and six pictures. The large one, the stage, fills the room where the
 pictures go when an ask has none, and it moves. It is made of two painted
-layers that code lights and moves (desk AH195, 2026-12-23). Perttu picks a
+layers that code lights and moves (desk AH195, 2026-12-23). The user picks a
 world's look; the steps below bring them something to pick from.
 
 Everything here is made without the graphics card. A picture takes one to
@@ -13,7 +13,7 @@ two minutes, and pictures are made side by side.
 
 1. **Say what the place is**, in one line from the project's own words and
    work: Korpi is the woods with Ahti, Totem the shaman with magical stones.
-   Give it a hero and a moment of its story: every world Perttu has kept has
+   Give it a hero and a moment of its story: every world the user has kept has
    both, and three neutral places (a shed, a bridge, a house) all came back.
    Name its one light (the low sun, an ember, a sign waking in a stone): it
    lights the painting and becomes the colour of action and focus. Look at the
@@ -33,8 +33,8 @@ two minutes, and pictures are made side by side.
    below. Put the takes beside the stages of the worlds there are, in one
    picture, and keep one only if it holds up there, as `<dir>/stage.png`. This picture is
    the bar for everything after it: change it now, not after the split.
-   For a project's first world, ask Perttu here, with two or three large
-   pictures alone. Split and paint the rest only for the one he picks: a full
+   For a project's first world, ask the user here, with two or three large
+   pictures alone. Split and paint the rest only for the one they pick: a full
    set is seven pictures more. `paint` makes them with Grok, and only the
    foreground with Codex (gpt-6.1-terra), from the weekly allowance its reviews
    share: Grok makes no see-through picture.

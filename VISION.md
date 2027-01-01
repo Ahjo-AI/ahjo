@@ -1,6 +1,6 @@
 # Ahjo
 
-**Ahjo is an exceptional place for agents to work and for Perttu to work with
+**Ahjo is an exceptional place for agents to work and for the user to work with
 them.**
 
 Ahjo has two customers. An agent needs to understand the situation, act on it and
