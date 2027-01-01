@@ -70,7 +70,7 @@ Everything the app does, an agent can do with `ahjo <noun> <verb>`, such as
 `ahjo help` lists the node's commands, `ahjo <noun>` lists that noun's verbs,
 and `--json` answers in JSON. The same commands are MCP tools. `ahjo mcp`
 serves them over stdio, and the node serves them over HTTP at `/mcp/<area>`,
-one per area. The skill in [`skills/ahjo`](skills/ahjo/SKILL.md) teaches an
+one per area. The skill in [`skills/ahjo-swarm`](skills/ahjo-swarm/SKILL.md) teaches an
 agent to use them.
 
 ## <img src="bin/ahjo-brain/assets/icon/ahjo-brain-256.png" width="32" alt=""> Ahjo Brain
@@ -325,7 +325,7 @@ If you are reading this for someone, start with
 [docs/setup-with-an-agent.md](docs/setup-with-an-agent.md), and ask them
 before you install anything. Then:
 
-- [`skills/ahjo`](skills/ahjo/SKILL.md) teaches you to drive Ahjo with the
+- [`skills/ahjo-swarm`](skills/ahjo-swarm/SKILL.md) teaches you to drive Ahjo with the
   `ahjo` command.
 - [`VISION.md`](VISION.md) says what Swarm is for,
   [`ARCHITECTURE.md`](ARCHITECTURE.md) how it is built,

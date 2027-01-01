@@ -23,7 +23,7 @@ Skip the mechanical rules in a review. Automatic checks already cover them:
   hand-built scroll areas, popups, layers and outside presses, and type
   sizes, corners and colours written as literal numbers. `areas.rs` checks
   command registration, verbs, retired words in command and schema names,
-  that `ahjo help --all` lists every command and the `ahjo` skill's examples
+  that `ahjo help --all` lists every command and the `ahjo-swarm` skill's examples
   are command lines the CLI takes. `mcp_quality.rs` checks that the MCP's tool lists, the
   brain's tools included, grow no more than its slack past the recorded size, and that a search in an
   agent's own words still finds the right tool.
@@ -108,7 +108,7 @@ We make code that works for the current vision of the product. We do not
 maintain backwards compatibility and we do not guard against hypothetical risks
 that cannot materialize today. Leave no shim, alias or dead path behind.
 
-Why: schema 6 left the `ahjo` skill still teaching schema 5 (ahjo-b7q,
+Why: schema 6 left the `ahjo-swarm` skill still teaching schema 5 (ahjo-b7q,
 1b3c2eb1).
 
 ## What tests are for

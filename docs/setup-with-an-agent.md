@@ -216,13 +216,13 @@ there ([other-machines.md](other-machines.md)).
    lists the node's commands. Every command goes to the node from the
    install, so no `--node` is needed. Inside Codex's sandbox, `ahjo` fails
    until step 1 of **Make this machine a node** allows it.
-4. **Teach the harness.** `skills/ahjo` in this repository is the skill that
+4. **Teach the harness.** `skills/ahjo-swarm` in this repository is the skill that
    teaches an agent to drive Ahjo: a folder holding `SKILL.md` and
    `references/`. Take it from the node's commit, because a newer skill may
    name commands the node does not have yet. Download
    `https://github.com/Ahjo-AI/ahjo/archive/<commit>.zip` and expand it.
    Its one top folder is `ahjo-<full commit>`, and the skill is
-   `skills/ahjo` inside it. If GitHub has no such commit, ask the user.
+   `skills/ahjo-swarm` inside it. If GitHub has no such commit, ask the user.
    Ask the user which harnesses they use on this machine. Then copy the
    `ahjo` folder whole into each one's skills folder, so that `SKILL.md`
    ends up at `<skills folder>/ahjo/SKILL.md`. For Claude Code that folder
@@ -281,7 +281,7 @@ there ([other-machines.md](other-machines.md)).
    `harness` noun. These
    rules guard an honest agent against text it read; they are not a
    boundary, since an agent with a shell can reach the node another way.
-   The `ahjo` skill says the same to the agent.
+   The `ahjo-swarm` skill says the same to the agent.
 7. **Staying current.** Update, in each app's top bar, brings every program
    to the node's build, `ahjo.exe` included. After an update, copy the skill
    again from the new commit. Running the install line again repairs an

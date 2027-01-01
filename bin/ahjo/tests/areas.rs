@@ -95,12 +95,13 @@ fn ahjo_help_all_lists_every_command_and_the_skill_points_there() {
         "ahjo help --all lists no {}:\n{listed}",
         unlisted.join(", ")
     );
-    let skill = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ahjo/SKILL.md");
+    let skill =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ahjo-swarm/SKILL.md");
     assert!(
         std::fs::read_to_string(skill)
             .unwrap()
             .contains("`ahjo help --all`"),
-        "skills/ahjo/SKILL.md does not send agents to `ahjo help --all`"
+        "skills/ahjo-swarm/SKILL.md does not send agents to `ahjo help --all`"
     );
 }
 
@@ -353,7 +354,7 @@ fn the_fresh_machine_check_asks_every_noun() {
     assert_eq!(asked, nouns, "the probes in scripts/fresh-machine-guest");
 }
 
-/// Every example in `skills/ahjo` is a command line `ahjo` takes: its noun,
+/// Every example in `skills/ahjo-swarm` is a command line `ahjo` takes: its noun,
 /// verb, flags, required arguments and chosen values are the node's, read
 /// by the CLI's own reading of a command line (`cli::reading`). An example
 /// is a command that starts with `ahjo` anywhere in a code block or span (also
@@ -415,7 +416,7 @@ Prose with `ahjo session\nlsit` wrapped, `ahjo session list -x`, `ahjo session s
         assert_eq!(check(&example, &commands), Ok(true), "{right}");
     }
 
-    let skill = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ahjo");
+    let skill = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ahjo-swarm");
     let mut files = vec![skill.join("SKILL.md")];
     for file in std::fs::read_dir(skill.join("references")).unwrap() {
         files.push(file.unwrap().path());

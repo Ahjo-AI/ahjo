@@ -769,12 +769,12 @@ to = "end_done:in"
     assert!(!refused[0].contains("Run it"), "{refused:?}");
 }
 
-/// The example in the ahjo skill, wired between an Input card and two Ends,
+/// The example in the ahjo-swarm skill, wired between an Input card and two Ends,
 /// runs as the skill says: `./check` in the run folder decides the route by
 /// its exit code.
 #[test]
 fn the_skills_command_step_example_runs() {
-    let skill = include_str!("../../../skills/ahjo/references/relays.md");
+    let skill = include_str!("../../../skills/ahjo-swarm/references/relays.md");
     let example = skill
         .split("## Command steps")
         .nth(1)

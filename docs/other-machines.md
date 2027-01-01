@@ -154,4 +154,4 @@ off with `--automatic off`, or a laptop whose apps stayed closed.
 ## With an agent
 
 [setup-with-an-agent.md](setup-with-an-agent.md) walks a coding agent through
-the same steps, and through teaching your agents the `ahjo` skill.
+the same steps, and through teaching your agents the `ahjo-swarm` skill.

@@ -393,7 +393,7 @@ fn tool_name(noun: &str, verb: &str) -> String {
 /// What `ahjo <noun> <args>` asks of a node with `tools`, read as `run`
 /// reads it but without calling: the tool and its arguments, or why the
 /// command line is wrong. For command lines written down, such as the
-/// `ahjo` skill's examples.
+/// `ahjo-swarm` skill's examples.
 pub fn reading(noun: &str, args: &[String], tools: &[Value]) -> Result<(String, Value)> {
     let (_, args) = leading_node(args)?;
     let Some(verb) = args.first().filter(|v| !v.starts_with('-')) else {

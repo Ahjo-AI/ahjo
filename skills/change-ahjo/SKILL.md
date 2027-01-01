@@ -33,7 +33,7 @@ rules your change touches before you build, not after the review:
 | The binary's own words (`serve`, `help`, `version`), their help and the exit codes | `bin/ahjo/src/main.rs` |
 | How every `ahjo <noun> <verb>` reads its arguments and prints its answer | `kit/node-kit/src/cli.rs` |
 | What an agent is taught about a command: its own help, which `ahjo help --all` lists (a test in `bin/ahjo` holds this) | the command's definition |
-| What an agent must know that the help cannot say | `skills/ahjo` |
+| What an agent must know that the help cannot say | `skills/ahjo-swarm` |
 
 ## Build and check
 

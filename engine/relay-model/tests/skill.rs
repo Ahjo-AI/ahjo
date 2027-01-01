@@ -1,11 +1,11 @@
-//! The ahjo skill's facts about relay files stay true: it states no schema
+//! The ahjo-swarm skill's facts about relay files stay true: it states no schema
 //! number, which went stale twice (it said 5 at 6, then 7 at 9), and it names
 //! every harness id and gate port an agent writes.
 
 use ahjo_relay_model::{GATE_FAIL, GATE_IN, GATE_JUDGE, GATE_PASS, Harness};
 
 fn skill() -> Vec<(String, String)> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ahjo");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ahjo-swarm");
     let mut files = vec![root.join("SKILL.md")];
     for file in std::fs::read_dir(root.join("references")).unwrap() {
         let path = file.unwrap().path();

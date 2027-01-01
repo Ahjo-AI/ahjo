@@ -402,7 +402,7 @@ async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
         assert_eq!(full, whole, "{command}");
     }
 
-    // What the ahjo skill says of everybody else, by its own examples.
+    // What the ahjo-swarm skill says of everybody else, by its own examples.
     let run = |more: &str| {
         let url = format!("http://{own}");
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ahjo"));

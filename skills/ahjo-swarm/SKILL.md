@@ -1,5 +1,5 @@
 ---
-name: ahjo
+name: ahjo-swarm
 description: Drive Ahjo Swarm, the user's agent workspace, from the command line with `ahjo`. Use when inspecting or acting on sessions, files, issues, the brain, host services, scheduled prompts, saved agents, relays, runs, or the open app through Ahjo Swarm.
 ---
 
