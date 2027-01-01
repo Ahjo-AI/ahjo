@@ -175,8 +175,10 @@ fn ticked_answers_go_once_each_and_a_refused_one_stays_with_why(cx: &mut gpui::T
     click(cx, "send-ticked");
     assert_eq!(on_the_desk(&server).len(), 3, "none is ticked yet");
 
-    server.post("lamps", Some("L2"), by_the_maker("Which wick now?"));
+    // Ticked first: the line that says L2 has a new round moves the box, and a
+    // click it comes in the middle of misses.
     click(cx, "tick-all");
+    server.post("lamps", Some("L2"), by_the_maker("Which wick now?"));
     // Pressed twice, they go once.
     click(cx, "send-ticked");
     click(cx, "send-ticked");
