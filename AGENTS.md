@@ -1,6 +1,6 @@
 # Ahjo
 
-Make Ahjo an exceptional place for agents to work and for Perttu to work
+Make Ahjo an exceptional place for agents to work and for the user to work
 with them. Swarm, Desk and Brain share one kit. See `VISION.md` for purpose,
 `DESIGN.md` for the experience, `ARCHITECTURE.md` for boundaries and
 `CODING_STANDARDS.md` for review.

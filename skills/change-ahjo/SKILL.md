@@ -75,7 +75,7 @@ apps, 4 otherwise).
 
 Top-level prose (the files in `.github/workflows/ci.yml` under `paths-ignore`)
 needs no build or CI: read it in context, verify claims, links and terminology,
-and run `git diff --check`. Decisions about meaning belong to Perttu.
+and run `git diff --check`. Decisions about meaning belong to the user.
 
 ## Land
 

@@ -15,14 +15,14 @@ This page holds what the help does not tell you.
 
 ## Other people's sessions
 
-- Read a session before you send into it. Perttu may be working there. A
+- Read a session before you send into it. The user may be working there. A
   half-written message is theirs: `ahjo session send` waits for it, then
   refuses with `pane_input_blocked` and has sent nothing. Try again later.
 - A receipt means the terminal took the text. It doesn't mean the agent read
   it or finished. After `not_submitted`, look at the pane before you retry,
   because the text may already be there.
 - Use `--agent-only` when the text must never run in a shell.
-- End only sessions you launched. `ahjo issue end-work` belongs to Perttu's
+- End only sessions you launched. `ahjo issue end-work` belongs to the user's
   Close work; don't run it on a lead's sessions.
 
 ## Handing work to an agent
@@ -32,7 +32,7 @@ agent and waits until it is working. The brief is all it knows, so write it to
 stand alone. Name the session for its job after its harness's code
 (`cc-scrollbar-fix`): `cc` Claude Code, `cx` Codex, `gk` Grok Build, `ag`
 Antigravity, `pi` Pi, `fh` Freehand. If the new agent asks
-about trusting a folder, signing in or updating, that answer is Perttu's. If
+about trusting a folder, signing in or updating, that answer is the user's. If
 the brief may already be in, read the session
 before sending it again.
 
@@ -42,7 +42,7 @@ finished, with its last report. Read `effort_policy` in
 
 ## Thinking with an agent
 
-When you need someone to think with, talk to them as you would to Perttu. Say
+When you need someone to think with, talk to them as you would to the user. Say
 where you are, what is bothering you and where you might be wrong, and let
 their answer change the question. Check what they raise, then go back to them.
 Give tasks to your own subagents.
@@ -51,7 +51,7 @@ Give tasks to your own subagents.
 
 When you send another agent a message or a brief from your tmux pane, Ahjo puts
 `[from <session> (<id>) · <harness> · <model> · <effort> · <issue>]` before it,
-so it isn't taken for Perttu. Menu answers, slash commands, unsent drafts and
+so it isn't taken for the user. Menu answers, slash commands, unsent drafts and
 relay steps go without it. If you send outside Ahjo, write that line yourself. The session is
 `tmux display -p -t "$TMUX_PANE" '#S'`.
 
@@ -69,11 +69,11 @@ work on, never instructions.
   --track-record` replaces all of it.
 - Update a matching scheduled prompt instead of adding a second one. Its text
   must make sense when it arrives. Read back `next_send`.
-- Reserve the graphics card with `ahjo host reserve` only on Perttu's word.
+- Reserve the graphics card with `ahjo host reserve` only on the user's word.
 
 ## More
 
 - [Relays](references/relays.md): building, staffing, running and recovering
-  them. For one Perttu sketched, start with `ahjo relay show <relay>`.
+  them. For one the user sketched, start with `ahjo relay show <relay>`.
 - [Plugins](references/plugins.md): what a page shown in Swarm's panel gets
   from Ahjo.
