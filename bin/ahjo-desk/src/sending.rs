@@ -113,10 +113,11 @@ enum Stage {
 /// The last answer of this sitting, as the foot of the list shows it.
 struct Latest {
     key: Key,
-    draft: DraftKey,
-    /// How many were put away at once: more than one only when he drops
-    /// several stored answers.
-    count: usize,
+    /// What it stands for, and whether the desk has it. One the desk refused
+    /// is taken out.
+    answers: Vec<(DraftKey, bool)>,
+    /// Stored answers dropped together, which its title counts.
+    together: bool,
     title: String,
     gist: Gist,
     way: Way,
@@ -325,7 +326,7 @@ impl DeskApp {
         }
         let (title, gist) = match answers.len() {
             1 => (title, gist),
-            n => (format!("{n} stored answers"), Gist::default()),
+            n => (stored_answers(n), Gist::default()),
         };
         self.put_away(answers, title, gist, cx);
     }
@@ -352,11 +353,10 @@ impl DeskApp {
         gist: Gist,
         cx: &mut Context<Self>,
     ) {
-        // The last is the last the desk takes.
-        let Some(last) = answers.last() else {
+        let Some(first) = answers.first() else {
             return;
         };
-        let (key, draft, way) = (last.key.clone(), last.draft.clone(), last.way.clone());
+        let (key, way) = (first.key.clone(), first.way.clone());
         let goes = |key: &Key| answers.iter().any(|answer| answer.key == *key);
         if let Some(at) = self.unready.take() {
             self.frame.update(cx, |f, cx| f.withdraw(at, cx));
@@ -385,8 +385,10 @@ impl DeskApp {
         let undoable = way.waits_out_undo();
         self.outgoing.latest = Some(Latest {
             key,
-            draft,
-            count: answers.len(),
+            answers: (answers.iter())
+                .map(|answer| (answer.draft.clone(), false))
+                .collect(),
+            together: answers.len() > 1,
             title,
             gist,
             way,
@@ -418,7 +420,7 @@ impl DeskApp {
     fn let_go(&mut self) {
         let answers = std::mem::take(&mut self.outgoing.undoable);
         if let Some(latest) = &mut self.outgoing.latest
-            && answers.iter().any(|answer| answer.draft == latest.draft)
+            && answers.iter().any(|answer| latest.is_of(&answer.draft))
         {
             latest.stage = Stage::Sending;
         }
@@ -794,8 +796,20 @@ impl DeskApp {
     /// What was on its way as `draft` is done.
     fn is_there(&mut self, draft: &DraftKey, cx: &mut Context<Self>) {
         self.outgoing.posting.retain(|at| at != draft);
+        if let Some(latest) = &mut self.outgoing.latest {
+            for (_, has_arrived) in latest.answers.iter_mut().filter(|it| it.0 == *draft) {
+                *has_arrived = true;
+            }
+        }
+        self.settle_latest(cx);
+    }
+
+    /// The last card says what came of its answers once the desks have said
+    /// so of each.
+    fn settle_latest(&mut self, cx: &mut Context<Self>) {
         if let Some(latest) = &mut self.outgoing.latest
-            && latest.draft == *draft
+            && matches!(latest.stage, Stage::Sending)
+            && latest.answers.iter().all(|(_, has_arrived)| *has_arrived)
         {
             let since = cx.background_executor().now();
             latest.stage = Stage::Sent { since, told: None };
@@ -827,9 +841,16 @@ impl DeskApp {
             self.refresh(key.0, cx);
         }
         self.stays(cx);
-        self.outgoing
-            .latest
-            .take_if(|latest| latest.draft == *draft);
+        if let Some(latest) = &mut self.outgoing.latest
+            && latest.is_of(draft)
+        {
+            latest.answers.retain(|(at, _)| at != draft);
+            match latest.answers.len() {
+                0 => self.outgoing.latest = None,
+                left => latest.title = stored_answers(left),
+            }
+        }
+        self.settle_latest(cx);
         let why = format!("{} · {}", way.refused(), e.message);
         self.outgoing.refused.insert(draft.clone(), why);
         let opens = self.current.is_none() && self.list == List::Waiting;
@@ -845,10 +866,10 @@ impl DeskApp {
         let at: DraftKey = (self.desks[d].place.url.clone(), ask.id.clone(), ask.round());
         match &mut self.outgoing.latest {
             Some(Latest {
-                draft,
+                answers,
                 stage: Stage::Sent { told, .. },
                 ..
-            }) if *draft == at => {
+            }) if answers.iter().any(|it| it.0 == at) => {
                 *told = Some(session);
                 cx.notify();
             }
@@ -972,7 +993,7 @@ impl DeskApp {
                 )
             })
             .child(self.stage_line(t, latest, now, cx))
-            .when(is_sent && rests && latest.count == 1, |d| {
+            .when(is_sent && rests && !latest.together, |d| {
                 d.cursor_pointer()
                     .hover(|d| d.border_color(t.dim))
                     .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.open_latest(cx)))
@@ -1078,13 +1099,18 @@ impl DeskApp {
             );
         }
         let latest = latest?;
-        let words = format!("{} · {}", latest.way_now(), latest.title);
+        let words = latest.words();
         Some(
             line.text_color(t.text)
                 .child(div().min_w_0().truncate().child(words))
                 .children(self.undo_button(t, latest, now, cx))
                 .into_any_element(),
         )
+    }
+
+    /// How far his last answer is, or those dropped together, in a line.
+    pub fn latest_words(&self) -> Option<String> {
+        self.outgoing.latest.as_ref().map(Latest::words)
     }
 
     /// The window shows the list of what waits, with his last answer's card.
@@ -1113,7 +1139,17 @@ impl DeskApp {
     }
 }
 
+/// The title of `n` stored answers dropped together.
+fn stored_answers(n: usize) -> String {
+    let answers = if n == 1 { "answer" } else { "answers" };
+    format!("{n} stored {answers}")
+}
+
 impl Latest {
+    fn is_of(&self, draft: &DraftKey) -> bool {
+        self.answers.iter().any(|it| it.0 == *draft)
+    }
+
     /// How lit its card is.
     fn warmth(&self, now: Instant) -> f32 {
         match self.stage {
@@ -1129,10 +1165,14 @@ impl Latest {
         }
     }
 
+    fn words(&self) -> String {
+        format!("{} · {}", self.way_now(), self.title)
+    }
+
     fn way_now(&self) -> &'static str {
         match self.stage {
             // Its title says what of.
-            Stage::Undo(_) | Stage::Sent { .. } if self.count > 1 => Way::Dropped.done(),
+            Stage::Undo(_) | Stage::Sent { .. } if self.together => Way::Dropped.done(),
             Stage::Undo(_) => self.way.undoable(),
             Stage::Sending if matches!(self.way, Way::Dropped | Way::Unstored) => "Dropping",
             Stage::Sending if self.way == Way::Stored => "Storing",

@@ -43,7 +43,33 @@ pub struct Group {
     pub(crate) scroll: gpui::ScrollHandle,
     /// How tall it is drawn.
     seen: Rc<Cell<f32>>,
+    /// While its edge is dragged, how it stood before.
+    dragged: Option<Dragged>,
     discuss: Option<Discuss>,
+}
+
+#[derive(Clone, Copy)]
+struct Dragged {
+    /// The height kept then.
+    kept: Option<f32>,
+    /// How tall it was drawn.
+    tall: f32,
+    /// How tall it is with every row in sight.
+    whole: f32,
+}
+
+impl Dragged {
+    /// The height to keep with the edge dragged to `h`: as before where he
+    /// saw nothing change, back where it began or every row in sight all along.
+    fn to(self, h: f32) -> Option<f32> {
+        let is_back = (h - self.tall).abs() < 1.;
+        let shows_all = self.tall > self.whole - 1. && h > self.whole - 1.;
+        if is_back || shows_all {
+            self.kept
+        } else {
+            Some(h)
+        }
+    }
 }
 
 /// The popup he picks a session in, to discuss what he ticked.
@@ -831,7 +857,9 @@ impl DeskApp {
             // Its ask takes no answer any more: all that is left is to drop it.
             let drop = (!ask.is_open()).then(|| {
                 let (its, at) = (key.clone(), format!("drop-{}", key.1));
-                button(t, "drop-row", "Drop", Kind::Plain)
+                button(&face, "drop-row", "Drop", Kind::Plain)
+                    // Its own ground, over whatever the row's painting shows.
+                    .bg(face.raised)
                     .debug_selector(move || at.clone())
                     .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -856,6 +884,7 @@ impl DeskApp {
             let (ticks, opens) = (key.clone(), key.clone());
             let id = format!("{}-{}", key.0, key.1);
             let box_at = format!("tick-{}", key.1);
+            let row_at = format!("stored-row-{}", key.1);
             rows.push(
                 div()
                     .flex_none()
@@ -871,6 +900,7 @@ impl DeskApp {
                     )
                     .child(
                         row.id(SharedString::from(format!("stored-{id}")))
+                            .debug_selector(move || row_at.clone())
                             .flex_1()
                             .min_w_0()
                             .cursor_pointer()
@@ -939,7 +969,7 @@ impl DeskApp {
         let grip = self.stored_grip(t, window, cx);
         let seen = self.group.seen.clone();
         let most = match self.config.stored_h {
-            Some(dragged) => px(dragged.max(tokens::STORED_MIN)).into(),
+            Some(kept) => px(kept.max(self.stored_least())).into(),
             None => gpui::relative(tokens::STORED_SHARE),
         };
         Some(
@@ -965,16 +995,40 @@ impl DeskApp {
                         .children(rows),
                 )
                 .child(acts)
-                .child(crate::moving::measured(move |at| {
-                    seen.set(f32::from(at.size.height));
-                }))
+                .child(
+                    gpui::canvas(
+                        move |at, window, cx| {
+                            let tall = f32::from(at.size.height);
+                            // The grip drags from what is drawn, not from
+                            // what was before rows came or went.
+                            if seen.replace(tall) != tall {
+                                window.defer(cx, |window, _| window.refresh());
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .child(grip)
                 .into_any_element(),
         )
     }
 
-    /// The group's top edge, dragged to show more or fewer of its rows, up to
-    /// all of them; a double click puts it back at its share of the list.
+    /// The least the group is dragged to: its head and buttons, and the
+    /// tallest of its rows whole.
+    fn stored_least(&self) -> f32 {
+        let scroll = &self.group.scroll;
+        let rows = (0..).map_while(|i| scroll.bounds_for_item(i));
+        let row = rows
+            .map(|row| f32::from(row.size.height))
+            .fold(0., f32::max);
+        self.group.seen.get() - f32::from(scroll.bounds().size.height) + row
+    }
+
+    /// The group's top edge, dragged to show more or fewer of its rows while
+    /// the asks over it keep one; a double click puts it back at its share of
+    /// the list.
     fn stored_grip(
         &self,
         t: &Theme,
@@ -983,20 +1037,36 @@ impl DeskApp {
     ) -> gpui::Deferred {
         let tall = self.group.seen.get();
         let whole = tall + f32::from(self.group.scroll.max_offset().y);
+        let most = tall + f32::from(self.rail.bounds().size.height) - tokens::WAITING_MIN;
         let me = cx.entity().downgrade();
         kit::grip(
             t,
             "grip-stored",
             GripEdge::Top,
             tall,
-            (tokens::STORED_MIN, whole),
+            (self.stored_least(), most),
             window,
             cx,
             move |h, phase, _, cx| {
-                let _ = me.update(cx, |app, cx| match phase {
-                    Phase::Moving => app.size_stored(Some(h), false, cx),
-                    Phase::Kept => app.size_stored(Some(h), true, cx),
-                    Phase::Reset => app.size_stored(None, true, cx),
+                let _ = me.update(cx, |app, cx| {
+                    let began = app.group.dragged.take();
+                    let kept = app.config.stored_h;
+                    app.config.stored_h = match (phase, began) {
+                        (Phase::Moving, began) => {
+                            let began = began.unwrap_or(Dragged { kept, tall, whole });
+                            app.group.dragged = Some(began);
+                            began.to(h)
+                        }
+                        (Phase::Kept, Some(began)) => began.to(h),
+                        // Pressed and let go where it was.
+                        (Phase::Kept, None) => kept,
+                        (Phase::Reset, _) => None,
+                    };
+                    let was = began.map_or(kept, |began| began.kept);
+                    if phase != Phase::Moving && app.config.stored_h != was {
+                        app.keep_config(cx);
+                    }
+                    cx.notify();
                 });
             },
         )

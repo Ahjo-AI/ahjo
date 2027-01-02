@@ -481,6 +481,21 @@ fn ticked_answers_are_dropped_together_and_undone_together(cx: &mut gpui::TestAp
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn tall(cx: &mut VisualTestContext) -> gpui::Pixels {
+    cx.run_until_parked();
+    cx.debug_bounds("stored-group").unwrap().size.height
+}
+
+/// Drags the group's top edge down `by` so much.
+fn drag(cx: &mut VisualTestContext, by: f32) {
+    let from = centre(cx, "grip-stored");
+    let to = from + point(px(0.), px(by));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
 /// The settings are written once he has let them be for a moment.
 fn settings_settle(cx: &mut VisualTestContext) {
     cx.executor()
@@ -499,18 +514,6 @@ fn the_groups_top_edge_drags_it_and_the_height_is_kept(cx: &mut gpui::TestAppCon
     for id in ["L1", "L2", "L3", "L4", "L5"] {
         store(&app, cx, id, "Yes");
     }
-    let tall = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        cx.debug_bounds("stored-group").unwrap().size.height
-    };
-    let drag = |cx: &mut VisualTestContext, by: f32| {
-        let from = centre(cx, "grip-stored");
-        let to = from + point(px(0.), px(by));
-        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
-        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
-    };
     let first = tall(cx);
     drag(cx, -80.);
     let taller = tall(cx);
@@ -550,6 +553,93 @@ fn the_groups_top_edge_drags_it_and_the_height_is_kept(cx: &mut gpui::TestAppCon
     assert!((tall(cx) - first).abs() < px(2.), "back where it stood");
     settings_settle(cx);
     until(cx, "it to be forgotten", |_| kept().is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_press_or_a_drag_over_few_rows_sets_no_height(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-height-few");
+    let server = asked(&dir, &["Wood?", "Wick?", "Oil?", "Glass?", "Stand?"]);
+    let (app, cx) = open(&server, None, &dir, cx);
+    let kept = |app: &Entity<DeskApp>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, _| a.config.stored_h)
+    };
+    store(&app, cx, "L1", "Yes");
+    let few = tall(cx);
+    for by in [0., -60., 60.] {
+        drag(cx, by);
+        assert_eq!(kept(&app, cx), None, "dragged by {by}");
+    }
+    for id in ["L2", "L3", "L4"] {
+        store(&app, cx, id, "Yes");
+    }
+    let many = tall(cx);
+    assert!(many > few + px(60.), "{few:?} grew to {many:?}");
+
+    // Nor does a press on it, or a drag back to where it began, once it
+    // scrolls.
+    drag(cx, 0.);
+    assert_eq!(kept(&app, cx), None);
+    let from = centre(cx, "grip-stored");
+    let away = from + point(px(0.), px(40.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(away, Some(MouseButton::Left), Modifiers::none());
+    assert!(kept(&app, cx).is_some(), "it follows the pointer");
+    cx.simulate_mouse_move(from, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::none());
+    assert_eq!(kept(&app, cx), None);
+
+    // However far down it is dragged, a row stays whole.
+    drag(cx, 2000.);
+    let (group, buttons) = (
+        cx.debug_bounds("stored-group").unwrap(),
+        cx.debug_bounds("send-ticked").unwrap(),
+    );
+    let head = cx.debug_bounds("tick-all").unwrap();
+    let row = cx.debug_bounds("stored-row-L1").unwrap();
+    assert!(head.bottom() + row.size.height <= buttons.top());
+    assert!(group.size.height < many);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_card_counts_only_what_the_desks_dropped(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-drop-away");
+    let other = dir.join("woods");
+    std::fs::create_dir_all(&other).unwrap();
+    let server = asked(&dir, &["Which wood?", "Which wick?"]);
+    let woods = Server::start(
+        &other,
+        "[desk]\nuser = \"Robin\"\n[desk.desks.woods]\nname = \"Woods\"\nprefix = \"W\"\n",
+    );
+    woods.post("woods", None, by_the_maker("Which birch?"));
+    woods.post("woods", None, by_the_maker("Which pine?"));
+    let places = [&server, &woods].map(|it| ahjo_app_desk::desk::Place::parse(&it.url));
+    let (app, cx) = open_at(places.into(), None, &dir, true, cx);
+    for id in ["W1", "W2", "L1"] {
+        store(&app, cx, id, "Yes");
+    }
+    click(cx, "tick-all");
+    click(cx, "drop-ticked");
+    let says = |app: &Entity<DeskApp>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, _| a.latest_words())
+    };
+    assert_eq!(
+        says(&app, cx).as_deref(),
+        Some("Dropped · 3 stored answers")
+    );
+    drop(woods);
+    undo_runs_out(cx);
+    until(cx, "the two that stay", |cx| {
+        // A row comes back once the list is still.
+        let second = std::time::Duration::from_secs(1);
+        cx.executor().advance_clock(second);
+        stored(&app, cx) == ["W1", "W2"]
+    });
+    until(cx, "what came of it", |cx| {
+        says(&app, cx).as_deref() == Some("Dropped · 1 stored answer")
+    });
+    assert!(on_the_desk(&server).is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
 
