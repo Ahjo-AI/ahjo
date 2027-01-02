@@ -235,6 +235,14 @@ fn what_only_the_link_failed_goes_as_its_device_returns(cx: &mut TestAppContext)
         becomes(which, Some(Way::Open), LinkState::Open, cx);
         assert_ne!(said(cx), failed);
     }
+    // A link may still look open when nothing reaches its device any more:
+    // what another device does then takes nothing back.
+    let why = NotConfirmed::from(Error::new(UNREACHABLE, "laptop is offline"));
+    let status = Status::not_confirmed("The hook was not changed", &why, &ids[0]);
+    hub.update(cx, |hub, cx| hub.report(status, cx));
+    becomes(1, Some(Way::Shut), LinkState::Lost, cx);
+    becomes(1, Some(Way::Open), LinkState::Open, cx);
+    assert_eq!(said(cx), "The hook was not changed: laptop is offline");
     drop(nodes);
     std::fs::remove_dir_all(dir).unwrap();
 }

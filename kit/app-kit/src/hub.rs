@@ -483,8 +483,9 @@ impl Hub {
         for (node, state) in self.links() {
             match state {
                 LinkState::Open => {
-                    self.heard.insert(node.clone());
-                    self.withdraw_unreached(&node, cx);
+                    if self.heard.insert(node.clone()) {
+                        self.withdraw_unreached(&node, cx);
+                    }
                     // The first one's return is told as it connects.
                     if self.away.remove(&node) && here.as_ref() != Some(&node) {
                         let name = settings::label(&self.settings.nodes, &node);
