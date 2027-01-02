@@ -1,3 +1,4 @@
+use ahjo_core::unanswered::NotConfirmed;
 pub use ahjo_harness_contract::*;
 use std::collections::{BTreeMap, HashSet};
 
@@ -454,7 +455,8 @@ pub enum Synced {
     },
     Refused {
         checkout: String,
-        code: String,
+        /// `None` when it may have been done all the same.
+        code: Option<String>,
         why: String,
     },
 }
@@ -554,14 +556,14 @@ impl HarnessState {
         fix: Asked,
         node: &str,
         checkout: &str,
-        answer: Result<Synced, ahjo_core::Error>,
+        answer: Result<Synced, NotConfirmed>,
     ) -> Synced {
         self.asked
             .remove(&(node.to_string(), checkout.to_string(), fix));
         answer.unwrap_or_else(|error| Synced::Refused {
             checkout: checkout.to_string(),
-            code: error.code,
-            why: ahjo_core::plain(&error.message),
+            code: error.not_done().map(|e| e.code.clone()),
+            why: error.said(""),
         })
     }
 }
@@ -817,13 +819,13 @@ mod tests {
             Asked::Link,
             "n1",
             "~/agent-kit",
-            Err(ahjo_core::Error::new(FAILED, "not a checkout")),
+            Err(ahjo_core::Error::new(FAILED, "not a checkout").into()),
         );
         assert_eq!(
             refused,
             Synced::Refused {
                 checkout: "~/agent-kit".into(),
-                code: FAILED.into(),
+                code: Some(FAILED.into()),
                 why: "not a checkout".into()
             }
         );

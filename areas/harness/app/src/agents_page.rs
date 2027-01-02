@@ -334,7 +334,7 @@ impl AgentsPage {
         };
         self.saving = true;
         self.error = None;
-        let task = self.host.call(node.clone(), input, cx);
+        let task = self.host.change(node.clone(), input, cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |page, cx| {
@@ -351,8 +351,8 @@ impl AgentsPage {
                     }
                     Err(error) => {
                         page.error = Some(format!(
-                            "Could not save: {}. Your edits are still here; Cancel reads the agent again.",
-                            ahjo_core::plain(&error.message)
+                            "{}. Your edits are still here; Cancel reads the agent again.",
+                            error.said("Could not save").trim_end_matches('.')
                         ))
                     }
                 }

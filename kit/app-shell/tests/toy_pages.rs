@@ -734,7 +734,7 @@ fn two_toy_pages_plug_in_through_their_host(cx: &mut TestAppContext) {
     click(cx, "toy-ask-none");
     assert_eq!(
         b.read_with(cx, |b, _| b.refused.clone()).as_deref(),
-        Some("unanswered")
+        Some(ahjo_core::unanswered::UNANSWERED)
     );
     assert_eq!(status(&shell, cx), "Nothing here can send to a session.");
     click(cx, "toy-ask");

@@ -837,13 +837,13 @@ impl RelaysPanel {
         self.resuming = Some(command.run.clone());
         self.error = None;
         let host = page.read(cx).host.clone();
-        let asked = host.call(NodeId(node), command, cx);
+        let asked = host.change(NodeId(node), command, cx);
         cx.spawn(async move |this, cx| {
             let result = asked.await;
             let _ = this.update(cx, |panel, cx| {
                 panel.resuming = None;
                 if let Err(error) = result {
-                    panel.error = Some(error.message);
+                    panel.error = Some(error.said(""));
                 }
                 cx.notify();
             });

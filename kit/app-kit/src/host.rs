@@ -15,6 +15,7 @@ use crate::offers::Offer;
 use crate::popup::{Popup, PopupId, Spot};
 use crate::settings::KnownNode;
 use ahjo_core::frame::{Kinds, owns};
+use ahjo_core::unanswered::{CLOSED, INVALID_RESPONSE, NotConfirmed, UNANSWERED, UNREACHABLE};
 use ahjo_core::{Error, NodeId, TypedCommand};
 use gpui::{AnyView, App, Context, Entity, SystemNotification, Task, WeakEntity, Window};
 use serde::Serialize;
@@ -182,9 +183,9 @@ impl Reached {
     /// What every page says of a request this node did not answer.
     fn no_answer(&self, e: http::NoAnswer) -> Error {
         let code = if e.maybe_done {
-            "unanswered"
+            UNANSWERED
         } else {
-            "unreachable"
+            UNREACHABLE
         };
         let (name, why) = (&self.name, ahjo_core::plain(&e.message));
         let words = if self.is_offline {
@@ -201,7 +202,7 @@ impl Reach {
     fn to(&self, node: &NodeId) -> Result<&Reached, Error> {
         (self.nodes.iter())
             .find(|n| node.as_str().is_empty() || n.id == node.as_str())
-            .ok_or_else(|| Error::new("unreachable", "Ahjo is not connected to that node."))
+            .ok_or_else(|| Error::new(UNREACHABLE, "Ahjo is not connected to that node."))
     }
 
     /// Reads what the GET `r` asks for, its body to come as it is sent
@@ -221,7 +222,7 @@ impl Reach {
             let opened = http::open(&to.base, &r.path, &headers, r.within).await;
             opened.map_err(|e| to.no_answer(e))
         });
-        async move { (opened.await).map_err(|e| Error::new("unreachable", e.to_string()))? }
+        async move { (opened.await).map_err(|e| Error::new(UNREACHABLE, e.to_string()))? }
     }
 
     /// Whether `node`'s files are this computer's own: it is reached on
@@ -368,7 +369,7 @@ impl Host {
     /// reached the node (a write's outcome is unknown, not failed).
     pub fn request(&self, r: Request, cx: &mut App) -> Task<Result<Answer, Error>> {
         let Some(reach) = self.reach(cx) else {
-            return Task::ready(Err(Error::new("closed", "The app is closing.")));
+            return Task::ready(Err(Error::new(CLOSED, "The app is closing.")));
         };
         cx.background_executor().spawn(async move {
             let sent = reach.rt.clone().spawn(async move {
@@ -382,7 +383,7 @@ impl Host {
                 let sent = http::send(&to.base, r.method, &r.path, &headers, body, r.within).await;
                 sent.map_err(|e| to.no_answer(e))
             });
-            let sent = (sent.await).map_err(|e| Error::new("unreachable", e.to_string()))?;
+            let sent = (sent.await).map_err(|e| Error::new(UNREACHABLE, e.to_string()))?;
             sent.map(|(status, body)| Answer { status, body })
         })
     }
@@ -407,7 +408,22 @@ impl Host {
         })
     }
 
-    /// Runs the node's typed command and reads its typed result.
+    /// [`Host::call`] for a command that changes something: without an
+    /// answer it may have been done, which a read needs not say. The host
+    /// cannot tell the two apart, so the caller does by which it asks.
+    pub fn change<C: TypedCommand>(
+        &self,
+        node: NodeId,
+        input: C,
+        cx: &mut App,
+    ) -> Task<Result<C::Output, NotConfirmed>> {
+        let asked = self.call(node, input, cx);
+        cx.background_executor()
+            .spawn(async move { asked.await.map_err(NotConfirmed::from) })
+    }
+
+    /// Runs the node's typed command and reads its typed result. One that
+    /// changes something goes through [`Host::change`].
     pub fn call<C: TypedCommand>(
         &self,
         node: NodeId,
@@ -431,7 +447,7 @@ impl Host {
             if answer.ok() {
                 return serde_json::from_slice(&answer.body).map_err(|error| {
                     Error::new(
-                        "invalid_response",
+                        INVALID_RESPONSE,
                         format!("The node's {} answer did not read: {error}", C::NAME),
                     )
                 });
@@ -442,7 +458,7 @@ impl Host {
             }
             Err(serde_json::from_slice::<Failure>(&answer.body)
                 .map(|failure| failure.error)
-                .unwrap_or_else(|_| Error::new("invalid_response", answer.error_text())))
+                .unwrap_or_else(|_| Error::new(INVALID_RESPONSE, answer.error_text())))
         })
     }
 
@@ -677,7 +693,7 @@ impl Host {
     pub fn ask(&self, ask: Ask, cx: &mut App) -> Result<(), Error> {
         let from = self.page;
         self.update(cx, |h, cx| h.ask(from, ask, cx))
-            .unwrap_or_else(|| Err(Error::new("closed", "The app is closing.")))
+            .unwrap_or_else(|| Err(Error::new(CLOSED, "The app is closing.")))
     }
 
     /// Guards `view` (this page, or its content in the panel)
@@ -717,7 +733,7 @@ impl Host {
         let page = self.page;
         let model = self
             .update(cx, |h, cx| h.publisher::<T>(page, cx))
-            .unwrap_or_else(|| Err(Error::new("closed", "The app is closing.")))?;
+            .unwrap_or_else(|| Err(Error::new(CLOSED, "The app is closing.")))?;
         model.update(cx, |m, cx| {
             if *m != value {
                 *m = value;

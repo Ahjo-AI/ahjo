@@ -563,7 +563,7 @@ impl Report {
                 kind: Some(kind),
             };
             let call =
-                |r: &mut Report, cx: &mut Context<Report>| r.host.call(node.clone(), request, cx);
+                |r: &mut Report, cx: &mut Context<Report>| r.host.change(node.clone(), request, cx);
             let Ok(call) = this.update(cx, call) else {
                 return;
             };
@@ -620,19 +620,21 @@ impl Report {
                         report.host.report(status.pictures(sent), cx);
                     }
                     Err(error) if is_this && !report.away => {
-                        report.error = Some(error.message);
+                        report.error = Some(error.said(""));
                         report.refocus = true;
                         if let Some(layer) = &report.layer {
                             layer.update(cx, |l, cx| l.set_carrying(false, cx));
                         }
                     }
                     Err(error) => {
-                        let what = if error.code == ahjo_issue_contract::CHANGE_UNKNOWN {
+                        let what = if (error.not_done())
+                            .is_some_and(|e| e.code == ahjo_issue_contract::CHANGE_UNKNOWN)
+                        {
                             "Report may not have been filed"
                         } else {
                             "Report not filed"
                         };
-                        report.not_filed(format!("{what}: {}", error.message), words, cx);
+                        report.not_filed(error.said(what), words, cx);
                     }
                 }
                 cx.notify();

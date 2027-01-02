@@ -17,6 +17,7 @@ use ahjo_app_kit::widgets::field::{self, TextField};
 use ahjo_app_kit::{Host, Page};
 use ahjo_core::NodeId;
 use ahjo_core::TypedCommand;
+use ahjo_core::unanswered::NotConfirmed;
 use ahjo_host_contract::commands::ServiceRead;
 use ahjo_host_contract::{HostTimer, HostTimerActivation, HostTimerResult, HostTimerScope};
 use ahjo_scheduled_contract::commands::{
@@ -635,6 +636,22 @@ impl ScheduledPage {
         .detach();
     }
 
+    /// [`Self::call`] for what changes something.
+    pub(crate) fn change<C: TypedCommand>(
+        &mut self,
+        node: &str,
+        input: C,
+        done: impl FnOnce(&mut Self, Result<C::Output, NotConfirmed>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = self.host.change(NodeId(node.to_string()), input, cx);
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update(cx, |page, cx| done(page, answer, cx));
+        })
+        .detach();
+    }
+
     /// Asks the nodes for the reads the readings need, and hands each
     /// answer back with its stamp.
     pub(crate) fn ask(&mut self, asks: Vec<Ask>, cx: &mut Context<Self>) {
@@ -1053,14 +1070,24 @@ impl ScheduledPage {
             cx.notify();
         };
         match save {
-            Save::Create(create) => self.call(&node, create, done, cx),
+            Save::Create(create) => self.change(
+                &node,
+                create,
+                move |page, made, cx| done(page, made.map_err(|e| e.said("")), cx),
+                cx,
+            ),
             Save::Edit(mut edit) => {
                 edit.reads = self.reads(&node);
-                self.call(&node, edit, done, cx)
+                self.change(
+                    &node,
+                    edit,
+                    move |page, edited, cx| done(page, edited.map_err(|e| e.said("")), cx),
+                    cx,
+                )
             }
             Save::Copy(copy, mut edit) => {
                 let at = node.clone();
-                self.call(
+                self.change(
                     &node,
                     copy,
                     move |page, copied, cx| match copied {
@@ -1071,7 +1098,7 @@ impl ScheduledPage {
                             page.read(&at, cx);
                             edit.id = id;
                             edit.reads = page.reads(&at);
-                            page.call(
+                            page.change(
                                 &at,
                                 edit,
                                 move |page, edited, cx| {
@@ -1079,7 +1106,8 @@ impl ScheduledPage {
                                         page,
                                         edited.map_err(|e| {
                                             format!(
-                                                "{name} is saved, paused, without your changes: {e}"
+                                                "{name} is saved, paused. {}",
+                                                e.said("It is without your changes")
                                             )
                                         }),
                                         cx,
@@ -1088,7 +1116,7 @@ impl ScheduledPage {
                                 cx,
                             );
                         }
-                        Err(e) => done(page, Err(e), cx),
+                        Err(e) => done(page, Err(e.said("")), cx),
                     },
                     cx,
                 )
@@ -1110,7 +1138,7 @@ impl ScheduledPage {
         self.panel_error = None;
         let (at, targets, on) = (node.to_string(), prompt.targets.len(), prompt.id.clone());
         let done = move |page: &mut Self,
-                         answer: Result<(ScheduledPrompt, Option<SendEntry>), String>,
+                         answer: Result<(ScheduledPrompt, Option<SendEntry>), NotConfirmed>,
                          cx: &mut Context<Self>| {
             page.state.busy = false;
             let said = match answer {
@@ -1125,20 +1153,23 @@ impl ScheduledPage {
                 }
                 // Why it is held is said beside the prompt (the hold is
                 // announced, so it reads again): not twice.
-                Err(e) if e.starts_with(ahjo_scheduled_contract::HELD) => {
+                Err(e)
+                    if (e.not_done())
+                        .is_some_and(|e| e.message.starts_with(ahjo_scheduled_contract::HELD)) =>
+                {
                     Err("Nothing was sent: the prompt is held.".into())
                 }
-                Err(e) => Err(e),
+                Err(e) => Err(e.said("")),
             };
             page.say(&on, said, cx);
         };
         let (id, by) = (prompt.id.clone(), Some(USER.to_string()));
         let reads = self.reads(node);
-        let prompt_only = |answer: Result<ScheduledPromptResult, String>| {
+        let prompt_only = |answer: Result<ScheduledPromptResult, NotConfirmed>| {
             answer.map(|done| (done.scheduled_prompt, None))
         };
         match act {
-            Act::Send => self.call(
+            Act::Send => self.change(
                 node,
                 ScheduledSend { id, by, reads },
                 move |page, answer, cx| {
@@ -1150,13 +1181,13 @@ impl ScheduledPage {
                 },
                 cx,
             ),
-            Act::Pause => self.call(
+            Act::Pause => self.change(
                 node,
                 ScheduledPause { id, by, reads },
                 move |page, answer, cx| done(page, prompt_only(answer), cx),
                 cx,
             ),
-            Act::Resume => self.call(
+            Act::Resume => self.change(
                 node,
                 ScheduledResume { id, by, reads },
                 move |page, answer, cx| done(page, prompt_only(answer), cx),
@@ -1244,7 +1275,7 @@ impl ScheduledPage {
         self.state.error = None;
         self.panel_error = None;
         let (at, gone) = (node.to_string(), id.to_string());
-        self.call(
+        self.change(
             node,
             ScheduledDelete { id: id.to_string() },
             move |page, answer, cx| {
@@ -1262,7 +1293,7 @@ impl ScheduledPage {
                 }
                 let said = answer
                     .map(|_| "Prompt deleted.".to_string())
-                    .map_err(|e| format!("Not deleted: {e}"));
+                    .map_err(|e| e.said("Not deleted"));
                 page.say(&gone, said, cx);
             },
             cx,

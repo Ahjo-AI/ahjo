@@ -5,7 +5,7 @@
 //! unless `AHJO_REQUIRE_TMUX=1`.
 #![cfg(unix)]
 
-use ahjo_testkit::app::{Served, Started, bounds, click, right_click, serve, until};
+use ahjo_testkit::app::{Door, Served, Started, Way, bounds, click, right_click, serve, until};
 
 use ahjo_app_kit::Host;
 use ahjo_app_kit::link::client::LinkState;
@@ -246,12 +246,23 @@ fn open_on<'a>(
     pages: &'static [ahjo_app_kit::Build],
     first: &str,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    open_at(cx, &running.url, name, pages, first)
+}
+
+/// The same, with the node at `url`.
+fn open_at<'a>(
+    cx: &'a mut TestAppContext,
+    url: &str,
+    name: &str,
+    pages: &'static [ahjo_app_kit::Build],
+    first: &str,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let settings = settings_dir(name).join("app.json");
     std::fs::create_dir_all(settings_dir(name)).expect("a folder");
     // The node and the link run on their own threads.
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
-    let (url, path) = (running.url.clone(), settings.clone());
+    let (url, path) = (url.to_owned(), settings.clone());
     let (shell, cx) = cx.add_window_view(move |window, cx| {
         ahjo_app_shell::start(pages, Some(url), Some(path), window, cx)
     });
@@ -1453,6 +1464,46 @@ fn start_slow() -> Served<Fixture> {
             },
         )
     })
+}
+
+/// The node goes before it has answered a send: the status line says that the
+/// send may have been made (ahjo-y9tqk).
+#[gpui::test]
+fn a_send_without_an_answer_may_have_been_made(cx: &mut TestAppContext) {
+    let running = start_slow();
+    let fakes = running.fakes.clone().expect("the stand-in sessions");
+    let door = Door::to(&running.url);
+    let (shell, cx) = open_at(
+        cx,
+        &door.url,
+        "no-answer",
+        &[ahjo_scheduled_app::build],
+        "scheduled",
+    );
+    let band: &'static str = format!("band-{}", running.prompt).leak();
+    until(cx, "the prompt's band", |cx| {
+        cx.debug_bounds(band).is_some()
+    });
+    click(cx, band);
+    until(cx, "its card", |cx| {
+        cx.debug_bounds("prompt-send").is_some()
+    });
+    fakes.hold();
+    cx.simulate_keystrokes("n");
+    until(cx, "the send on its way", |_| fakes.waiting() > 0);
+    cx.simulate_keystrokes("escape");
+    door.set(Way::Shut);
+    until(cx, "what may have been done", |cx| {
+        let said = shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            frame.status.as_ref().map(|s| s.text.to_string())
+        });
+        said.is_some_and(|said| {
+            said.ends_with("It may have been done all the same: look before you do it again.")
+        })
+    });
+    fakes.release();
+    let _ = std::fs::remove_dir_all(settings_dir("no-answer"));
 }
 
 /// While the node has not answered an act, every other act on the prompt

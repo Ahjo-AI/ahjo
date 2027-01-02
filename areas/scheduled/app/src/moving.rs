@@ -15,6 +15,7 @@ use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::popup::{self, CardAct, Popup, PopupId, Spot};
 use ahjo_app_kit::theme::{size, theme};
 use ahjo_app_kit::widgets::calendar::Dropped;
+use ahjo_core::unanswered::NotConfirmed;
 use ahjo_scheduled_contract::commands::{ScheduledEdit, ScheduledMoveSend, ScheduledPromptResult};
 use ahjo_scheduled_contract::schedule::{self, FARTHEST_MOVE, SendChange};
 use ahjo_scheduled_contract::{ChangedSend, ScheduledPrompt, USER};
@@ -618,10 +619,10 @@ impl ScheduledPage {
         self.moves_asked += 1;
         let asked = self.moves_asked;
         let at = node.clone();
-        self.call(
+        self.change(
             &at,
             command,
-            move |page: &mut Self, answer: Result<ScheduledPromptResult, String>, cx| {
+            move |page: &mut Self, answer: Result<ScheduledPromptResult, NotConfirmed>, cx| {
                 page.moved(
                     &node,
                     asked,
@@ -659,10 +660,10 @@ impl ScheduledPage {
         self.moves_asked += 1;
         let asked = self.moves_asked;
         let at = node.clone();
-        self.call(
+        self.change(
             &at,
             edit,
-            move |page: &mut Self, answer: Result<ScheduledPromptResult, String>, cx| {
+            move |page: &mut Self, answer: Result<ScheduledPromptResult, NotConfirmed>, cx| {
                 page.moved(&node, asked, answer, &format!("Moved: {when}."), cx)
             },
             cx,
@@ -676,7 +677,7 @@ impl ScheduledPage {
         &mut self,
         node: &str,
         asked: u64,
-        answer: Result<ScheduledPromptResult, String>,
+        answer: Result<ScheduledPromptResult, NotConfirmed>,
         done: &str,
         cx: &mut Context<Self>,
     ) {
@@ -693,8 +694,7 @@ impl ScheduledPage {
                 self.ask(asks, cx);
             }
             Err(e) => {
-                self.host
-                    .report(Status::failure(format!("Not moved: {e}")), cx);
+                self.host.report(Status::failure(e.said("Not moved")), cx);
                 self.read(node, cx);
             }
         }

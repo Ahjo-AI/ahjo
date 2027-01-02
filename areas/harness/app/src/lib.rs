@@ -41,6 +41,7 @@ use ahjo_app_kit::theme::Theme;
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::{Host, Mounted, Page, mount};
 use ahjo_core::NodeId;
+use ahjo_core::unanswered::NotConfirmed;
 use ahjo_harness_contract::commands::{LinkSkills, SyncSkills};
 use ahjo_terminals_contract::SessionList;
 use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Window, div, prelude::*};
@@ -156,7 +157,7 @@ impl HarnessPage {
         let sync = SyncSkills {
             checkout: checkout.to_string(),
         };
-        let asked = self.host.call(NodeId::from(node), sync, cx);
+        let asked = self.host.change(NodeId::from(node), sync, cx);
         let shown = checkout.to_string();
         self.answer(Asked::Sync, node, checkout, cx, async move {
             let started = asked.await?;
@@ -175,7 +176,7 @@ impl HarnessPage {
         let link = LinkSkills {
             checkout: checkout.to_string(),
         };
-        let asked = self.host.call(NodeId::from(node), link, cx);
+        let asked = self.host.change(NodeId::from(node), link, cx);
         let shown = checkout.to_string();
         self.answer(Asked::Link, node, checkout, cx, async move {
             let made = asked.await?;
@@ -193,7 +194,7 @@ impl HarnessPage {
         node: &str,
         checkout: &str,
         cx: &mut Context<Self>,
-        asked: impl std::future::Future<Output = Result<Synced, ahjo_core::Error>> + 'static,
+        asked: impl std::future::Future<Output = Result<Synced, NotConfirmed>> + 'static,
     ) {
         let (node, checkout) = (node.to_string(), checkout.to_string());
         cx.spawn(async move |page, cx| {
@@ -221,7 +222,9 @@ impl HarnessPage {
                 ),
                 cx,
             ),
-            Synced::Refused { code, .. } if code == ahjo_harness_contract::FETCH_FAILED => {}
+            Synced::Refused {
+                code: Some(code), ..
+            } if code == ahjo_harness_contract::FETCH_FAILED => {}
             Synced::Refused { checkout, why, .. } => self
                 .host
                 .report(Status::failure(format!("{checkout}: {why}")), cx),

@@ -309,7 +309,7 @@ impl RelaysPage {
         if !self.can_leave(cx) {
             return;
         }
-        let asked = self.host.call(
+        let asked = self.host.change(
             NodeId(relay.node.clone()),
             RelayCreate {
                 slug: String::new(),
@@ -331,13 +331,14 @@ impl RelaysPage {
                     Ok(_) if page.generation != generation || page.unsaved(cx).is_some() => {}
                     Ok(made) => page.open(relay.node, made.created, cx),
                     // A node from before copies refuses the word itself.
-                    Err(error) if error.message.contains("copy_of") => {
+                    Err(error)
+                        if (error.not_done()).is_some_and(|e| e.message.contains("copy_of")) =>
+                    {
                         page.state.error =
                             Some("Update the node this relay is on to copy it.".into());
                     }
                     Err(error) => {
-                        page.state.error =
-                            Some(format!("The relay was not copied: {}", error.message));
+                        page.state.error = Some(error.said("The relay was not copied"));
                     }
                 }
                 cx.notify();
@@ -381,7 +382,7 @@ impl RelaysPage {
         rename.problem = None;
         let previous_title = rename.title.clone();
         let (node, slug, title) = (rename.node.clone(), rename.slug.clone(), title.to_owned());
-        let asked = self.host.call(
+        let asked = self.host.change(
             NodeId(node.clone()),
             RelayEdit {
                 etag: rename.etag.clone(),
@@ -427,13 +428,7 @@ impl RelaysPage {
                         page.end_rename(cx);
                     }
                     Err(error) => {
-                        rename.problem = Some(match error.code.as_str() {
-                            "unanswered" | "invalid_response" => format!(
-                                "{}. The write may have succeeded; check the relay list before retrying.",
-                                error.message
-                            ),
-                            _ => error.message,
-                        });
+                        rename.problem = Some(error.said(""));
                         rename.edit.update(cx, |edit, cx| edit.resume(cx));
                     }
                 }
@@ -461,7 +456,7 @@ impl RelaysPage {
             cx.notify();
             return;
         }
-        let asked = self.host.call(
+        let asked = self.host.change(
             NodeId(relay.node.clone()),
             RelayDelete {
                 relay: relay.slug.clone(),
@@ -496,10 +491,7 @@ impl RelaysPage {
                         }
                     }
                     Err(error) => {
-                        page.state.error = Some(format!(
-                            "“{}” was not deleted: {}",
-                            relay.title, error.message
-                        ));
+                        page.state.error = Some(error.said(&format!("“{}” was not deleted", relay.title)));
                     }
                 }
                 cx.notify();
@@ -684,7 +676,7 @@ impl RelaysPage {
         }
         form.busy = true;
         form.problem = None;
-        let asked = self.host.call(
+        let asked = self.host.change(
             NodeId(node.clone()),
             RelayCreate {
                 slug: String::new(),
@@ -701,22 +693,24 @@ impl RelaysPage {
         cx.spawn(async move |this, cx| {
             let result = asked.await;
             let _ = this.update(cx, |page, cx| {
-                if page.generation != generation { return; }
-                let Some(form) = page.manage.form.as_mut() else { return; };
+                if page.generation != generation {
+                    return;
+                }
+                let Some(form) = page.manage.form.as_mut() else {
+                    return;
+                };
                 form.busy = false;
                 match result {
                     Ok(created) => {
                         page.end_manage(cx);
                         page.open(node, created.created, cx);
                     }
-                    Err(error) if matches!(error.code.as_str(), "unanswered" | "invalid_response") => {
-                        form.problem = Some(format!("{}. The write may have succeeded; check the relay list before retrying.", error.message));
-                    }
-                    Err(error) => form.problem = Some(error.message),
+                    Err(error) => form.problem = Some(error.said("")),
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
     fn example_choice(

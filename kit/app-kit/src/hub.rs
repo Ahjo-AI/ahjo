@@ -1034,7 +1034,7 @@ impl Hub {
             }
             None => {
                 let e = Error::new(
-                    "unanswered",
+                    ahjo_core::unanswered::UNANSWERED,
                     format!("Nothing here can {}.", ask.describe()),
                 );
                 self.report(Status::failure(e.message.clone()), cx);

@@ -23,6 +23,7 @@ use ahjo_app_kit::{
         syntax,
     },
 };
+use ahjo_core::unanswered::{UNANSWERED, UNREACHABLE};
 use ahjo_core::{Error, NodeId, TypedCommand};
 use ahjo_files_contract::{
     Changed, FILE_BYTES_PATH, Matches,
@@ -1624,11 +1625,7 @@ impl FilesPage {
                     Err(error)
                         if matches!(
                             error.code.as_str(),
-                            "unreachable"
-                                | "unanswered"
-                                | "unknown_node"
-                                | "unavailable"
-                                | "no_app"
+                            UNREACHABLE | UNANSWERED | "unknown_node" | "unavailable" | "no_app"
                         ) =>
                     {
                         p.tree.away = Some(error.message);

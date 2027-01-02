@@ -2,11 +2,21 @@
 
 use ahjo_app_kit::Host;
 use ahjo_app_kit::host::{Answer, Request};
-use ahjo_core::{Error, NodeId};
+use ahjo_core::unanswered::{NotConfirmed, UNANSWERED, UNREACHABLE};
+use ahjo_core::{Error, NodeId, TypedCommand};
 use ahjo_testkit::app::{Door, Started, Way, serve, until};
 use ahjo_testkit::node::Node;
 use gpui::{TestAppContext, VisualTestContext};
 use std::time::Duration;
+
+/// A command that waits a second for its answer.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Toy {}
+impl TypedCommand for Toy {
+    const NAME: &'static str = "toy";
+    const TIMEOUT: Option<Duration> = Some(Duration::from_secs(1));
+    type Output = ();
+}
 
 /// Offline, silent and refusing its link are three things: each is asked, and
 /// the words name the device (ahjo-s8on4.2).
@@ -41,13 +51,34 @@ fn a_request_that_fails_says_which_device_and_what_is_wrong(cx: &mut TestAppCont
         });
     };
     let silent = ask(1, cx).unwrap_err();
-    assert_eq!(silent.code, "unreachable");
+    assert_eq!(silent.code, UNREACHABLE);
     assert_eq!(silent.message, "laptop did not answer: it took over 1 s");
+
+    // A change may have been done all the same, and says so; the same
+    // command asked as a read does not (ahjo-y9tqk).
+    let asked = cx.update(|_, cx| host.call(id.clone(), Toy {}, cx));
+    let read = cx.foreground_executor().block_test(asked).unwrap_err();
+    assert_eq!(read.code, UNANSWERED);
+    assert_eq!(read.message, "laptop did not answer: it took over 1 s");
+    let changed = |id: &NodeId, cx: &mut VisualTestContext| -> NotConfirmed {
+        let asked = cx.update(|_, cx| host.change(id.clone(), Toy {}, cx));
+        cx.foreground_executor().block_test(asked).unwrap_err()
+    };
+    assert_eq!(
+        changed(&id, cx).said("Not saved"),
+        "laptop did not answer: it took over 1 s. \
+         It may have been done all the same: look before you do it again."
+    );
+    // What went nowhere was not done.
+    assert_eq!(
+        changed(&NodeId("gone".into()), cx).said("Not saved"),
+        "Not saved: Ahjo is not connected to that node."
+    );
 
     door.set(Way::Shut);
     troubled(cx, Some("offline"));
     let offline = ask(5, cx).unwrap_err();
-    assert_eq!(offline.code, "unreachable");
+    assert_eq!(offline.code, UNREACHABLE);
     assert_eq!(offline.message, "laptop is offline");
 
     door.set(Way::Newer);

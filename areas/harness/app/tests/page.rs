@@ -5,8 +5,8 @@ use ahjo_testkit::app::{self, Door, Served, Started, Way, bounds, serve, until};
 use ahjo_testkit::{fresh_dir, node::Node, sessions};
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 struct Fixture {
@@ -617,6 +617,7 @@ fn a_narrow_head_keeps_every_harness_in_reach(cx: &mut TestAppContext) {
 /// to requests that have `asks` in them.
 struct Late {
     url: String,
+    asks: Arc<Mutex<&'static str>>,
     /// How many more to hold.
     hold: Arc<AtomicUsize>,
     /// How many were answered, and wait or waited here.
@@ -633,11 +634,13 @@ impl Late {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let late = Late {
             url: format!("http://{}", listener.local_addr().unwrap()),
+            asks: Arc::new(Mutex::new(asks)),
             hold: Arc::default(),
             held: Arc::default(),
             release: Arc::default(),
         };
         let (hold, held, release) = (late.hold.clone(), late.held.clone(), late.release.clone());
+        let asks = late.asks.clone();
         let taken = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
             for app in listener.incoming() {
@@ -648,10 +651,11 @@ impl Late {
                 // Which of those held this connection waits for, from 1.
                 let turn = Arc::new(AtomicUsize::new(0));
                 let (hold, taken, turns) = (hold.clone(), taken.clone(), turn.clone());
+                let asks = asks.clone();
                 std::thread::spawn(move || {
                     let mut buf = [0; 16384];
                     while let Ok(n @ 1..) = app.read(&mut buf) {
-                        if String::from_utf8_lossy(&buf[..n]).contains(asks)
+                        if String::from_utf8_lossy(&buf[..n]).contains(*asks.lock().unwrap())
                             && hold
                                 .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
                                 .is_ok()
@@ -923,6 +927,8 @@ fn a_narrow_window_keeps_every_row_whole(cx: &mut TestAppContext) {
 struct Two<'a> {
     nodes: [Served<Fixture>; 2],
     door: Door,
+    /// Between the door and the laptop.
+    late: Late,
     dir: PathBuf,
     shell: gpui::Entity<ahjo_app_shell::Shell>,
     cx: &'a mut VisualTestContext,
@@ -931,7 +937,8 @@ struct Two<'a> {
 /// The page with the laptop chosen and read.
 fn on_a_laptop_of_two(cx: &mut TestAppContext) -> Two<'_> {
     let nodes = [start(), start()];
-    let door = Door::to(&nodes[0].url);
+    let late = Late::before(&nodes[0].url, "harness_read");
+    let door = Door::to(&late.url);
     let dir = fresh_dir("ahjo-harness-page-offline");
     let mut saved = serde_json::json!({"node": door.url, "others": [nodes[1].url]});
     for (node, name) in nodes.iter().zip(["laptop", "desk"]) {
@@ -952,6 +959,7 @@ fn on_a_laptop_of_two(cx: &mut TestAppContext) -> Two<'_> {
     Two {
         nodes,
         door,
+        late,
         dir,
         shell,
         cx,
@@ -981,6 +989,69 @@ fn says(two: &mut Two, words: &str) {
         });
         said.as_deref() == Some(words)
     });
+}
+
+/// The laptop does a change and goes before it can say so: the page says that
+/// it may have been done. A file it was asked for says no such thing
+/// (ahjo-y9tqk).
+#[gpui::test]
+fn a_change_without_an_answer_may_have_been_done(cx: &mut TestAppContext) {
+    let mut two = on_a_laptop_of_two(cx);
+    let file = two.nodes[0].home.join(".claude/settings.json");
+    let hooks = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo stop"}]}]}}"#;
+    std::fs::write(&file, hooks).unwrap();
+    click(two.cx, "shape-refresh");
+    let hook = "shape-hook-~/.claude/settings.json-Stop-0-0";
+    until(two.cx, "the hook", |cx| bounds(cx, hook).is_some());
+    let may_be = "It may have been done all the same: look before you do it again.";
+    let shell = two.shell.clone();
+    let said = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            (frame.status_shown()).map_or_else(String::new, |said| said.text.to_string())
+        })
+    };
+
+    two.late.hold.store(1, SeqCst);
+    click(two.cx, "shape-instruction-0");
+    until(two.cx, "the file's text held", |_| {
+        two.late.held.load(SeqCst) == 1
+    });
+    cut_off(&mut two);
+    until(two.cx, "the file not read", |cx| {
+        said(cx).starts_with("Not read: laptop did not answer")
+    });
+    assert!(!said(two.cx).contains(may_be));
+    bring_back(&mut two);
+    until(two.cx, "the file, to edit", |cx| {
+        bounds(cx, "shape-edit").is_some()
+    });
+
+    *two.late.asks.lock().unwrap() = "harness_switch_hook";
+    two.late.hold.store(1, SeqCst);
+    app::click(two.cx, &format!("{hook}-switch"));
+    until(two.cx, "the switch's answer held", |_| {
+        two.late.held.load(SeqCst) == 2
+    });
+    assert!(
+        !std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("echo stop")
+    );
+    cut_off(&mut two);
+    until(two.cx, may_be, |cx| said(cx).ends_with(may_be));
+    // The folder is read again, which fails: that is not said over it.
+    for _ in 0..50 {
+        two.cx.run_until_parked();
+        assert!(said(two.cx).ends_with(may_be), "{}", said(two.cx));
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    // Back, it is there to look at.
+    bring_back(&mut two);
+    until(two.cx, "the hook shown as off", |cx| {
+        bounds(cx, &format!("{hook}-off")).is_some()
+    });
+    std::fs::remove_dir_all(two.dir).unwrap();
 }
 
 /// A skill only Codex sees is open in Skills, with Claude Code the harness of
