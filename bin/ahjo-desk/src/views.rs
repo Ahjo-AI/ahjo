@@ -16,7 +16,7 @@ use crate::marks;
 use crate::menus::Target;
 use crate::model::{self, Ask, Form, MediaKind};
 use crate::moving::{Moment, fade};
-use crate::panel::{BLOCK, LINE, readable};
+use crate::panel::{BLOCK, LINE, line, readable};
 use crate::tokens::{self, CAP_TEXT, GAP, GAP_SMALL, META};
 use ahjo_app_kit::frame;
 use ahjo_app_kit::panel::{Act, EdgeColumn, Section};
@@ -48,12 +48,11 @@ impl Render for DeskApp {
         // The columns share what the rail leaves.
         let wide = f32::from(window.viewport_size().width) - tokens::RAIL;
         let (_, talk_w) = self.columns(wide);
-        let (_, lines) = self.answer_split(window, &t);
         // Under a question they scroll with it, so all of them show.
         let lines = if self.draft().at.is_some() {
-            usize::MAX
+            f32::INFINITY
         } else {
-            lines
+            self.answer_room(window, &t, cx).words / line(&t)
         };
         self.words.update(cx, |f, _| f.set_max_lines(lines));
         let shown = self.current_ask().cloned();
@@ -1340,6 +1339,7 @@ impl DeskApp {
                 cx,
             )
             .into_any_element();
+        let ask_seen = self.ask_seen.clone();
         div()
             .size_full()
             .flex()
@@ -1355,6 +1355,9 @@ impl DeskApp {
                     .relative()
                     .flex()
                     .flex_col()
+                    .child(crate::moving::measured(move |at| {
+                        ask_seen.set(f32::from(at.size.height))
+                    }))
                     .children(self.opening(t, moment, read, face)),
             )
             .when(!open, |d| d.child(self.marks_list(t, ask, window, cx)))

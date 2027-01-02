@@ -146,7 +146,7 @@ pub struct TextField {
     scroll: Pixels,
     /// A text area at most this many lines high: past it, the text scrolls
     /// inside the field, which keeps the caret in view as it moves.
-    max_lines: Option<usize>,
+    max_lines: Option<f32>,
     /// A text area as high as the room its column leaves it, at least
     /// `min_lines`: past it, the text scrolls inside, as past `max_lines`.
     fill: bool,
@@ -263,7 +263,7 @@ impl TextField {
     /// scrolls inside itself, always showing the caret: what is being typed
     /// is never out of sight.
     pub fn max_lines(mut self, lines: usize) -> Self {
-        self.max_lines = Some(lines.max(1));
+        self.max_lines = Some(lines.max(1) as f32);
         self
     }
 
@@ -281,10 +281,10 @@ impl TextField {
         self.max_lines.is_some() || self.fill
     }
 
-    /// Changes the cap on a field already made, as the window's height
-    /// changes; it takes effect at the next draw.
-    pub fn set_max_lines(&mut self, lines: usize) {
-        self.max_lines = Some(lines.max(1));
+    /// Changes the cap on a field already made, as the room it has changes,
+    /// which may end inside a line; it takes effect at the next draw.
+    pub fn set_max_lines(&mut self, lines: f32) {
+        self.max_lines = Some(lines.max(1.));
     }
 
     /// Changes the text's size on a field already made, as a theme whose
@@ -312,10 +312,9 @@ impl TextField {
         self
     }
 
-    /// Whether a text area had more lines than it showed, as last drawn.
-    pub fn has_more(&self) -> bool {
-        let shown = self.bounds.map_or(self.content_h, |b| b.size.height);
-        self.content_h - shown > px(0.5)
+    /// How tall all of its text is, in sight or not, as last drawn.
+    pub fn text_height(&self) -> Pixels {
+        self.content_h
     }
 
     /// Where the field was last drawn, in window coordinates.
@@ -1131,7 +1130,7 @@ impl Element for TextElement {
                 style.min_size.height = (lh * f.min_lines as f32).into();
             } else {
                 style.size.height = match f.max_lines {
-                    Some(n) => h.min(lh * n as f32),
+                    Some(n) => h.min(lh * n),
                     None => h,
                 }
                 .into();
@@ -1642,7 +1641,7 @@ mod tests {
         f.update(cx, |f, cx| f.move_to(end, cx));
         cx.run_until_parked();
         f.update(cx, |f, cx| {
-            f.set_max_lines(3);
+            f.set_max_lines(3.);
             cx.notify()
         });
         cx.run_until_parked();
@@ -1698,7 +1697,7 @@ mod tests {
         // Shorter: the caret is far above, and does not pull the text to it.
         let y = f.read_with(cx, |f, _| f.scroll_y);
         f.update(cx, |f, cx| {
-            f.set_max_lines(3);
+            f.set_max_lines(3.);
             cx.notify()
         });
         cx.run_until_parked();

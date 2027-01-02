@@ -39,6 +39,12 @@ pub struct Sizing {
 }
 
 impl Sizing {
+    /// Whether a drag has anywhere to take the edge.
+    fn can_move(&self) -> bool {
+        let (least, most) = self.range;
+        self.drawn - least >= 1. || most - self.drawn >= 1.
+    }
+
     /// The size chosen with the edge dragged `by` outwards.
     fn dragged(&self, by: f32) -> Option<f32> {
         let (least, most) = self.range;
@@ -57,8 +63,9 @@ struct Press {
     has_moved: bool,
 }
 
-/// The one grip for an edge dragged to size what it edges: lit along the
-/// edge while hovered or held, and caught half
+/// The one grip for an edge dragged to size what it edges. An edge that can
+/// go neither way offers nothing, and a press on it does nothing. One that
+/// can is lit along the edge while hovered or held, and caught half
 /// [`size::GRIP_HIT`] on one side of the edge only. A scroll area's thumb
 /// runs along its right and bottom edges, so the grip is caught right of an
 /// upright edge and below a lying one: along a thumb beside the edge, the
@@ -189,17 +196,26 @@ impl Caught {
             })
             .group_hover("grip", |d| d.bg(t.accent_soft()))
             .when(is_held, |d| d.bg(t.accent_soft()));
-        div()
+        let zone = div()
             .id(id)
             .debug_selector(move || name.to_string())
-            .group("grip")
             .absolute()
             .when(!across, |d| d.top_0().bottom(px(short)).w(px(back + past)))
             .when(across, |d| d.left_0().right(px(short)).h(px(back + past)))
             .when(edge == Edge::Top, |d| d.top(px(-back)))
             .when(edge == Edge::Bottom, |d| d.bottom(px(-past)))
             .when(edge == Edge::Left, |d| d.left(px(-back)))
-            .when(edge == Edge::Right, |d| d.right(px(-past)))
+            .when(edge == Edge::Right, |d| d.right(px(-past)));
+        if !sizing.can_move() && !is_held {
+            // The press is the edge's still: what lies under it would take
+            // the keyboard from where he writes.
+            return zone.on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                if !window.default_prevented() {
+                    cx.stop_propagation();
+                }
+            });
+        }
+        zone.group("grip")
             .when(!across, |d| d.cursor_col_resize())
             .when(across, |d| d.cursor_row_resize())
             .child(line)
@@ -350,10 +366,11 @@ mod what_a_drag_chooses {
         // Small for what was chosen: out past the room, and back.
         assert_eq!(dragged(Some(600.), 400., &[80.], cx), [Some(600.)]);
         assert_eq!(dragged(Some(600.), 400., &[-80., 0.], cx), [Some(600.)]);
-        // Drawn under its least, and its first size over its most.
+        // Drawn under its least: it can go neither way, and hears nothing.
         for by in [0.5, 30., -30., 90.] {
-            assert_eq!(dragged(Some(600.), 100., &[by], cx), [Some(600.)], "{by}");
+            assert_eq!(dragged(Some(600.), 100., &[by], cx), [], "{by}");
         }
+        // Its first size over its most.
         assert_eq!(dragged(None, 195., &[30.], cx), [None]);
     }
 

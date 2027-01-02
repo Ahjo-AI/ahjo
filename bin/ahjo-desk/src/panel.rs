@@ -687,12 +687,18 @@ impl DeskApp {
         let words: AnyElement = if elsewhere_q {
             div()
                 .id("round-words")
+                .debug_selector(|| "round-words".into())
+                .flex_none()
                 .px(px(tokens::CARD_PAD_X))
                 .pt(px(tokens::FIELD_PAD_Y + 2.))
                 .font_family(t.ty.reading)
                 .text_size(px(t.ty.read))
                 .line_height(px(line(t)))
                 .text_color(t.dim)
+                .max_h(px(tokens::FIELD_PAD_Y
+                    + 2.
+                    + tokens::WORDS_MIN_LINES * line(t)))
+                .overflow_hidden()
                 .cursor_pointer()
                 .child(if draft.words.trim().is_empty() {
                     crate::app::round_hint(ask).to_string()
@@ -714,23 +720,33 @@ impl DeskApp {
         // main way never moves.
         // His marks and words, the part that grows, measured so a drag of
         // the top edge starts where it stands.
-        let seen = self.answer_seen.clone();
+        let room = self.answer_room(window, t, cx);
+        let (seen, me) = (self.answer_seen.clone(), cx.entity());
         let grown = div()
             .relative()
+            .max_h(px(room.whole))
             .flex()
             .flex_col()
             .gap(px(GAP_SMALL))
-            .children(self.mark_rows(t, ask, window, cx))
+            .children(self.mark_rows(t, ask, cx))
             .child(words)
             .child(
                 gpui::canvas(
-                    move |bounds, _, _| seen.set(f32::from(bounds.size.height)),
+                    move |bounds, window, cx| {
+                        seen.set(f32::from(bounds.size.height));
+                        // Shared out again once a mark or a line came or went,
+                        // or the ask above has other room.
+                        let (t, me) = (ahjo_app_kit::theme::theme(cx), me.read(cx));
+                        if me.answer_room(window, t, cx).differs(&room) {
+                            window.defer(cx, |window, _| window.refresh());
+                        }
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
                 .size_full(),
             );
-        let grip = self.answer_grip(t, window, cx);
+        let grip = self.answer_grip(t, room, window, cx);
         let foot = div()
             .flex()
             .flex_row_reverse()
@@ -883,7 +899,7 @@ fn unattached(
 
 /// One line of his words as the field sets them, so words written and
 /// words being written stand the same height.
-fn line(t: &Theme) -> f32 {
+pub(crate) fn line(t: &Theme) -> f32 {
     f32::from(ahjo_app_kit::widgets::field::line_height(t.ty.read))
 }
 
@@ -896,6 +912,34 @@ fn words_box(t: &Theme, focused: bool) -> Div {
         .rounded(px(tokens::CARD_RADIUS))
         .border_1()
         .border_color(if focused { t.accent } else { t.divider })
+}
+
+/// What stands around his marks and words in the answer: the words' head
+/// room, and with marks the line under them and the gap after it.
+fn around(marks: f32) -> f32 {
+    let under_marks = if marks > 0. { 1. + GAP_SMALL } else { 0. };
+    tokens::FIELD_PAD_Y + 2. + under_marks
+}
+
+/// The room his marks and words share in the answer.
+#[derive(Clone, Copy)]
+pub(crate) struct AnswerRoom {
+    /// The tallest they stand together.
+    whole: f32,
+    /// The tallest his words stand in it.
+    pub(crate) words: f32,
+    /// How tall they would be with all of them in sight.
+    needs: f32,
+    /// The least and the most he may drag them to.
+    range: (f32, f32),
+}
+
+impl AnswerRoom {
+    fn differs(&self, other: &Self) -> bool {
+        let sizes = |it: &Self| [it.whole, it.words, it.needs, it.range.0, it.range.1];
+        let pairs = sizes(self).into_iter().zip(sizes(other));
+        pairs.into_iter().any(|(a, b)| (a - b).abs() >= 1.)
+    }
 }
 
 /// The tallest a question's field is dragged.
@@ -926,15 +970,9 @@ impl DeskApp {
     /// picture draws it and his words on it. They are written beside the
     /// mark: a click goes there and opens its note.
     ///
-    /// However many there are, they scroll within [`Self::answer_split`], so
+    /// However many there are, they scroll within [`Self::answer_room`], so
     /// the words and the ways to answer under them stay on the window.
-    fn mark_rows(
-        &mut self,
-        t: &Theme,
-        ask: &Ask,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    fn mark_rows(&mut self, t: &Theme, ask: &Ask, cx: &mut Context<Self>) -> Option<Div> {
         // Marks on the document's words are on the paper, not listed.
         let mut numbered = self.numbered();
         numbered.retain(|(_, m)| !m.on_text());
@@ -1011,31 +1049,81 @@ impl DeskApp {
                     ),
             );
         }
-        let (marks_h, _) = self.answer_split(window, t);
         Some(
-            div().border_b_1().border_color(t.rule()).child(
-                pane::scroll("answer-marks")
-                    .track_scroll(&self.marks_scroll)
-                    .max_h(px(marks_h))
-                    .child(rows),
-            ),
+            div()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .border_b_1()
+                .border_color(t.rule())
+                .child(
+                    pane::scroll("answer-marks")
+                        .debug_selector(|| "answer-marks".into())
+                        .track_scroll(&self.marks_scroll)
+                        .child(rows),
+                ),
         )
     }
 
-    /// How tall his marks in the answer stand before they scroll, and how
-    /// many lines his words show: the room he dragged the answer's top
-    /// edge to, else a share of the window, the marks taking part of it
-    /// when there are any.
-    pub(crate) fn answer_split(&self, window: &Window, t: &Theme) -> (f32, usize) {
-        let tall = f32::from(window.viewport_size().height);
-        let room = tokens::answer_room(tall, self.config.answer_h, t.ty.read);
-        self.answer_split_of(room, t)
+    /// How tall his marks listed in the answer are in whole; none without.
+    fn marks_tall(&self) -> f32 {
+        let is_listed = self.numbered().iter().any(|(_, mark)| !mark.on_text());
+        let scroll = &self.marks_scroll;
+        let whole = scroll.bounds().size.height + scroll.max_offset().y;
+        if is_listed { f32::from(whole) } else { 0. }
     }
 
-    /// The same for an answer that has `room`.
-    fn answer_split_of(&self, room: f32, t: &Theme) -> (f32, usize) {
-        let marks = self.numbered().iter().any(|(_, m)| !m.on_text());
-        tokens::answer_split(room, marks, t.ty.read)
+    /// How tall what his words stand in is in whole. On a question it holds
+    /// the round's own words, which are all in sight.
+    fn words_tall(&self, cx: &gpui::App) -> f32 {
+        match self.draft().at {
+            Some(_) => {
+                let marks = self.marks_tall();
+                let shown = f32::from(self.marks_scroll.bounds().size.height).min(marks);
+                self.answer_seen.get() - around(marks) - shown
+            }
+            None => f32::from(self.words.read(cx).text_height()),
+        }
+    }
+
+    /// How tall his marks and words stand with all of them in sight, as last
+    /// drawn.
+    fn answer_needs(&self, cx: &gpui::App) -> f32 {
+        let marks = self.marks_tall();
+        around(marks) + marks + self.words_tall(cx)
+    }
+
+    /// The room his marks and words have in the answer: as he dragged its top
+    /// edge, else a share of the window.
+    pub(crate) fn answer_room(&self, window: &Window, t: &Theme, cx: &gpui::App) -> AnswerRoom {
+        let tall = f32::from(window.viewport_size().height);
+        let (marks, words) = (self.marks_tall(), self.words_tall(cx));
+        let around = around(marks);
+        let least =
+            around + marks.min(tokens::MARKS_MIN_H) + words.min(tokens::WORDS_MIN_LINES * line(t));
+        // What the ask above can spare; nothing is known before it is drawn.
+        let most = match self.ask_seen.get() {
+            0. => tall * tokens::ANSWER_MOST,
+            ask => {
+                (self.answer_seen.get() + ask - tokens::ASK_MIN_H).min(tall * tokens::ANSWER_MOST)
+            }
+        };
+        let most = most.max(least);
+        let chosen = self.config.answer_h;
+        let whole = chosen.unwrap_or(tall * tokens::ANSWER_SHARE);
+        let whole = whole.clamp(least, most);
+        let enough = tokens::WORDS_LINES * line(t);
+        let words = tokens::words_room(whole - around, marks, enough);
+        AnswerRoom {
+            whole,
+            words: if chosen.is_some() {
+                words
+            } else {
+                words.min(enough)
+            },
+            needs: self.answer_needs(cx),
+            range: (least, most),
+        }
     }
 
     /// How tall question `i`'s field stands at least: as he dragged it,
@@ -1089,27 +1177,16 @@ impl DeskApp {
     fn answer_grip(
         &self,
         t: &Theme,
+        room: AnswerRoom,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Deferred {
-        let tall = f32::from(window.viewport_size().height);
-        let (least, most) = tokens::answer_range(tall, t.ty.read);
-        // More room shows more only of what scrolls, and only up to what
-        // the most gives it.
-        let (marks_h, lines) = self.answer_split(window, t);
-        let (marks_most, lines_most) = self.answer_split_of(most, t);
-        let is_more_of_marks =
-            marks_most - marks_h >= 1. && self.marks_scroll.max_offset().y >= px(1.);
-        let is_more_of_words = lines_most > lines && self.words.read(cx).has_more();
-        let drawn = self.answer_seen.get();
-        let most = match is_more_of_marks || is_more_of_words {
-            true => most,
-            false => drawn,
-        };
+        let (least, most) = room.range;
         let sizing = Sizing {
-            drawn,
+            drawn: self.answer_seen.get(),
             kept: self.config.answer_h,
-            range: (least, most),
+            // With all of them in sight, more room shows nothing more.
+            range: (least, most.min(room.needs)),
         };
         let keeps = Self::on_sized(cx, |config| &mut config.answer_h);
         let edge = grip::Edge::Top;

@@ -458,6 +458,8 @@ pub struct DeskApp {
     /// How tall his marks and words in the answer were last drawn, where
     /// a drag of its top edge starts.
     pub answer_seen: Rc<Cell<f32>>,
+    /// How tall the ask above his answer stood, as last drawn.
+    pub(crate) ask_seen: Rc<Cell<f32>>,
     /// Where his marks in the answer are scrolled.
     pub(crate) marks_scroll: gpui::ScrollHandle,
     /// How tall each question's field was last drawn.
@@ -748,6 +750,7 @@ impl DeskApp {
             grading: Default::default(),
             paper_width: Rc::default(),
             answer_seen: Rc::default(),
+            ask_seen: Rc::default(),
             marks_scroll: Default::default(),
             fields_seen: Rc::default(),
             fields_dragged: HashMap::new(),
@@ -2041,7 +2044,7 @@ impl DeskApp {
     }
 
     /// His words' field: one line until he writes more, it grows with what
-    /// he writes up to a dozen lines,
+    /// he writes as far as the answer has room (`DeskApp::answer_room`),
     /// then scrolls inside itself with the caret always in sight. Enter
     /// starts a new line, or sends when he chose that in Settings.
     fn words_field(
@@ -2056,7 +2059,6 @@ impl DeskApp {
                 .min_lines(1)
                 .reading()
                 .text_size(read)
-                .max_lines(tokens::WORDS_LINES)
                 .attachments();
             if enter_sends {
                 f.multiline()
