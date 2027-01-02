@@ -83,7 +83,7 @@ pub mod size {
     pub const PASSING_MIN: f32 = 360.;
     /// The least it is dragged to: a few lines to write in, between whom it
     /// goes to and its buttons.
-    pub const PASSING_LEAST: f32 = 250.;
+    pub const PASSING_LEAST: f32 = 280.;
     /// The least height of a part of the panel.
     pub const PART_MIN: f32 = 200.;
     /// The least a page keeps beside a panel dragged wide.

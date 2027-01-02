@@ -13,7 +13,9 @@
 //!
 //! Where several are added on one line, as a mail's To line ([`Finder::line`]),
 //! the owner draws the line, what is added and [`Finder::query`] in it, and
-//! the finder under it only while that field has the keyboard.
+//! the finder under it only while that field has the keyboard. There the
+//! words and the arrows alone choose what Enter adds: a pointer resting on
+//! the list lights a row only while neither has, and Enter passes it by.
 
 use crate::text::fuzzy;
 use crate::theme::{Theme, size, theme};
@@ -79,7 +81,8 @@ pub struct Finder {
     /// The field's words, as last typed.
     words: String,
     choices: Vec<Choice>,
-    /// A row above the others, whatever is typed ("New agent…").
+    /// A row above the others, whatever is typed ("New agent…"); on a line,
+    /// the last one.
     first: Option<Choice>,
     /// The chips: the kind each narrows to, and its words.
     chips: Vec<(&'static str, &'static str)>,
@@ -92,6 +95,8 @@ pub struct Finder {
     /// the user typed, moved or pointed: Enter on an untouched list takes
     /// nothing.
     lit: Highlight<SharedString>,
+    /// Typed words or an arrow lit the row, not the pointer.
+    is_keyed: bool,
     /// The user marked rows since the finder was cleared: while any is
     /// chosen, Enter leaves instead of taking the lit row too.
     marking: bool,
@@ -126,6 +131,7 @@ impl Finder {
             chosen: vec![],
             several: false,
             lit: Highlight::new(),
+            is_keyed: false,
             marking: false,
             rows: 8,
             name,
@@ -150,8 +156,9 @@ impl Finder {
 
     /// Its field stands on a line its owner draws, after what was added
     /// there: the finder draws only what can still be added, without boxes.
-    /// Enter, Tab or a click adds the lit one; with nothing typed or lit,
-    /// Enter and Tab leave. Words that find nothing keep Enter on the line.
+    /// A click adds a row; Enter and Tab add the one typed words or an arrow
+    /// lit, and with neither they leave, wherever the pointer rests. Words
+    /// that find nothing keep Enter on the line.
     pub fn line(mut self, cx: &mut Context<Self>) -> Self {
         self.query.update(cx, |f, _| f.set_bare());
         self.on_line = true;
@@ -188,8 +195,14 @@ impl Finder {
 
     /// Starts again: no words, no chip, nothing lit, from the top.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.query.update(cx, |f, cx| f.set("", false, cx));
-        self.words.clear();
+        self.put(String::new(), cx);
+    }
+
+    /// Starts again with `words` in the field.
+    pub fn put(&mut self, words: String, cx: &mut Context<Self>) {
+        self.query.update(cx, |f, cx| f.set(&words, false, cx));
+        self.is_keyed = !words.trim().is_empty();
+        self.words = words;
         self.chip = None;
         self.lit.set(None);
         self.lit.scroll().set_offset(gpui::Point::default());
@@ -197,25 +210,30 @@ impl Finder {
         cx.notify();
     }
 
+    /// The words in the field, as last typed.
+    pub fn words(&self) -> &str {
+        self.words.trim()
+    }
+
     /// The ids of the rows drawn, the first row with them, in order.
     fn order(&self) -> Vec<SharedString> {
         let first = self.first.iter().map(|c| c.id.clone());
-        first
-            .chain(self.shown().into_iter().map(|(c, _)| c.id.clone()))
-            .collect()
+        let shown = self.shown().into_iter().map(|(c, _)| c.id.clone());
+        match self.on_line {
+            true => shown.chain(first).collect(),
+            false => first.chain(shown).collect(),
+        }
     }
 
-    /// Where the lit row rests: on the best match, below the first row.
+    /// Where the lit row rests: on the best match, whichever side of it the
+    /// first row stands.
     fn top(&self) -> Option<SharedString> {
-        let order = self.order();
-        let has_first = self.first.is_some();
+        let best = self.shown().first().map(|(c, _)| c.id.clone());
         // On a line, words that find nothing never add the first row.
-        if self.on_line && has_first && order.len() == 1 && !self.words.trim().is_empty() {
+        if best.is_none() && self.on_line && !self.words().is_empty() {
             return None;
         }
-        order
-            .get(usize::from(has_first && order.len() > 1))
-            .cloned()
+        best.or_else(|| self.first.as_ref().map(|c| c.id.clone()))
     }
 
     /// The narrowing by chip changed: the best match is lit again, when
@@ -261,9 +279,17 @@ impl Finder {
         }
     }
 
+    /// The row Enter and Tab take: the lit one, but on a line none that the
+    /// pointer alone lit.
+    fn takes(&self) -> Option<SharedString> {
+        self.lit().filter(|_| !self.on_line || self.is_keyed)
+    }
+
     /// What the user did to a row: the pointer lit it, or a click took it.
     fn picked(&mut self, pick: &Pick<SharedString>, cx: &mut Context<Self>) {
         match pick {
+            // The lit row is what Enter adds: the pointer does not move it.
+            Pick::Point(_) if self.on_line && self.is_keyed && self.lit().is_some() => {}
             Pick::Point(id) => {
                 if self.lit.point(id.clone()) {
                     cx.notify();
@@ -282,38 +308,45 @@ impl Finder {
         let first = self.first.as_ref().map(|c| c.id.clone());
         match ev {
             FieldEvent::Changed => {
-                let top = self.top();
+                self.is_keyed = !self.words().is_empty();
+                // Nothing typed on a line lights nothing: Enter leaves it.
+                let top = self.top().filter(|_| !self.on_line || self.is_keyed);
                 self.lit.set(top);
             }
-            FieldEvent::Up | FieldEvent::Down => match self.lit() {
-                Some(at) => {
-                    self.lit.set(Some(at));
-                    let by = if *ev == FieldEvent::Up { -1 } else { 1 };
-                    self.lit.step(&order, Step::By(by));
+            FieldEvent::Up | FieldEvent::Down => {
+                self.is_keyed = true;
+                match self.lit() {
+                    Some(at) => {
+                        self.lit.set(Some(at));
+                        let by = if *ev == FieldEvent::Up { -1 } else { 1 };
+                        self.lit.step(&order, Step::By(by));
+                    }
+                    // The first move lights the row the list rests on.
+                    None => {
+                        let top = self.top();
+                        self.lit.set(top);
+                    }
                 }
-                // The first move lights the row the list rests on.
-                None => {
-                    let top = self.top();
-                    self.lit.set(top);
-                }
-            },
-            FieldEvent::Submit => match self.lit() {
+            }
+            FieldEvent::Submit => match self.takes() {
                 Some(_) if self.marking && !self.chosen.is_empty() => cx.emit(FinderEvent::Leave),
                 Some(id) => cx.emit(FinderEvent::Take(id)),
                 // Nothing was found to add: the words stay to be mended.
                 None if self.on_line && !self.words.trim().is_empty() => {}
                 None => cx.emit(FinderEvent::Leave),
             },
-            FieldEvent::Tab => match self.lit().filter(|id| Some(id) != first.as_ref()) {
-                Some(id) if self.several => {
-                    self.marking = true;
-                    cx.emit(FinderEvent::Mark(id.clone()));
-                    self.lit.set(Some(id));
-                    self.lit.step(&order, Step::By(1));
+            FieldEvent::Tab => {
+                match (self.takes()).filter(|id| self.on_line || Some(id) != first.as_ref()) {
+                    Some(id) if self.several => {
+                        self.marking = true;
+                        cx.emit(FinderEvent::Mark(id.clone()));
+                        self.lit.set(Some(id));
+                        self.lit.step(&order, Step::By(1));
+                    }
+                    Some(id) => cx.emit(FinderEvent::Take(id)),
+                    None => cx.emit(FinderEvent::Leave),
                 }
-                Some(id) => cx.emit(FinderEvent::Take(id)),
-                None => cx.emit(FinderEvent::Leave),
-            },
+            }
             FieldEvent::TabBack => cx.emit(FinderEvent::Back),
             _ => return,
         }
@@ -474,12 +507,15 @@ impl Render for Finder {
             })
             // Whole rows, so the last one shown is never cut through.
             .max_h(px(self.rows as f32 * size::ROW));
-        if let Some(first) = self.first.clone() {
-            list = list.child(self.row(&rows, &first, &[], true, &t, cx));
+        let first = self.first.clone();
+        let mut first = first.map(|first| self.row(&rows, &first, &[], true, &t, cx));
+        if !self.on_line {
+            list = list.children(first.take());
         }
         for (c, at) in &shown {
             list = list.child(self.row(&rows, c, at, false, &t, cx));
         }
+        list = list.children(first);
         // The chips, each with how many it holds; only when one of them
         // tells some rows from the others.
         let counts: Vec<usize> = self
@@ -704,6 +740,72 @@ mod tests {
                 FinderEvent::Mark("a".into()),
                 FinderEvent::Leave,
                 FinderEvent::Back
+            ]
+        );
+    }
+
+    /// On a line, a row the pointer lit is not what Enter and Tab add: with
+    /// nothing typed they leave, and else they take what the words or an
+    /// arrow lit.
+    #[gpui::test]
+    fn on_a_line_the_pointer_does_not_choose_what_enter_adds(cx: &mut gpui::TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+        cx.update(|cx| cx.set_global(crate::theme::Theme::default()));
+        let (f, cx) = cx.add_window_view(|_, cx| Finder::new("t", "", cx).line(cx));
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let into = heard.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&f, move |_, ev: &FinderEvent, _| {
+                into.borrow_mut().push(ev.clone())
+            })
+            .detach()
+        });
+        let row = |id: &str| Choice {
+            id: id.to_string().into(),
+            label: id.into(),
+            ..Default::default()
+        };
+        let take = |id: &str| FinderEvent::Take(id.to_string().into());
+        let typed = |f: &mut Finder, words: &str, cx: &mut Context<Finder>| {
+            f.query.update(cx, |q, cx| q.set(words, false, cx));
+            f.field(&FieldEvent::Changed, cx);
+        };
+        let point = |f: &mut Finder, id: &str, cx: &mut Context<Finder>| {
+            f.picked(&Pick::Point(id.to_string().into()), cx)
+        };
+        f.update(cx, |f, cx| {
+            let rows = vec![row("ant"), row("bee"), row("beetle")];
+            f.offer(Some(row("new")), rows, vec![], vec![]);
+            assert_eq!(f.order().last().unwrap(), "new", "the first row is last");
+            for ev in [FieldEvent::Submit, FieldEvent::Tab] {
+                point(f, "bee", cx);
+                f.field(&ev, cx);
+            }
+            // An arrow goes on from there, and now Enter takes it.
+            f.field(&FieldEvent::Down, cx);
+            point(f, "ant", cx);
+            f.field(&FieldEvent::Submit, cx);
+            f.clear(cx);
+            typed(f, "bee", cx);
+            point(f, "beetle", cx);
+            f.field(&FieldEvent::Tab, cx);
+            // The words taken back, nothing is typed again.
+            typed(f, "", cx);
+            f.field(&FieldEvent::Submit, cx);
+            // Words that find nothing do not add the new one.
+            typed(f, "zz", cx);
+            f.field(&FieldEvent::Submit, cx);
+        });
+        cx.run_until_parked();
+        let leave = FinderEvent::Leave;
+        assert_eq!(
+            *heard.borrow(),
+            [
+                leave.clone(),
+                leave.clone(),
+                take("beetle"),
+                take("bee"),
+                leave
             ]
         );
     }

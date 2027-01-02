@@ -804,7 +804,8 @@ impl TextField {
         for (start, line) in &self.lines {
             let h = line.size(line_height).height.max(line_height);
             if p.y < y + h || std::ptr::eq(line, &self.lines.last().unwrap().1) {
-                let local = point(p.x - o.x, (p.y - y).max(px(0.)));
+                // Under the text, where a tall box has room, is its last row.
+                let local = point(p.x - o.x, (p.y - y).clamp(px(0.), h - px(1.)));
                 let i = line
                     .closest_index_for_position(local, line_height)
                     .unwrap_or_else(|i| i);
@@ -1769,6 +1770,19 @@ mod tests {
                 .justify_end()
                 .child(self.0.clone())
         }
+    }
+
+    #[gpui::test]
+    fn a_press_under_the_text_goes_to_its_last_row(cx: &mut gpui::TestAppContext) {
+        let (f, cx) = area(cx, "one\ntwo", |f| f.prose());
+        cx.run_until_parked();
+        f.read_with(cx, |f, _| {
+            let b = f.bounds.unwrap();
+            let lh = line_height(f.text_size);
+            let under = b.bottom() + px(200.);
+            assert_eq!(f.index_at(point(b.right(), under), lh), 7, "its end");
+            assert_eq!(f.index_at(point(b.left(), under), lh), 4, "its start");
+        });
     }
 
     /// The window grows shorter and the text area moves up with its foot,

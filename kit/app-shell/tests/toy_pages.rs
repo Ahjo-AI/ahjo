@@ -2002,7 +2002,14 @@ fn what_is_there_for_one_act_is_dragged_by_its_top_edge(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
     let kept = |cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| s.hub().read(cx).settings.passing_height)
+        shell.read_with(cx, |s, cx| {
+            s.hub()
+                .read(cx)
+                .settings
+                .passing_heights
+                .get("toy-a/send")
+                .copied()
+        })
     };
     let tall = |cx: &mut VisualTestContext| {
         let top = ahjo_testkit::app::held_still(cx, "panel-under-line").top();
@@ -2031,6 +2038,12 @@ fn what_is_there_for_one_act_is_dragged_by_its_top_edge(cx: &mut TestAppContext)
     drag(cx, &[-1000.]);
     let most = 1100. - size::TAB_BAR - size::PART_MIN;
     assert_eq!(kept(cx), Some(most), "the tabs over it keep their least");
+    // Another has its own height, and this one's waits for it.
+    let card = cx.new(|cx| Note::new("card", cx));
+    cx.update(|_, cx| host.show_panel(Panel::new("card", card).passing(), cx));
+    assert!((tall(cx) - share).abs() < 2., "{} {share}", tall(cx));
+    cx.update(|_, cx| host.close_panel("card", cx));
+    assert!((tall(cx) - most).abs() < 2., "{} {most}", tall(cx));
     // A lower window takes from it, and the height kept waits.
     cx.simulate_resize(gpui::size(px(1400.), px(800.)));
     cx.run_until_parked();
@@ -2042,7 +2055,9 @@ fn what_is_there_for_one_act_is_dragged_by_its_top_edge(cx: &mut TestAppContext)
         let text = std::fs::read_to_string(&settings).ok()?;
         ahjo_app_kit::settings::Settings::parse(&text)
             .expect("parsed")
-            .passing_height
+            .passing_heights
+            .get("toy-a/send")
+            .copied()
     };
     for _ in 0..200 {
         if read() == Some(most) {

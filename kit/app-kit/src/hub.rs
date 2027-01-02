@@ -844,10 +844,20 @@ impl Hub {
         cx.notify();
     }
 
-    /// The height of what is there for one act under the panel's tabs, as
+    /// The height of `name`, there for one act under the panel's tabs, as
     /// dragged, or none for its share; `keep` writes it for the next run.
-    pub fn set_passing_height(&mut self, height: Option<f32>, keep: bool, cx: &mut Context<Self>) {
-        self.settings.passing_height = height;
+    pub fn set_passing_height(
+        &mut self,
+        name: &str,
+        height: Option<f32>,
+        keep: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let heights = &mut self.settings.passing_heights;
+        match height {
+            Some(height) => drop(heights.insert(name.to_string(), height)),
+            None => drop(heights.remove(name)),
+        }
         if keep {
             self.save(cx);
         }

@@ -54,10 +54,10 @@ pub struct Settings {
     /// The panel's width while its content stands in columns
     /// ([`crate::panel::Panel::wide`]), as last dragged.
     pub wide_panel_width: f32,
-    /// The height of what is there for one act under the panel's tabs
-    /// ([`crate::panel::Panel::passing`]), once dragged.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub passing_height: Option<f32>,
+    /// The heights of what is there for one act under the panel's tabs
+    /// ([`crate::panel::Panel::passing`]), once dragged, by its name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub passing_heights: BTreeMap<String, f32>,
     /// The widths of the pages' columns that were dragged, by the column's
     /// name ([`crate::column::Column`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -136,7 +136,7 @@ impl Default for Settings {
             panel_edge: "right".into(),
             panel_width: crate::theme::size::PANEL,
             wide_panel_width: crate::theme::size::PANEL_WIDE,
-            passing_height: None,
+            passing_heights: BTreeMap::new(),
             columns: Default::default(),
             nodes: Default::default(),
             told: Default::default(),

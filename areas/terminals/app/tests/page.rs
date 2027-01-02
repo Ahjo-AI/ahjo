@@ -2740,12 +2740,12 @@ fn launches_use_each_tile_grid(cx: &mut TestAppContext) {
     until(cx, "send launcher", |cx| {
         cx.debug_bounds("send-body").is_some()
     });
-    scroll_to_launch(cx, "send-body");
+    scroll_to_launch(cx, "send-above");
     // Send's launcher comes after one per window.
     let send_launch: &'static str = Box::leak(format!("launch-{MAX_WINDOWS}").into_boxed_str());
     until(cx, "visible send launch button", |cx| {
         cx.debug_bounds(send_launch)
-            .zip(cx.debug_bounds("send-body"))
+            .zip(cx.debug_bounds("send-above"))
             .is_some_and(|(button, viewport)| viewport.contains(&button.center()))
     });
     click(cx, send_launch.into());
@@ -5709,7 +5709,7 @@ fn window_send_hands_its_session_to_another_picked_instead(cx: &mut TestAppConte
     until(cx, "beta added", |cx| {
         cx.debug_bounds("send-aimed-alpha,beta").is_some()
     });
-    click(cx, "send-drop-alpha".into());
+    click(cx, format!("send-drop-{}::alpha", running.node));
     until(cx, "Send aimed at beta instead", |cx| {
         cx.debug_bounds("send-aimed-beta").is_some()
     });
@@ -6882,17 +6882,45 @@ fn send_goes_to_every_session_on_the_to_line(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab");
     cx.simulate_input("alpha");
     cx.simulate_keystrokes("enter");
-    // Escape is done with the line, its words gone; Send stays.
-    cx.simulate_input("left");
+    // Escape is done with the line; Send stays, and so do words that are
+    // nobody: nothing goes while they stand there.
+    cx.simulate_input("bet");
     cx.simulate_keystrokes("escape");
     until(cx, "only the message", |cx| !listed(cx));
     until(cx, "both on the line", |cx| {
         cx.debug_bounds("send-aimed-beta,alpha").is_some()
     });
-    let left = page.read_with(cx, |p, cx| {
-        p.send_finder.read(cx).query.read(cx).text.clone()
+    let left = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, cx| p.send_finder.read(cx).words().to_string())
+    };
+    until(cx, "said to be nobody", |cx| {
+        cx.debug_bounds("send-stray").is_some()
     });
-    assert_eq!(left, "");
+    let sends = ["enter", "ctrl-enter"];
+    for keys in sends {
+        cx.simulate_keystrokes(keys);
+        until(cx, "why nothing went", |cx| {
+            cx.debug_bounds("send-strayed").is_some()
+        });
+        assert!(page.read_with(cx, |p, _| p.send.sending.is_empty()));
+    }
+    click(cx, "send-go".into());
+    assert!(page.read_with(cx, |p, _| p.send.sending.is_empty()));
+    assert_eq!(left(cx), "bet");
+    click(cx, "send-drop-words".into());
+    until(cx, "nothing said any more", |cx| {
+        cx.debug_bounds("send-strayed").is_none() && cx.debug_bounds("send-stray").is_none()
+    });
+    assert!(aimed(cx) == ["beta", "alpha"] && left(cx).is_empty());
+    // A session's whole name adds it as the line is left.
+    cx.simulate_keystrokes("tab backspace backspace");
+    cx.simulate_input("beta");
+    cx.simulate_keystrokes("escape");
+    until(cx, "beta added by its name", |cx| aimed(cx) == ["beta"]);
+    assert_eq!(left(cx), "");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("alpha");
+    cx.simulate_keystrokes("enter escape");
     // Enter on the line with nothing typed goes on to the message too.
     cx.simulate_keystrokes("tab enter");
     assert!(line(cx).is_none(), "the message has the keyboard");
@@ -7080,6 +7108,11 @@ fn send_anyway_gives_a_shell_the_line_naming_a_session(cx: &mut TestAppContext) 
     until(cx, "left out for the shell, with Send anyway", |cx| {
         cx.debug_bounds("send-anyway").is_some()
     });
+    // The list is over it until the line is left.
+    cx.simulate_keystrokes("escape");
+    until(cx, "the list gone", |cx| {
+        cx.debug_bounds("send-offered").is_none()
+    });
     click(cx, "send-anyway".into());
     until(cx, "and the way back", |cx| {
         cx.debug_bounds("send-leave-out").is_some()
@@ -7151,6 +7184,7 @@ fn sends_buttons_stay_in_view_in_the_least_panel(cx: &mut TestAppContext) {
         tmux(&running, &["new-session", "-d", "-s", &name]);
     }
     let (shell, cx, settings) = open_with_alpha(&running, "send-least", cx);
+    cx.update(|window, _| window.activate_window());
     let page = PAGE.with(|p| p.borrow().clone()).unwrap();
     until(cx, "all listed", |cx| {
         page.read_with(cx, |p, _| p.fleet.all.len() >= 10)
@@ -7158,7 +7192,7 @@ fn sends_buttons_stay_in_view_in_the_least_panel(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| {
         s.hub().update(cx, |h, cx| {
             h.set_panel_width(size::PANEL_MIN, false, cx);
-            h.set_passing_height(Some(0.), false, cx);
+            h.set_passing_height("sessions/send", Some(0.), false, cx);
         })
     });
     // Under a tab, where its height is its own; alone it fills the panel.
@@ -7195,6 +7229,31 @@ fn sends_buttons_stay_in_view_in_the_least_panel(cx: &mut TestAppContext) {
         );
         let least = px(20.);
         assert!(acts.top() - to.bottom() > least, "{when}: no room between");
+        // One of those it goes to can be seen, the last while adding.
+        let all = page.read_with(cx, |p, _| p.send_targets.clone());
+        let one = match when {
+            "adding" => all.last(),
+            _ => all.first(),
+        };
+        let chip = format!("send-drop-{}", one.unwrap().text());
+        let chip = cx.debug_bounds(Box::leak(chip.into_boxed_str())).unwrap();
+        assert!(
+            chip.top() >= to.top() && chip.bottom() <= to.bottom(),
+            "{when}: no chip in view: {chip:?} in {to:?}"
+        );
+    };
+    // The message itself, two lines of it, and its last line with the caret.
+    let can_be_written = |cx: &mut VisualTestContext, when: &str| {
+        let acts = ahjo_testkit::app::held_still(cx, "send-acts");
+        let to = cx.debug_bounds("send-to").unwrap();
+        let message = page.read_with(cx, |p, cx| p.send_message.read(cx).bounds());
+        let message = message.expect("drawn");
+        assert!(
+            message.top() > to.bottom()
+                && message.bottom() < acts.top()
+                && message.size.height >= px(34.),
+            "{when}: {message:?} between {to:?} and {acts:?}"
+        );
     };
     in_view(cx, "adding");
     cx.simulate_keystrokes("enter");
@@ -7202,10 +7261,228 @@ fn sends_buttons_stay_in_view_in_the_least_panel(cx: &mut TestAppContext) {
         cx.debug_bounds("send-offered").is_none()
     });
     in_view(cx, "writing");
+    until(cx, "left out for the shells", |cx| {
+        cx.debug_bounds("send-anyway").is_some()
+    });
+    cx.simulate_input("one\ntwo\nthree\nfour");
+    can_be_written(cx, "with a note over it");
+    let above = ahjo_testkit::app::held_still(cx, "send-above");
+    let anyway = cx.debug_bounds("send-anyway").unwrap();
+    assert!(
+        anyway.top() >= above.top() && anyway.bottom() <= above.bottom() + px(2.),
+        "the note is in view: {anyway:?} in {above:?}"
+    );
+    // Why nothing went takes its room from what stands over the message.
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("nobody");
+    cx.simulate_keystrokes("escape enter");
+    until(cx, "why nothing went", |cx| {
+        cx.debug_bounds("send-strayed").is_some()
+    });
+    can_be_written(cx, "with why nothing went");
     assert!(
         cx.debug_bounds("toy-note").is_some(),
         "the tab stays over it"
     );
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A new agent takes the place of the sessions chosen, and gives it back: taken
+/// off, they are there again, and its session, still launching, gets nothing.
+#[gpui::test]
+fn a_new_agent_taken_off_gives_the_chosen_sessions_back(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-new-agent") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-new-agent", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let beta = format!("row-{}::beta", running.node);
+    let beta: &'static str = Box::leak(beta.into_boxed_str());
+    until(cx, "beta listed", |cx| cx.debug_bounds(beta).is_some());
+    cx.simulate_keystrokes("ctrl-shift-enter");
+    until(cx, "Send opened", |cx| {
+        cx.debug_bounds("send-aimed-alpha").is_some()
+    });
+    cx.simulate_input("for alpha alone");
+    cx.simulate_keystrokes("tab");
+    until(cx, "the sessions to add", |cx| {
+        cx.debug_bounds("send-target-first").is_some()
+    });
+    let row = format!("send-target-{}::beta", running.node);
+    let row = cx
+        .debug_bounds(Box::leak(row.into_boxed_str()))
+        .expect("beta offered");
+    let first = cx.debug_bounds("send-target-first").unwrap();
+    assert!(first.top() >= row.bottom(), "a new agent is the last row");
+    click(cx, "send-target-first".into());
+    until(cx, "the new agent alone", |cx| {
+        cx.debug_bounds("send-aimed-new-agent").is_some()
+    });
+    let alpha = format!("send-drop-{}::alpha", running.node);
+    let alpha: &'static str = Box::leak(alpha.into_boxed_str());
+    assert!(cx.debug_bounds(alpha).is_none(), "it does not go to alpha");
+    // As its launch is asked for, and as its session has yet to be listed.
+    let launching = |cx: &mut VisualTestContext, is_answered: bool| {
+        page.update(cx, |p, cx| {
+            p.send.new_agent = true;
+            if is_answered {
+                p.send.waiting = Some((running.node.clone(), "$99".into()));
+            } else {
+                p.send_launching(&running.node, 4242);
+            }
+            cx.notify();
+        });
+        until(cx, "the new agent on the line", |cx| {
+            cx.debug_bounds("send-aimed-new-agent").is_some()
+        });
+    };
+    let goes_to = |cx: &mut VisualTestContext, names: &[&str]| {
+        page.read_with(cx, |p, cx| {
+            assert!(p.send.launch.is_none() && p.send.waiting.is_none());
+            assert!(!p.send.new_agent);
+            assert!(
+                p.send_targets
+                    .iter()
+                    .map(|k| k.name.as_str())
+                    .eq(names.iter().copied())
+            );
+            assert_eq!(p.send_message.read(cx).text, "for alpha alone");
+        });
+    };
+    for is_answered in [false, true] {
+        launching(cx, is_answered);
+        click(cx, "send-drop-new-agent".into());
+        until(cx, "alpha back", |cx| {
+            cx.debug_bounds("send-aimed-alpha").is_some()
+        });
+        goes_to(cx, &["alpha"]);
+    }
+    for is_answered in [false, true] {
+        launching(cx, is_answered);
+        add_to_send(cx, format!("send-target-{}::beta", running.node));
+        until(cx, "beta beside alpha", |cx| {
+            cx.debug_bounds("send-aimed-alpha,beta").is_some()
+        });
+        goes_to(cx, &["alpha", "beta"]);
+        click(cx, format!("send-drop-{}::beta", running.node));
+        cx.simulate_keystrokes("escape");
+        until(cx, "the list gone", |cx| {
+            cx.debug_bounds("send-offered").is_none()
+        });
+    }
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A new agent taken off while it launches starts without the message, and the
+/// keyboard stays in the message: what is typed on is not for a terminal.
+#[gpui::test]
+fn a_launch_taken_off_the_to_line_leaves_the_message_alone(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-launch-off") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-launch-off", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    cx.simulate_keystrokes("ctrl-shift-enter");
+    until(cx, "Send opened", |cx| {
+        cx.debug_bounds("send-aimed-alpha").is_some()
+    });
+    cx.simulate_input("for alpha");
+    let launch: &'static str = Box::leak(format!("launch-{MAX_WINDOWS}").into_boxed_str());
+    add_to_send(cx, "send-target-first".into());
+    until(cx, "the launcher", |cx| cx.debug_bounds(launch).is_some());
+    scroll_to_launch(cx, "send-above");
+    let sessions = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.fleet.all.len());
+    let before = sessions(cx);
+    // The session is listed no sooner than its launch is answered, and that
+    // is heard only between two looks at the app.
+    let at = ahjo_testkit::app::held_still(cx, launch).center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+    page.update(cx, |p, _| assert!(p.send.launch.is_none()));
+    cx.update(|window, cx| {
+        let up = gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+        page.update(cx, |p, cx| {
+            assert!(p.send.launch.is_some(), "launching");
+            p.send_drop_new_agent(window, cx);
+        });
+    });
+    until(cx, "the new session", |cx| sessions(cx) > before);
+    cx.run_until_parked();
+    cx.simulate_input(" alone");
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.send_message.read(cx).text, "for alpha alone");
+        assert!(p.send_targets.iter().map(|k| k.name.as_str()).eq(["alpha"]));
+        assert!(p.send.sending.is_empty());
+    });
+    let names = tmux(&running, &["list-sessions", "-F", "#{session_name}"]);
+    for name in names.lines() {
+        let screen = tmux(&running, &["capture-pane", "-p", "-t", name]);
+        assert!(!screen.contains("for alpha"), "{name} got it: {screen}");
+    }
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// Two nodes may each have a session of one name: each is told from the other
+/// on its chip and its row, taken off alone, and never added by the name.
+#[gpui::test]
+fn send_tells_two_sessions_of_one_name_apart(cx: &mut TestAppContext) {
+    let (Some(running), Some(other)) = (start("terminals-send-twins"), start("terminals-twins-2"))
+    else {
+        return;
+    };
+    let folder = format!("ahjo-terminals-send-twins-{}", std::process::id());
+    let folder = std::env::temp_dir().join(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let others = serde_json::json!({ "others": [other.url.clone()] });
+    std::fs::write(folder.join("app.json"), others.to_string()).unwrap();
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-twins", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    until(cx, "a beta on each node", |cx| {
+        page.read_with(cx, |p, _| {
+            p.fleet.all.iter().filter(|s| s.name == "beta").count() == 2
+        })
+    });
+    cx.simulate_keystrokes("ctrl-shift-enter");
+    until(cx, "Send opened", |cx| cx.debug_bounds("send-to").is_some());
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("beta");
+    cx.simulate_keystrokes("escape");
+    until(cx, "a name of two is nobody's", |cx| {
+        cx.debug_bounds("send-stray").is_some()
+    });
+    click(cx, "send-drop-words".into());
+    for node in [&running.node, &other.node] {
+        add_to_send(cx, format!("send-target-{node}::beta"));
+        cx.simulate_keystrokes("escape");
+        until(cx, "the list gone", |cx| {
+            cx.debug_bounds("send-offered").is_none()
+        });
+    }
+    until(cx, "both on the line", |cx| {
+        cx.debug_bounds("send-aimed-alpha,beta,beta").is_some()
+    });
+    let said = page.read_with(cx, |p, _| {
+        let of = |k: &ahjo_terminals_app::store::sessions::Key| p.send_named(k);
+        p.send_targets.iter().map(of).collect::<Vec<_>>()
+    });
+    assert!(said[1] != said[2], "{said:?}");
+    click(cx, format!("send-drop-{}::beta", other.node));
+    until(cx, "only the second taken off", |cx| {
+        page.read_with(cx, |p, _| {
+            p.send_targets
+                .iter()
+                .map(|k| k.node.as_str())
+                .eq([running.node.as_str(); 2])
+        })
+    });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 

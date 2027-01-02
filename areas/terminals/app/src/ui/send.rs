@@ -13,9 +13,11 @@
 //! click) in the shared finder ([`ahjo_app_kit::widgets::finder`]), whose list
 //! shows only while that line has the keyboard. Each stands there as a chip;
 //! Backspace with nothing typed takes the last one off, and Enter or Tab goes
-//! on to the message, as Escape does. The message has all the room the
-//! line and the buttons leave; what does not fit scrolls between them, so
-//! both stay in view. Enter in the message sends
+//! on to the message, as Escape does. A message goes only to the chips that
+//! are seen: words left on the line that add nobody stay there, said to be
+//! nobody, and Send stops at them. The message has all the room the line and
+//! the buttons leave; what goes with it scrolls over it, so that all three
+//! stay in view. Enter in the message sends
 //! (paste and submit), Shift+Enter breaks the line, Ctrl+Enter or Paste
 //! only pastes. Files dropped on the panel (from the computer, or from
 //! Files) or attached land on each target's node and their paths follow
@@ -24,7 +26,9 @@
 //! file its node writes, with a line naming it pasted (the terminals
 //! area). "New
 //! agent…" launches one and pastes the message into it without
-//! submitting, once the node finds it ready for a paste.
+//! submitting, once the node finds it ready for a paste; its chip taken off
+//! before its session is there, it starts without the message and the
+//! sessions chosen before are back.
 //!
 //! A paste into a session's terminal (Ctrl+V or a middle click) of more
 //! than five lines, or of files or a picture, and files dropped on its
@@ -42,7 +46,8 @@
 //! stays until a send of it arrives.
 //!
 //! A send that arrived everywhere closes the panel, and the word that it
-//! arrived offers Peek where it went to one session; where one failed the
+//! arrived offers Peek where it went to one session. What came into it since
+//! it was sent keeps the panel open, with that alone; where one failed the
 //! panel stays, keeps only the sessions it did not reach and says why for
 //! each. Where the reason is a rule rather than a failure (a shell would
 //! run the line naming a session; an outcome unknown might have arrived),
@@ -55,6 +60,7 @@ use super::surface;
 use crate::http;
 use crate::store::send;
 use crate::store::sessions::{self, Key};
+use crate::store::workspace::LinkState;
 use crate::theme::{alpha, size, theme};
 use ahjo_app_kit::drag::NodeFile;
 use ahjo_app_kit::widgets::field;
@@ -101,15 +107,21 @@ pub struct Draft {
     pub said: Option<String>,
     /// Where the last send did not arrive, by session, and why.
     pub missed: Vec<(Key, String)>,
-    /// Where the last send of several arrived, by name.
-    pub reached: Vec<String>,
+    /// Where the last send of several arrived.
+    pub reached: Vec<Key>,
+    /// What the send under way carries, to whom.
+    pub carried: Option<Carried>,
+    /// The last send was stopped by words on the To line that add nobody.
+    pub is_strayed: bool,
     /// A send's outcome is unknown: no sending again from here until the
     /// user says to.
     pub stuck: bool,
     /// The user chose to send the line naming a session to a shell
     /// too.
     pub anyway: bool,
-    /// The picker's "New agent…" row is chosen.
+    /// The picker's "New agent…" row is chosen: it alone is on the To line,
+    /// until taken off or its session is there, and the sessions chosen
+    /// before wait for that.
     pub new_agent: bool,
     /// Explicitly chosen pane; absent means the target tile's pane.
     pub pane: Option<u32>,
@@ -124,6 +136,14 @@ pub struct Draft {
     pub uploading: bool,
     /// The focused window's grid as the panel opened, for its launch.
     pub launch_grid: Option<super::page::Grid>,
+}
+
+/// What a send carries, as it was when the user sent it: what is written,
+/// attached or added to the To line after that is not of it.
+pub struct Carried {
+    targets: Vec<Key>,
+    message: String,
+    files: Vec<Attachment>,
 }
 
 /// What an agent handed over that the user has not seen yet.
@@ -142,10 +162,11 @@ pub struct Waits {
 }
 
 /// A session's draft while Send is open for another: what was written
-/// and attached for it.
+/// and attached for it, and the words on its To line that added nobody.
 #[derive(Default)]
 pub struct Kept {
     pub message: String,
+    pub line: String,
     pub files: Vec<Attachment>,
 }
 
@@ -211,6 +232,12 @@ impl Terminals {
                     kinds.push(WAITING);
                 }
                 let device = self.node_called(&s.node).unwrap_or_default();
+                let said = match focused.as_ref() == Some(&key) {
+                    true => Some("focused window"),
+                    false => program,
+                };
+                let detail = self.told_apart(&key).into_iter();
+                let detail = detail.chain(said.map(str::to_string)).collect::<Vec<_>>();
                 Choice {
                     id: key.text().into(),
                     label: s.name.clone(),
@@ -219,11 +246,7 @@ impl Terminals {
                         sessions::folder(s).to_string(),
                         device,
                     ],
-                    detail: if focused.as_ref() == Some(&key) {
-                        Some("focused window".into())
-                    } else {
-                        program.map(str::to_string)
-                    },
+                    detail: (!detail.is_empty()).then(|| detail.join(" · ")),
                     lead: match (sessions::waiting(s), &s.user) {
                         (Some(_), _) => Lead::Waiting,
                         (None, Some(u)) => Lead::User(u.clone()),
@@ -233,6 +256,39 @@ impl Terminals {
                 }
             })
             .collect()
+    }
+
+    /// What tells session `k` from the others with its name: the node it is
+    /// on, its user where they share that. None where its name is its own.
+    fn told_apart(&self, k: &Key) -> Option<String> {
+        let all = self.fleet.all.iter().map(Key::of);
+        let same: Vec<Key> = all.filter(|o| o.name == k.name && o != k).collect();
+        let node = || {
+            let called = self
+                .node_called(&k.node)
+                .filter(|called| !called.is_empty());
+            called.unwrap_or_else(|| k.node.clone())
+        };
+        let node = same.iter().any(|o| o.node != k.node).then(node);
+        let is_user = !k.user.is_empty() && same.iter().any(|o| o.node == k.node);
+        let words: Vec<String> = node
+            .into_iter()
+            .chain(is_user.then(|| k.user.clone()))
+            .collect();
+        (!words.is_empty()).then(|| words.join(", "))
+    }
+
+    /// Session `k` in a sentence: its name, and which of those it is.
+    pub fn send_named(&self, k: &Key) -> String {
+        match self.told_apart(k) {
+            Some(which) => format!("{} ({which})", k.name),
+            None => k.name.clone(),
+        }
+    }
+
+    /// Node `node` does not answer now.
+    fn is_node_away(&self, node: &str) -> bool {
+        !(self.fleet.get(node)).is_some_and(|c| c.state == LinkState::Open)
     }
 
     /// The session a finder row names.
@@ -350,6 +406,7 @@ impl Terminals {
         // not, until a send of it arrives (`settle`): opened for another,
         // the one shown is kept and that session's own comes back.
         let files = self.swap_draft(target.as_ref(), cx);
+        self.stop_handover(cx);
         let printed = reference
             .as_ref()
             .is_some_and(|r| r.starts_with(super::diagram::BLOCK));
@@ -365,7 +422,6 @@ impl Terminals {
             ..Default::default()
         };
         self.send_targets = target.into_iter().collect();
-        self.send_finder.update(cx, |f, cx| f.clear(cx));
     }
 
     /// Keeps the draft shown for the session it was written for and puts
@@ -374,15 +430,22 @@ impl Terminals {
     /// it is, caret and all.
     fn swap_draft(&mut self, target: Option<&Key>, cx: &mut Context<Self>) -> Vec<Attachment> {
         let files = std::mem::take(&mut self.send.files);
+        let line = self.send_finder.read(cx).words().to_string();
         if self.send.draft_for.as_ref() == target {
+            self.send_finder.update(cx, |f, cx| f.put(line, cx));
             return files;
         }
         let message = self.send_message.read(cx).text.clone();
         let shown = self.send.draft_for.take();
-        if message.is_empty() && files.is_empty() {
+        if message.is_empty() && files.is_empty() && line.is_empty() {
             self.send_drafts.remove(&shown);
         } else {
-            self.send_drafts.insert(shown, Kept { message, files });
+            let kept = Kept {
+                message,
+                line,
+                files,
+            };
+            self.send_drafts.insert(shown, kept);
         }
         let kept = self
             .send_drafts
@@ -390,6 +453,7 @@ impl Terminals {
             .unwrap_or_default();
         self.send_message
             .update(cx, |f, cx| f.set(&kept.message, false, cx));
+        (self.send_finder).update(cx, |f, cx| f.put(kept.line, cx));
         kept.files
     }
 
@@ -413,29 +477,86 @@ impl Terminals {
         cx.notify();
     }
 
+    /// Send's launcher is done and goes: the keyboard stays on the To line,
+    /// or is in the message.
+    pub(super) fn send_keep_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_adding(window, cx) {
+            field::focus(&self.send_message, window, cx);
+        }
+    }
+
     /// The To line has the keyboard.
     fn is_adding(&self, window: &Window, cx: &gpui::App) -> bool {
         self.send_finder.read(cx).query.read(cx).is_focused(window)
     }
 
-    /// The keyboard left the To line: letters that added nobody go. Another
-    /// window in front leaves them.
+    /// The keyboard left the To line: a session's whole name there adds it,
+    /// other words stay, in view, adding nobody. With none left the first of
+    /// those added shows again.
+    /// Another window in front is no leaving.
     pub(super) fn send_line_left(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.is_adding(window, cx) {
-            self.send_finder.update(cx, |f, cx| f.clear(cx));
-            cx.notify();
+        if self.is_adding(window, cx) {
+            return;
         }
+        let words = self.stray_words(cx).unwrap_or_default();
+        if words.is_empty() {
+            self.send_to_scroll.set_offset(gpui::Point::default());
+        } else {
+            self.send_to_scroll.scroll_to_bottom();
+        }
+        self.send_finder.update(cx, |f, cx| f.put(words, cx));
+        cx.notify();
     }
 
-    /// Adds `keys` to the sessions Send goes to.
-    fn send_add(&mut self, keys: Vec<Key>) {
+    /// The words on the To line that add nobody. The whole name of one
+    /// session, and of no other, adds it first; beside a new agent it would
+    /// take its place, so there it stays words.
+    fn stray_words(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let words = self.send_finder.read(cx).words().to_string();
+        if words.is_empty() {
+            return None;
+        }
+        if !self.send.new_agent {
+            let mut named = self.fleet.all.iter().filter(|s| s.name == words);
+            if let (Some(one), None) = (named.next(), named.next()) {
+                let key = Key::of(one);
+                self.send_add(vec![key], cx);
+                return None;
+            }
+        }
+        Some(words)
+    }
+
+    /// Adds `keys` to the sessions Send goes to, in the place of a new agent.
+    fn send_add(&mut self, keys: Vec<Key>, cx: &mut Context<Self>) {
+        self.send_changed();
         self.send.new_agent = false;
+        self.stop_handover(cx);
         for key in keys {
             if !self.send_targets.contains(&key) {
                 self.send_targets.push(key);
             }
         }
         self.send.pane = None;
+        self.send_finder.update(cx, |f, cx| f.clear(cx));
+        self.send_to_scroll.scroll_to_bottom();
+    }
+
+    /// Whom it goes to is another choice now: how the last send went is over.
+    fn send_changed(&mut self) {
+        self.send.said = None;
+        self.send.missed.clear();
+        self.send.stuck = false;
+        self.send.is_strayed = false;
+    }
+
+    /// The new agent being launched does not get the message any more.
+    fn stop_handover(&mut self, cx: &mut Context<Self>) {
+        let launch = self.send.launch.take().is_some();
+        if self.send.waiting.take().is_some() || launch {
+            self.launchers[SEND].update(cx, |l, cx| l.done(cx));
+            self.send.said = Some("The new agent starts without the message.".into());
+        }
     }
 
     /// What the finder heard: a session taken joins those on the To line,
@@ -452,8 +573,9 @@ impl Terminals {
                 return;
             }
             FinderEvent::Take(id) if id.as_ref() == NEW_AGENT => {
+                self.send_changed();
                 self.send.new_agent = true;
-                self.send_targets.clear();
+                self.send_finder.update(cx, |f, cx| f.clear(cx));
                 let l = self.launchers[SEND].clone();
                 l.update(cx, |l, cx| l.focus_first(window, cx));
             }
@@ -461,18 +583,13 @@ impl Terminals {
                 let Some(key) = self.send_key(id) else {
                     return;
                 };
-                self.send_add(vec![key]);
+                self.send_add(vec![key], cx);
             }
             FinderEvent::MarkAll(ids) => {
                 let keys = ids.iter().filter_map(|id| self.send_key(id)).collect();
-                self.send_add(keys);
+                self.send_add(keys, cx);
             }
         }
-        self.send_finder.update(cx, |f, cx| f.clear(cx));
-        self.send_to_scroll.scroll_to_bottom();
-        self.send.said = None;
-        self.send.missed.clear();
-        self.send.stuck = false;
         cx.notify();
     }
 
@@ -488,11 +605,18 @@ impl Terminals {
         cx.notify();
     }
 
-    /// Takes the new agent off the To line.
-    fn send_drop_new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes the new agent off the To line: the sessions chosen before it are
+    /// back.
+    pub fn send_drop_new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_changed();
         self.send.new_agent = false;
-        self.send.said = None;
-        self.send_to_line(window, cx);
+        self.stop_handover(cx);
+        if self.is_adding(window, cx) {
+            self.send_to_line(window, cx);
+        } else {
+            self.send_resume(window, cx);
+        }
+        cx.notify();
     }
 
     /// Backspace on the To line with nothing typed takes the last one off.
@@ -510,7 +634,14 @@ impl Terminals {
 
     /// Send (Enter) or Paste only (Ctrl+Enter) to the chosen targets.
     pub fn send_now(&mut self, enter: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || self.send.stuck {
+        if self.busy() || self.send.stuck || self.send.launch.is_some() {
+            return;
+        }
+        // Words meant for a session never pass for one it went to.
+        self.send.is_strayed = self.stray_words(cx).is_some();
+        if self.send.is_strayed {
+            self.send.said = None;
+            cx.notify();
             return;
         }
         if self.send.new_agent {
@@ -570,6 +701,11 @@ impl Terminals {
         self.send.missed.clear();
         self.send.reached.clear();
         let files = self.send.files.clone();
+        self.send.carried = Some(Carried {
+            targets: targets.clone(),
+            message: self.send_message.read(cx).text.clone(),
+            files: files.clone(),
+        });
         if files.is_empty() {
             for k in targets {
                 self.paste(k, enter, launched, vec![], cx);
@@ -593,6 +729,14 @@ impl Terminals {
             }
             let _ = this.update(cx, |s, cx| {
                 s.send.uploading = false;
+                // Taken off the To line meanwhile, a session gets nothing.
+                let still = |k: &Key| !s.send.new_agent && s.send_targets.contains(k);
+                let carried = s.send.carried.as_ref();
+                let targets: Vec<Key> = (carried.into_iter())
+                    .flat_map(|c| &c.targets)
+                    .filter(|k| still(k))
+                    .cloned()
+                    .collect();
                 for k in targets {
                     let at = (k.node.clone(), k.user.clone());
                     match written.iter().find(|(w, _)| *w == at).map(|(_, p)| p) {
@@ -618,19 +762,29 @@ impl Terminals {
         files: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        let typed = self.send_message.read(cx).text.clone();
+        let typed = (self.send.carried.as_ref()).map_or_else(String::new, |c| c.message.clone());
+        let name = self.send_named(&k);
+        if self.is_node_away(&k.node) {
+            let node = self
+                .node_called(&k.node)
+                .filter(|called| !called.is_empty());
+            let node = node.unwrap_or_else(|| k.node.clone());
+            let why = format!("Not sent to {name}: {node} is away.");
+            self.send.missed.push((k, why));
+            return;
+        }
         let Some(s) = self.fleet.session(&k) else {
-            let why = format!("{} is not running.", k.name);
+            let why = format!("{name} is not running.");
             self.send.missed.push((k, why));
             return;
         };
         let Some(pane) = self.send_pane(&k) else {
-            let why = format!("{} has no pane to paste into.", k.name);
+            let why = format!("{name} has no pane to paste into.");
             self.send.missed.push((k, why));
             return;
         };
         if !s.panes.iter().any(|p| p.id == pane) {
-            let why = format!("The selected pane of {} is gone; choose another.", k.name);
+            let why = format!("The selected pane of {name} is gone; choose another.");
             self.send.missed.push((k, why));
             return;
         }
@@ -652,7 +806,10 @@ impl Terminals {
                 self.answered(&k, cx);
                 self.send.sending.push((id, k, launched, enter));
             }
-            Err(why) => self.send.missed.push((k, why)),
+            Err(why) => {
+                let why = format!("Not sent to {name}: {why}");
+                self.send.missed.push((k, why));
+            }
         }
         cx.notify();
     }
@@ -664,38 +821,88 @@ impl Terminals {
             return;
         }
         let reached = std::mem::take(&mut self.send.reached);
-        for name in &reached {
-            if let Some(k) = self.send_targets.iter().find(|k| &k.name == name).cloned() {
-                sessions::remember(&mut self.settings.recent_targets, &k.text(), 5);
-            }
+        for k in &reached {
+            sessions::remember(&mut self.settings.recent_targets, &k.text(), 5);
         }
+        let names: Vec<String> = reached.iter().map(|k| self.send_named(k)).collect();
         if self.send.missed.is_empty() {
             if reached.is_empty() {
+                self.send.carried = None;
                 return;
             }
-            // Sent to one session, the word it arrived offers a look at it.
-            let peek = match reached.as_slice() {
-                [name] => self.send_targets.iter().find(|k| &k.name == name).cloned(),
-                _ => None,
-            };
-            let peek = peek.map(|k| self.peek_offer(k));
-            self.send.files.clear();
-            self.send_message.update(cx, |f, cx| f.set("", false, cx));
-            self.host.close_panel(surface::SEND, cx);
-            self.report(&send::arrived_all(&reached, enter), false, peek);
-            self.save(cx);
+            self.arrived(&reached, send::arrived_all(&names, enter), cx);
         } else {
-            // Only those not reached stay to be sent again.
-            let missed: Vec<Key> = self.send.missed.iter().map(|(k, _)| k.clone()).collect();
-            self.send_targets.retain(|k| missed.contains(k));
-            if !reached.is_empty() {
-                self.send.said = Some(format!("Arrived in {}.", send::names(&reached)));
+            // Only those not reached stay to be sent again, and those added
+            // since.
+            let carried = self.send.carried.take();
+            let missed = &self.send.missed;
+            self.send_targets.retain(|t| {
+                let is_new = !carried.as_ref().is_some_and(|c| c.targets.contains(t));
+                is_new || missed.iter().any(|(k, _)| k == t)
+            });
+            if !names.is_empty() {
+                self.send.said = Some(format!("Arrived in {}.", send::names(&names)));
             }
             let why: Vec<String> = self.send.missed.iter().map(|(_, w)| w.clone()).collect();
             self.report(&why.join(" "), true, None);
             self.save(cx);
         }
         cx.notify();
+    }
+
+    /// It arrived everywhere it was sent, as `said` says: what was sent goes,
+    /// and Send closes, unless something came into it since.
+    fn arrived(&mut self, reached: &[Key], said: String, cx: &mut Context<Self>) {
+        // Sent to one session, the word it arrived offers a look at it.
+        let peek = match reached {
+            [one] => Some(self.peek_offer(one.clone())),
+            _ => None,
+        };
+        if let Some(sent) = self.send.carried.take() {
+            let is_new = |k: &Key| !sent.targets.contains(k);
+            let is_added = self.send.new_agent || self.send_targets.iter().any(is_new);
+            if is_added {
+                // Those added since have yet to get the message.
+                self.send_targets.retain(is_new);
+            } else {
+                self.send.files.retain(|f| !sent.files.contains(f));
+                let now = self.send_message.read(cx).text.clone();
+                let rest = send::unsent(&sent.message, &now);
+                if rest != now {
+                    (self.send_message).update(cx, |f, cx| f.set(rest, false, cx));
+                }
+            }
+            let is_written = !self.send_message.read(cx).text.trim().is_empty();
+            let is_typed = !self.send_finder.read(cx).words().is_empty();
+            if is_added || is_written || is_typed || !self.send.files.is_empty() {
+                if !is_added {
+                    self.send.reference = None;
+                }
+                self.send.said = Some(format!("{said}."));
+            } else {
+                self.host.close_panel(surface::SEND, cx);
+            }
+        }
+        self.report(&said, false, peek);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Session `old` is called `new` now, wherever Send has it.
+    pub(super) fn send_renamed(&mut self, old: &Key, new: &Key) {
+        let send = &mut self.send;
+        let carried = send.carried.iter_mut().flat_map(|c| &mut c.targets);
+        let sending = send.sending.iter_mut().map(|(_, k, ..)| k);
+        let missed = send.missed.iter_mut().map(|(k, _)| k);
+        let of_send = carried.chain(sending).chain(missed);
+        for k in of_send
+            .chain(&mut send.reached)
+            .chain(&mut self.send_targets)
+        {
+            if k == old {
+                *k = new.clone();
+            }
+        }
     }
 
     /// The chosen pane, otherwise the pane shown by the target's tile,
@@ -729,19 +936,14 @@ impl Terminals {
         };
         let (_, k, launched, enter) = self.send.sending.remove(at);
         let asks = self.fleet.session(&k).and_then(sessions::waiting);
-        match send::said(outcome, &k.name, enter, asks) {
+        let name = self.send_named(&k);
+        match send::said(outcome, &name, enter, asks) {
             None if launched => {
-                self.send.files.clear();
-                self.send_message.update(cx, |f, cx| f.set("", false, cx));
-                self.host.close_panel(surface::SEND, cx);
-                let said = send::arrived(&k.name, launched, enter);
-                let peek = self.peek_offer(k);
-                self.report(&said, false, Some(peek));
-                self.save(cx);
-                cx.notify();
+                let said = send::arrived(&name, launched, enter);
+                self.arrived(&[k], said, cx);
                 return;
             }
-            None => self.send.reached.push(k.name.clone()),
+            None => self.send.reached.push(k),
             Some(why) => {
                 self.send.stuck |= outcome == Outcome::Unknown;
                 self.send.missed.push((k, why));
@@ -753,6 +955,7 @@ impl Terminals {
 
     /// The panel's launcher asked `node` for a session (request `id`).
     pub fn send_launching(&mut self, node: &str, id: u32) {
+        self.send_changed();
         self.send.launch = Some((node.to_string(), id));
     }
 
@@ -768,7 +971,7 @@ impl Terminals {
             send::Landed::NotOurs => return,
             send::Landed::Failed => {}
             send::Landed::Wait(sid) => {
-                self.send.new_agent = false;
+                // Its chip stands until its session does, in its place.
                 self.send.waiting = Some((node.to_string(), sid));
                 self.send_waited(cx);
             }
@@ -788,6 +991,7 @@ impl Terminals {
             return;
         };
         self.send.waiting = None;
+        self.send.new_agent = false;
         self.send_targets = vec![key.clone()];
         self.send.pane = None;
         self.deliver(vec![key], enter, true, cx);
@@ -920,10 +1124,12 @@ impl Terminals {
         let busy = self.busy();
         self.offer_send_targets(cx);
         let is_adding = self.is_adding(window, cx);
-        let mut body = pane::scroll("send-body")
-            .debug_selector(|| "send-body".into())
-            .flex_1()
-            .gap(px(8.));
+        if self.send_finder.read(cx).words().is_empty() {
+            self.send.is_strayed = false;
+        }
+        // All that goes with the message or is asked about it: in a short
+        // panel it scrolls, and the message under it stands.
+        let mut above: Vec<AnyElement> = vec![];
         if !self.send.new_agent
             && let [key] = self.send_targets.as_slice()
             && let Some(session) = self.fleet.session(key)
@@ -964,45 +1170,85 @@ impl Terminals {
                     })),
                 );
             }
-            body = body.child(kit::label(&t, "Pane")).child(choices);
+            above.push(kit::label(&t, "Pane").into_any_element());
+            above.push(choices.into_any_element());
         }
-        if self.send.new_agent {
-            body = body
-                .child(kit::note(
-                    &t,
-                    "The new agent gets the message pasted, not sent: press Enter there once it is ready.",
-                    Some(t.dim),
-                ))
-                // Whole, and scrolled with the message under it.
-                .child(div().flex_none().child(self.launchers[SEND].clone()));
+        // Launched, its launcher is done, though the chip stands until its
+        // session does.
+        if self.send.new_agent && self.send.waiting.is_none() {
+            let words = "The new agent gets the message pasted, not sent: press Enter there once it is ready.";
+            above.push(kit::note(&t, words, Some(t.dim)).into_any_element());
+            let launcher = self.launchers[SEND].clone();
+            above.push(div().flex_none().child(launcher).into_any_element());
         }
-        body = body.children(self.render_send_reference(&t, cx));
+        above.extend(self.render_send_reference(&t, cx));
         let more = self.send_waits.all.len();
-        body = body.when(more > 0, |d| {
+        if more > 0 {
             let words = match more {
                 1 => "One more from an agent waits; it shows after this one.".into(),
                 n => format!("{n} more from agents wait; the next shows after this one."),
             };
             let note = kit::note(&t, words, Some(t.dim));
-            d.child(note.debug_selector(|| "send-more".into()))
-        });
-        body = body.child(self.send_message.clone());
+            above.push(
+                note.debug_selector(|| "send-more".into())
+                    .into_any_element(),
+            );
+        }
         if !self.send.files.is_empty() {
-            body = body.child(self.render_send_files(&t, cx));
+            above.push(self.render_send_files(&t, cx).into_any_element());
         }
         // Why it did not arrive stands by the buttons, in view with them.
         let said = self.render_send_said(&t, cx);
         let said = (!said.is_empty()).then(|| {
             pane::scroll("send-said")
                 .flex_initial()
+                .min_h(px(size::SEND_SAID_LEAST))
                 .max_h(gpui::relative(size::SEND_SAID_SHARE))
                 .gap(px(4.))
                 .children(said)
         });
+        // The message keeps its lines, its caret in view, whatever stands
+        // over it; what does shows a row, unless why it did not arrive needs
+        // that room.
+        let least = match said {
+            Some(_) => 0.,
+            None => size::SEND_ABOVE_LEAST,
+        };
+        let has_above = !above.is_empty();
+        let above = has_above.then(|| {
+            pane::scroll("send-above")
+                .debug_selector(|| "send-above".into())
+                .flex_shrink(1000.)
+                .min_h(px(least))
+                .gap(px(8.))
+                .children(above)
+        });
+        let body = div()
+            .debug_selector(|| "send-body".into())
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .children(above)
+            .child(
+                div()
+                    .debug_selector(|| "send-message".into())
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    // What stands over it is seen whole before it has more.
+                    .flex_basis(px(size::SEND_MESSAGE_LEAST))
+                    .min_h(px(size::SEND_MESSAGE_LEAST))
+                    .flex()
+                    .flex_col()
+                    .child(self.send_message.clone()),
+            );
         // Nothing goes until a target is chosen, and the button says which.
         let aimed: Vec<String> = match self.send.new_agent {
             true => vec![],
-            false => self.send_targets.iter().map(|k| k.name.clone()).collect(),
+            false => (self.send_targets.iter())
+                .map(|k| self.send_named(k))
+                .collect(),
         };
         let blocked = busy || self.send.stuck || aimed.is_empty();
         let go = if self.send.uploading {
@@ -1083,7 +1329,10 @@ impl Terminals {
             .flex_grow(1.)
             .flex_shrink(1.)
             .flex_basis(px(size::SEND_MESSAGE_FIRST))
-            .min_h(px(size::SEND_MESSAGE_LEAST))
+            .min_h(px(match has_above && !is_adding {
+                true => size::SEND_MESSAGE_LEAST + 8. + least,
+                false => size::SEND_MESSAGE_LEAST,
+            }))
             .flex()
             .flex_col()
             .child(body)
@@ -1130,8 +1379,8 @@ impl Terminals {
             .into_any_element()
     }
 
-    /// Hands the finder what it lists: a new agent first, then the
-    /// sessions, recent ones first; those chosen are on the line.
+    /// Hands the finder what it lists: the sessions, recent ones first, then
+    /// a new agent; those chosen are on the line.
     fn offer_send_targets(&mut self, cx: &mut Context<Self>) {
         let first = Choice {
             id: NEW_AGENT.into(),
@@ -1212,16 +1461,23 @@ impl Terminals {
                 "send-anyway",
             )
         };
-        out.push(
+        let whole = words.clone();
+        // First, so that the shortest panel shows it.
+        out.insert(
+            0,
             div()
+                .flex_none()
                 .flex()
-                .items_start()
+                .items_center()
                 .gap(px(8.))
+                // One line, so that it never takes the message's room.
                 .child(
-                    div()
+                    kit::note(t, words, Some(t.dim))
+                        .id("send-left-out")
                         .flex_1()
                         .min_w_0()
-                        .child(kit::note(t, words, Some(t.dim))),
+                        .truncate()
+                        .tooltip(kit::tip(whole)),
                 )
                 .child(
                     kit::button(t, selector, act, Kind::Quiet)
@@ -1231,12 +1487,14 @@ impl Terminals {
                         .on_click(cx.listener(|s, _, _, cx| s.toggle_anyway(cx))),
                 )
                 // The key where the choice is: Tab goes from the message to
-                // the sessions, so the keyboard reaches it by this alone.
+                // the sessions, so the keyboard reaches it by this alone. In
+                // a narrow panel it gives way first; the button's tip has it.
                 .child(
-                    div()
-                        .flex_none()
-                        .pt(px(4.))
-                        .child(pane::meta(t, "Alt+Enter", None)),
+                    pane::meta(t, "Alt+Enter", None)
+                        .flex_shrink(1000.)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap(),
                 )
                 .into_any_element(),
         );
@@ -1251,7 +1509,7 @@ impl Terminals {
         }
         let others: Vec<&Key> = self.send_others().collect();
         let targets: Vec<_> = others.iter().map(|k| self.fleet.session(k)).collect();
-        let names: Vec<&str> = others.iter().map(|k| k.name.as_str()).collect();
+        let names: Vec<String> = others.iter().map(|k| self.send_named(k)).collect();
         send::left_out(self.send.names_a_session, &targets, &names)
     }
 
@@ -1283,6 +1541,15 @@ impl Terminals {
     /// arrived.
     fn render_send_said(&self, t: &crate::theme::Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![];
+        if self.send.is_strayed {
+            let words = self.send_finder.read(cx).words();
+            let why = format!("Nothing sent: “{words}” on the To line is not added.");
+            out.push(
+                kit::note(t, why, Some(t.error))
+                    .debug_selector(|| "send-strayed".into())
+                    .into_any_element(),
+            );
+        }
         if let Some(why) = &self.send.said {
             out.push(kit::note(t, why.clone(), Some(t.text2)).into_any_element());
         }
@@ -1356,29 +1623,68 @@ impl Terminals {
                 ));
         }
         let focused = self.focused_key();
-        for k in &self.send_targets {
+        for k in self.send_targets.iter().filter(|_| !self.send.new_agent) {
             // One that ended, or whose node is away, stays until taken off:
             // sending to it says so too.
-            let note = match self.fleet.session(k) {
-                None => Some("not running"),
-                Some(_) => (focused.as_ref() == Some(k)).then_some("focused"),
+            let state = if self.is_node_away(&k.node) {
+                Some("away")
+            } else if self.fleet.session(k).is_none() {
+                Some("not running")
+            } else {
+                (focused.as_ref() == Some(k)).then_some("focused")
             };
+            let note = (state.map(str::to_string).into_iter())
+                .chain(self.told_apart(k))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let note = (!note.is_empty()).then_some(note);
             let gone = k.clone();
+            let id = format!("send-drop-{}", k.text());
             line =
                 line.child(send_chip(t, k.name.clone().into(), note).child(
-                    drop_cross(t, format!("send-drop-{}", k.name), "Not to this one").on_click(
+                    drop_cross(t, id, format!("Not to {}", self.send_named(k))).on_click(
                         cx.listener(move |s, _, window, cx| s.send_drop(&gone, window, cx)),
                     ),
                 ));
         }
         let query = self.send_finder.read(cx).query.clone();
-        let line = line.child(div().flex_1().min_w(px(size::SEND_ADD)).child(query));
+        // Words left there are plainly nobody it goes to.
+        let is_stray = !is_adding && !self.send_finder.read(cx).words().is_empty();
+        let room = match is_stray {
+            true => size::SEND_STRAY,
+            false => size::SEND_ADD,
+        };
+        let clear = drop_cross(t, "send-drop-words".into(), "Clear these words");
+        let clear = clear.on_click(cx.listener(|s, _, _, cx| {
+            s.send_finder.update(cx, |f, cx| f.clear(cx));
+            cx.notify();
+        }));
+        let field = div()
+            .flex_1()
+            .min_w(px(room))
+            .flex()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(query))
+            .when(is_stray, |d| {
+                let mark = kit::note(t, "not added", Some(t.error)).flex_none();
+                let mark = mark.debug_selector(|| "send-stray".into());
+                d.child(mark).child(clear)
+            });
+        let line = line.child(field);
+        // In use in a short panel it keeps two rows where it has them: the
+        // last one added, and the field.
+        let scroll = &self.send_to_scroll;
+        let drawn = (scroll.bounds().size.height + scroll.max_offset().y) / px(1.) + 2.;
+        let least = match is_adding {
+            true => drawn.clamp(size::SEND_TO_ROW, size::SEND_TO_ROWS),
+            false => size::SEND_TO_ROW,
+        };
         div()
             .id("send-to")
             .debug_selector(|| "send-to".into())
-            // Down to a row before the message loses any.
+            // Down to its least before the message loses any.
             .flex_shrink(1000.)
-            .min_h(px(size::SEND_TO_ROW))
+            .min_h(px(least))
             .flex()
             .flex_col()
             .cursor(gpui::CursorStyle::IBeam)
@@ -1461,7 +1767,7 @@ impl Terminals {
 }
 
 /// One of those Send goes to, on the To line, with a word about it.
-fn send_chip(t: &crate::theme::Theme, name: SharedString, note: Option<&'static str>) -> gpui::Div {
+fn send_chip(t: &crate::theme::Theme, name: SharedString, note: Option<String>) -> gpui::Div {
     div()
         .h(px(size::SEND_CHIP))
         .pl(px(8.))
@@ -1484,7 +1790,10 @@ fn send_chip(t: &crate::theme::Theme, name: SharedString, note: Option<&'static 
         )
         .children(note.map(|note| {
             div()
-                .flex_none()
+                // In a narrow panel it gives way before the name does.
+                .flex_shrink(1000.)
+                .min_w_0()
+                .truncate()
                 .pl(px(4.))
                 .text_size(px(size::SMALL))
                 .text_color(t.dim)
@@ -1493,7 +1802,11 @@ fn send_chip(t: &crate::theme::Theme, name: SharedString, note: Option<&'static 
 }
 
 /// Takes a chip off. The press leaves the keyboard where it is.
-fn drop_cross(t: &crate::theme::Theme, id: String, tip: &'static str) -> gpui::Stateful<gpui::Div> {
+fn drop_cross(
+    t: &crate::theme::Theme,
+    id: String,
+    tip: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
     kit::cross(t, id)
         .size(px(20.))
         .tooltip(kit::tip(tip))

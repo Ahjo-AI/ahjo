@@ -222,7 +222,7 @@ impl Panel {
     }
 
     /// There for one act: it closes when that is done or the panel hides.
-    /// Under the tabs the user drags its top edge, one height for them all.
+    /// Under the tabs the user drags its top edge, its height kept by its name.
     pub fn passing(mut self) -> Self {
         self.passing = true;
         self

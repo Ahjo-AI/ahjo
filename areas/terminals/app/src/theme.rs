@@ -105,12 +105,20 @@ pub mod size {
     pub const SEND_CHIP_GAP: f32 = 6.;
     pub const SEND_ADD: f32 = 110.;
     pub const SEND_TO_ROW: f32 = SEND_CHIP + 10.;
+    /// Two rows of it, its least while it is in use.
+    pub const SEND_TO_ROWS: f32 = SEND_TO_ROW + SEND_CHIP_GAP + SEND_CHIP;
     pub const SEND_TO_MOST: f32 = 3. * SEND_CHIP + 2. * SEND_CHIP_GAP + 8.;
+    /// The least that words left on it, adding nobody, take with their mark.
+    pub const SEND_STRAY: f32 = 148.;
     /// What is left for Send's message, and for the sessions to add over it,
     /// before the To line gives way; and the least it keeps after that, in a
-    /// panel both narrow and short.
+    /// panel both narrow and short: two lines.
     pub const SEND_MESSAGE_FIRST: f32 = 92.;
-    pub const SEND_MESSAGE_LEAST: f32 = 40.;
+    pub const SEND_MESSAGE_LEAST: f32 = 54.;
+    /// The least of what stands over the message, and of why the last one
+    /// did not arrive.
+    pub const SEND_ABOVE_LEAST: f32 = 26.;
+    pub const SEND_SAID_LEAST: f32 = 18.;
     /// The most of Send that says why the last one did not arrive.
     pub const SEND_SAID_SHARE: f32 = 0.35;
     /// Send's target list shows at most this many whole rows, then scrolls.

@@ -605,7 +605,8 @@ impl Shell {
         let height = view.height / px(1.) - size::TAB_BAR;
         // Dragged, what is there for one act needs no more than it was given,
         // and the tabs over it keep a part's least height.
-        let dragged = self.hub.read(cx).settings.passing_height;
+        let heights = &self.hub.read(cx).settings.passing_heights;
+        let dragged = (passing.as_ref()).and_then(|p| heights.get(&p.name).copied());
         let most_low = height - size::PART_MIN;
         let (low, needs) = match dragged {
             Some(dragged) => {
@@ -678,7 +679,7 @@ impl Shell {
         }
         if let Some(p) = &passing {
             let under = self.render_under(p, is_bare, close.clone(), t, window, cx);
-            let grip = (!is_bare).then(|| self.passing_grip(low, most_low, t, window, cx));
+            let grip = (!is_bare).then(|| self.passing_grip(&p.name, low, most_low, t, window, cx));
             let under = div().relative().size_full().child(under).children(grip);
             body.push((under.into_any_element(), (!is_bare).then_some(low)));
         }
@@ -810,17 +811,19 @@ impl Shell {
         self.passing_area(panel, section.render(t).into_any_element(), cx)
     }
 
-    /// The top edge of what is there for one act, `height` tall, dragged to
-    /// give it more or less of the panel; a double click puts back its share.
+    /// The top edge of `name`, there for one act and `height` tall, dragged
+    /// to give it more or less of the panel; a double click puts back its
+    /// share.
     fn passing_grip(
         &self,
+        name: &str,
         height: f32,
         most: f32,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Deferred {
-        let me = cx.weak_entity();
+        let (me, name) = (cx.weak_entity(), name.to_string());
         kit::grip(
             t,
             "panel-under-line",
@@ -831,7 +834,8 @@ impl Shell {
             cx,
             move |to, phase, _, cx| {
                 let _ = me.update(cx, |s, cx| {
-                    let kept = s.hub.read(cx).settings.passing_height;
+                    let heights = &s.hub.read(cx).settings.passing_heights;
+                    let kept = heights.get(&name).copied();
                     let began = s.passing_drag.take();
                     let (to, keep) = match (phase, began) {
                         (Phase::Reset, _) => (None, true),
@@ -847,7 +851,8 @@ impl Shell {
                             (if is_back { began.0 } else { Some(to) }, keep)
                         }
                     };
-                    s.hub.update(cx, |h, cx| h.set_passing_height(to, keep, cx));
+                    s.hub
+                        .update(cx, |h, cx| h.set_passing_height(&name, to, keep, cx));
                 });
             },
         )

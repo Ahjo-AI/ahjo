@@ -41,6 +41,16 @@ pub fn message(reference: Option<&str>, text: &str, files: &[String]) -> String 
     parts.join("\n\n")
 }
 
+/// What of the message `now` was not in `sent`, which has arrived: what was
+/// written on after it, or, changed in any other way, all of it.
+pub fn unsent<'a>(sent: &str, now: &'a str) -> &'a str {
+    match now.strip_prefix(sent) {
+        Some("") => "",
+        Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
+        _ => now,
+    }
+}
+
 /// The reference as `target` receives it. A session handed over is named
 /// by a line (`session_reference`) for the agent that reads it; a shell
 /// would run that line as a command, so a shell gets the message alone. Any
@@ -67,7 +77,7 @@ fn at_prompt(target: Option<&Session>) -> bool {
 pub fn left_out(
     names_a_session: bool,
     targets: &[Option<&Session>],
-    names: &[&str],
+    names: &[String],
 ) -> Vec<String> {
     if !names_a_session {
         return vec![];
@@ -76,7 +86,7 @@ pub fn left_out(
         .iter()
         .zip(names)
         .filter(|(t, _)| at_prompt(**t))
-        .map(|(_, n)| n.to_string())
+        .map(|(_, n)| n.clone())
         .collect()
 }
 
@@ -314,6 +324,15 @@ mod tests {
     }
 
     #[test]
+    fn only_what_was_sent_is_taken_from_the_message() {
+        assert_eq!(unsent("look", "look"), "");
+        assert_eq!(unsent("look", "look\n\nand this"), "and this");
+        assert_eq!(unsent("look", "looks wrong"), "looks wrong");
+        assert_eq!(unsent("look", "first look"), "first look");
+        assert_eq!(unsent("", "typed since"), "typed since");
+    }
+
+    #[test]
     fn the_reference_comes_first_then_the_message_then_the_files() {
         assert_eq!(
             message(Some("path /srv/x.rs"), "look at this\n", &[]),
@@ -366,10 +385,14 @@ mod tests {
         // Of several targets, the shells are named as left out.
         let (agent, shell) = (with("claude"), with("bash"));
         assert_eq!(
-            left_out(true, &[Some(&agent), Some(&shell)], &["docs", "shell-one"]),
+            left_out(
+                true,
+                &[Some(&agent), Some(&shell)],
+                &["docs".into(), "shell-one".into()]
+            ),
             ["shell-one"]
         );
-        assert!(left_out(false, &[Some(&shell)], &["shell-one"]).is_empty());
+        assert!(left_out(false, &[Some(&shell)], &["shell-one".into()]).is_empty());
     }
 
     #[test]

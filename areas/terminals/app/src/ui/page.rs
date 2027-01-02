@@ -1133,17 +1133,10 @@ impl Terminals {
                     if let Some(record) = self.settings.restarts.remove(&old.text()) {
                         self.settings.restarts.insert(new.text(), record);
                     }
-                    for k in self
-                        .peek
-                        .as_mut()
-                        .map(|p| &mut p.key)
-                        .into_iter()
-                        .chain(self.send_targets.iter_mut())
-                    {
-                        if *k == old {
-                            *k = new.clone();
-                        }
+                    if let Some(p) = self.peek.as_mut().filter(|p| p.key == old) {
+                        p.key = new.clone();
                     }
+                    self.send_renamed(&old, &new);
                     self.save(cx);
                     (new, format!("Renamed {} to {name}", old.name))
                 } else {
@@ -1526,6 +1519,11 @@ impl Terminals {
                 self.close(surface::START, cx);
                 self.open_peek(key, window, cx);
                 return true;
+            }
+            // What the user goes on writing in Send is not for a terminal.
+            Lands::Stays if self.send_area.contains_focused(window, cx) => {
+                self.send_keep_keyboard(window, cx);
+                return false;
             }
             Lands::Stays => {}
         }
