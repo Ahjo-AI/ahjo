@@ -41,16 +41,6 @@ pub fn message(reference: Option<&str>, text: &str, files: &[String]) -> String 
     parts.join("\n\n")
 }
 
-/// What of the message `now` was not in `sent`, which has arrived: what was
-/// written on after it, or, changed in any other way, all of it.
-pub fn unsent<'a>(sent: &str, now: &'a str) -> &'a str {
-    match now.strip_prefix(sent) {
-        Some("") => "",
-        Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
-        _ => now,
-    }
-}
-
 /// The reference as `target` receives it. A session handed over is named
 /// by a line (`session_reference`) for the agent that reads it; a shell
 /// would run that line as a command, so a shell gets the message alone. Any
@@ -165,34 +155,6 @@ pub fn arrived(name: &str, launched: bool, enter: bool) -> String {
         format!("Sent to {name}")
     } else {
         format!("Pasted into {name}")
-    }
-}
-
-/// What became of the drawer's launch, as a launch answer reads.
-#[derive(Debug, PartialEq)]
-pub enum Landed {
-    /// Some other launcher's launch: not the drawer's business.
-    NotOurs,
-    /// The launch failed; its launcher says why.
-    Failed,
-    /// It launched as this session id: paste once it is listed with a pane.
-    Wait(String),
-}
-
-/// The drawer awaits `awaited` (node, request); `node` answered request
-/// `id` with the new session's id, or with none when the launch failed.
-pub fn landed(
-    awaited: Option<&(String, u32)>,
-    node: &str,
-    id: u32,
-    session: Option<&str>,
-) -> Landed {
-    if awaited != Some(&(node.to_string(), id)) {
-        return Landed::NotOurs;
-    }
-    match session {
-        Some(session) => Landed::Wait(session.to_string()),
-        None => Landed::Failed,
     }
 }
 
@@ -324,15 +286,6 @@ mod tests {
     }
 
     #[test]
-    fn only_what_was_sent_is_taken_from_the_message() {
-        assert_eq!(unsent("look", "look"), "");
-        assert_eq!(unsent("look", "look\n\nand this"), "and this");
-        assert_eq!(unsent("look", "looks wrong"), "looks wrong");
-        assert_eq!(unsent("look", "first look"), "first look");
-        assert_eq!(unsent("", "typed since"), "typed since");
-    }
-
-    #[test]
     fn the_reference_comes_first_then_the_message_then_the_files() {
         assert_eq!(
             message(Some("path /srv/x.rs"), "look at this\n", &[]),
@@ -437,20 +390,6 @@ mod tests {
 
     #[test]
     fn the_drawers_launch_gets_its_message_pasted_never_submitted() {
-        let awaited = ("rig".to_string(), 4);
-        let wait = Landed::Wait("$7".into());
-        assert_eq!(landed(Some(&awaited), "rig", 4, Some("$7")), wait);
-        assert_eq!(
-            landed(Some(&awaited), "rig", 5, Some("$7")),
-            Landed::NotOurs
-        );
-        assert_eq!(
-            landed(Some(&awaited), "laptop", 4, Some("$7")),
-            Landed::NotOurs
-        );
-        assert_eq!(landed(None, "rig", 4, Some("$7")), Landed::NotOurs);
-        assert_eq!(landed(Some(&awaited), "rig", 4, None), Landed::Failed);
-
         // Listed before its panes: not yet; another node's twin: never.
         let mut new = Session {
             node: "rig".into(),

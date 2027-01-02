@@ -702,8 +702,6 @@ pub struct Parts<T = Panel> {
     /// What a command opened while the panel was hidden, by name, until the
     /// user opens the panel ([`Self::offer`]).
     news: Vec<String>,
-    /// Of that, what is there for one act: it shows once the panel does.
-    held: Vec<T>,
 }
 
 impl<T> Default for Parts<T> {
@@ -719,7 +717,6 @@ impl<T> Default for Parts<T> {
             passing: Vec::new(),
             tabs_last: false,
             news: Vec::new(),
-            held: Vec::new(),
         }
     }
 }
@@ -1043,8 +1040,7 @@ impl<T: Named> Parts<T> {
 
     /// Content `name`, showing or not.
     pub fn get(&self, name: &str) -> Option<&T> {
-        let mut passing = self.passing.iter().chain(&self.held);
-        let passing = passing.find(|c| c.name() == name);
+        let passing = self.passing.iter().find(|c| c.name() == name);
         passing.or_else(|| self.parts.iter().find_map(|p| p.content(name)))
     }
 
@@ -1053,7 +1049,6 @@ impl<T: Named> Parts<T> {
         let tabbed = self.parts.iter_mut().flat_map(|p| p.contents.iter_mut());
         tabbed
             .chain(self.passing.iter_mut())
-            .chain(self.held.iter_mut())
             .find(|c| c.name() == name)
     }
 
@@ -1077,18 +1072,18 @@ impl<T: Named> Parts<T> {
     /// [`Self::show`] for what a command opened, not the user: it shows in
     /// the open panel, and in a hidden one it waits. The panel stays as it
     /// is then, and has news ([`Self::has_news`]) until the user opens it.
+    /// Of what is there for one act its page says that it waits
+    /// ([`crate::Host::hold_panel`]).
     pub fn offer(&mut self, content: T, page: &str) {
         let name = content.name().to_owned();
         let stands = self.passing.iter().any(|c| c.name() == name);
         if self.is_open() || stands {
             return self.show(content, false, page);
         }
-        self.forget_news(&name);
         if content.is_passing() {
-            self.held.push(content);
-            self.news.push(name);
             return;
         }
+        self.forget_news(&name);
         let (was_open, alone, tabs_last) = (self.open, self.alone.clone(), self.tabs_last);
         let keep = !content.is_preview();
         self.show_tab(content, keep, false, page);
@@ -1109,7 +1104,7 @@ impl<T: Named> Parts<T> {
         !self.news.is_empty()
     }
 
-    /// Whether content `name` is some of that.
+    /// Whether tab `name` is some of that.
     pub fn waits(&self, name: &str) -> bool {
         self.news.iter().any(|n| n == name)
     }
@@ -1123,22 +1118,12 @@ impl<T: Named> Parts<T> {
 
     fn forget_news(&mut self, name: &str) {
         self.news.retain(|n| n != name);
-        self.held.retain(|c| c.name() != name);
-    }
-
-    /// What is there for one act no longer waits here under `name`.
-    pub(crate) fn forget_held(&mut self, name: &str) {
-        if self.held.iter().any(|c| c.name() == name) {
-            self.forget_news(name);
-        }
     }
 
     /// Once the panel is open, what waited in it shows.
     pub(crate) fn show_news(&mut self) {
         if self.is_open() {
             self.news.clear();
-            self.tabs_last &= self.held.is_empty();
-            self.passing.append(&mut self.held);
         }
     }
 
@@ -1176,9 +1161,6 @@ impl<T: Named> Parts<T> {
     /// Brings content `name` forward, if it is open: its tab, with the tabs
     /// showing, or over what else is there for one act.
     pub fn select(&mut self, name: &str) {
-        if let Some(at) = self.held.iter().position(|c| c.name() == name) {
-            self.passing.push(self.held.remove(at));
-        }
         self.news.retain(|n| n != name);
         if let Some(at) = self.passing.iter().position(|c| c.name() == name) {
             let content = self.passing.remove(at);
@@ -1365,11 +1347,13 @@ mod tests {
         parts.show_news();
         assert!(shown(&parts, "").is_empty() && !parts.tabs_stand_open(""));
         assert_eq!(tabs(&parts), ["files/files"]);
-        assert!(parts.has_news() && parts.waits("sessions/send"));
+        assert!(parts.waits("files/files") && !parts.waits("sessions/send"));
         parts.set_open(true);
         parts.show_news();
-        assert_eq!(shown(&parts, ""), ["files/files", "sessions/send"]);
+        assert_eq!(shown(&parts, ""), ["files/files"]);
         assert!(!parts.has_news());
+        parts.offer(SEND, "");
+        assert_eq!(shown(&parts, ""), ["files/files", "sessions/send"]);
         // Open, it shows what it is given.
         parts.offer(ISSUES, "");
         assert_eq!(shown(&parts, "")[0], "issue/list");
@@ -1383,13 +1367,7 @@ mod tests {
         // The user opens it themselves, or it closes: nothing waits.
         parts.remove("files/files");
         assert!(!parts.has_news());
-        parts.remove("sessions/send");
-        parts.offer(SEND, "");
         parts.show(SEND, false, "");
-        assert!(!parts.has_news());
-        parts.set_open(true);
-        parts.show_news();
-        assert_eq!(shown(&parts, ""), ["issue/list", "sessions/send"]);
         assert_eq!(parts.passing.len(), 1, "one Send, not two");
     }
 

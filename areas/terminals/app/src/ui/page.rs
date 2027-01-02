@@ -386,13 +386,13 @@ pub struct Terminals {
     pub send_finder: Entity<ahjo_app_kit::widgets::finder::Finder>,
     /// Where the To line is scrolled, with more on it than it shows.
     pub send_to_scroll: gpui::ScrollHandle,
-    /// The sessions Send sends to, in the order they were chosen.
-    pub send_targets: Vec<Key>,
+    /// The message Send shows.
     pub send: super::send::Draft,
-    /// The drafts of the sessions Send is not open for now, each by the
-    /// session it was opened for (`Draft::draft_for`).
-    pub send_drafts: HashMap<Option<Key>, super::send::Kept>,
-    pub send_waits: super::send::Waits,
+    /// Those it does not: the drafts of other sessions, and what waits for
+    /// the user.
+    pub send_away: Vec<super::send::Draft>,
+    /// The message on its way, one at a time.
+    pub send_going: Option<super::send::Going>,
     /// Send's area: a click in it that gives the keyboard to nothing
     /// there goes on with the draft.
     pub send_area: gpui::FocusHandle,
@@ -546,6 +546,7 @@ impl Terminals {
         cx.observe_self(|p, cx| {
             p.flush(cx);
             p.publish_drawn(cx);
+            p.say_send_waits(cx);
         })
         .detach();
         let nodes = host.known_nodes(cx);
@@ -594,10 +595,9 @@ impl Terminals {
             send_message,
             send_finder,
             send_to_scroll: gpui::ScrollHandle::new(),
-            send_targets: vec![],
             send: Default::default(),
-            send_drafts: HashMap::new(),
-            send_waits: Default::default(),
+            send_away: vec![],
+            send_going: None,
             find_query,
             find_cursor: 0,
             find_shown: None,
@@ -693,7 +693,10 @@ impl Terminals {
                 FieldEvent::SubmitAlt => s.send_now(false, window, cx),
                 // Tab goes to the sessions it is sent to, and back.
                 FieldEvent::Tab | FieldEvent::TabBack => s.send_to_line(window, cx),
-                FieldEvent::Changed => cx.notify(),
+                FieldEvent::Changed => {
+                    s.send.is_sent = false;
+                    cx.notify();
+                }
                 _ => {}
             },
         )
@@ -1703,7 +1706,7 @@ impl Terminals {
                     .update(cx, |f, cx| f.set(&f.text.clone(), true, cx));
                 self.find_query.focus_handle(cx)
             }
-            _ if self.send_targets.is_empty() && !self.send.new_agent => {
+            _ if self.send.targets.is_empty() && !self.send.new_agent => {
                 self.send_finder.read(cx).query.focus_handle(cx)
             }
             _ => self.send_message.focus_handle(cx),
@@ -1721,10 +1724,6 @@ impl Terminals {
         cx: &mut Context<Self>,
     ) -> ahjo_app_kit::panel::Panel {
         let view = surface::view(self.me.clone(), name, cx);
-        if name == surface::SEND {
-            cx.observe_release(&view, |page, _, cx| page.send_left(cx))
-                .detach();
-        }
         let panel = ahjo_app_kit::panel::Panel::new(name, view);
         // Send is there for one message, and goes when it is sent.
         if name == surface::SEND {

@@ -114,11 +114,16 @@ impl ahjo_app_kit::panel::PanelView for View {
         let page = self.page.upgrade()?.read(cx);
         Some(match self.name {
             FIND => page.find_query.focus_handle(cx),
-            _ if page.send_targets.is_empty() && !page.send.new_agent => {
+            _ if page.send.targets.is_empty() && !page.send.new_agent => {
                 page.send_finder.read(cx).query.focus_handle(cx)
             }
             _ => page.send_message.focus_handle(cx),
         })
+    }
+    fn closed(&mut self, cx: &mut Context<Self>) {
+        if self.name == SEND {
+            let _ = self.page.update(cx, |p, cx| p.send_closed(cx));
+        }
     }
 }
 

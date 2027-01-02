@@ -548,13 +548,7 @@ fn a_window_says_that_its_tmux_server_does_not_answer(cx: &mut TestAppContext) {
     });
     assert!(cx.debug_bounds("rail-no-answer").is_none());
 
-    let pid = tmux(&running, &["display-message", "-p", "#{pid}"]);
-    // It goes on however this test ends.
-    let hangs = ahjo_testkit::warden::Warden::new(r#"kill -CONT "$1""#, &[pid.as_ref()]);
-    let stopped = std::process::Command::new("kill")
-        .args(["-STOP", &pid])
-        .status();
-    assert!(stopped.unwrap().success());
+    let hangs = hang(&running);
     until(cx, "the window and the rail to say so", |cx| {
         cx.debug_bounds("waiting-for").is_some() && cx.debug_bounds("rail-no-answer").is_some()
     });
@@ -590,7 +584,7 @@ fn a_page_hands_a_reference_into_a_session_through_send(cx: &mut TestAppContext)
     });
     assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("toy"));
     let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
-    let aimed = page.read_with(cx, |p, _| p.send_targets.first().cloned());
+    let aimed = page.read_with(cx, |p, _| p.send.targets.first().cloned());
     assert_eq!(aimed.map(|k| k.name), Some("alpha".to_string()));
     assert!(
         cx.debug_bounds("send-aimed-alpha").is_some(),
@@ -785,7 +779,7 @@ fn an_ask_that_names_a_session_aims_send_at_it_not_at_the_focused_one(cx: &mut T
         cx.debug_bounds("send-go").is_some()
     });
     let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
-    let aimed = page.read_with(cx, |p, _| p.send_targets.first().cloned());
+    let aimed = page.read_with(cx, |p, _| p.send.targets.first().cloned());
     assert_eq!(
         aimed,
         Some(Key {
@@ -823,13 +817,13 @@ fn an_ask_whose_named_session_has_gone_asks_for_a_target(cx: &mut TestAppContext
         cx.debug_bounds("send-go").is_some()
     });
     assert!(
-        page.read_with(cx, |p, _| p.send_targets.is_empty()),
+        page.read_with(cx, |p, _| p.send.targets.is_empty()),
         "alpha has the focus, but the ask named beta"
     );
     assert!(cx.debug_bounds("send-aimed-none").is_some(), "it asks");
     // Send with no target goes nowhere: it asks again.
     click(cx, "send-go".into());
-    assert!(page.read_with(cx, |p, _| p.send.sending.is_empty()));
+    assert!(page.read_with(cx, |p, _| !is_sending(p)));
     assert!(cx.debug_bounds("send-go").is_some(), "Send stays open");
     // The focused session's pane did not get the reference: a marker sent
     // after it arrives alone.
@@ -1771,55 +1765,52 @@ fn what_an_agent_opens_leaves_the_terminals_their_size(cx: &mut TestAppContext) 
     until(cx, "the panel away", |cx| !drawn(cx, "panel-right"));
     assert_eq!(sized(cx, "with the panel away"), whole);
 
-    // Send opened by the user has what waits for it.
+    // Send opened by the user for a session is that one's; what waits is
+    // listed there, and nothing but a press shows it.
     send(cx, "brain page c.md", false);
     until(cx, "Send waits", |cx| drawn(cx, "panel-news-0"));
-    cx.simulate_keystrokes("ctrl-shift-enter");
-    until(cx, "Send by its key", |cx| drawn(cx, "send-drawer"));
-    let reference = page.read_with(cx, |p, _| p.send.reference.clone());
-    assert_eq!(reference.as_deref(), Some("brain page c.md"));
-
-    // What the user is writing to a session stays the message to it.
-    let beta = Key {
-        node: running.node.clone(),
-        user: String::new(),
-        name: "beta".into(),
+    send(cx, "brain page e.md", false);
+    click(cx, "panel-name-0".into());
+    let hands_over = |cx: &mut VisualTestContext, reference: &str| {
+        page.read_with(cx, |p, _| p.send.reference.as_deref() == Some(reference))
     };
-    cx.update(|window, cx| page.update(cx, |p, cx| p.open_send(beta.clone(), window, cx)));
-    cx.run_until_parked();
+    until(cx, "the first in Send", |cx| drawn(cx, "send-drawer"));
+    assert!(hands_over(cx, "brain page c.md") && drawn(cx, "send-more"));
+    open_send_for(&running, "beta", cx);
     cx.simulate_input("to be");
     let theirs = page.read_with(cx, |p, _| p.send.reference.clone());
-    send(cx, "brain page e.md", false);
     send(cx, "brain page f.md", false);
-    until(cx, "Send says more wait", |cx| drawn(cx, "send-more"));
+    until(cx, "both listed", |cx| drawn(cx, "send-show-1"));
     cx.simulate_input("ta");
-    page.read_with(cx, |p, cx| {
-        assert_eq!(p.send_message.read(cx).text, "to beta");
-        assert_eq!(p.send.reference, theirs);
-        assert_eq!(p.send_targets, std::slice::from_ref(&beta));
-    });
-    // They wait until it is closed, and the closed panel keeps its mark.
+    assert!(send_shows(cx, "beta", "to beta"));
+    page.read_with(cx, |p, _| assert_eq!(p.send.reference, theirs));
     cx.simulate_keystrokes("escape");
-    until(cx, "the panel away, the next waiting", |cx| {
-        !drawn(cx, "panel-right") && drawn(cx, "panel-news-0")
-    });
-    assert_eq!(sized(cx, "with two waiting"), whole);
-    // The user opens it: the open panel shows each once the one before it
-    // is closed.
-    click(cx, "panel-name-0".into());
-    for (text, waits) in [("brain page e.md", true), ("brain page f.md", false)] {
-        until(cx, "the next in Send", |cx| {
-            let reference = page.read_with(cx, |p, _| p.send.reference.clone());
-            drawn(cx, "send-drawer") && reference.as_deref() == Some(text)
-        });
-        assert_eq!(drawn(cx, "send-more"), waits);
-        click(cx, "panel-under-close".into());
-    }
     until(cx, "Send closed", |cx| !drawn(cx, "send-drawer"));
-    if drawn(cx, "panel-right") {
-        click(cx, "panel-name-0".into());
-    }
+    open_send_for(&running, "beta", cx);
+    assert!(send_shows(cx, "beta", "to beta"));
+    click(cx, "send-show-0".into());
+    until(cx, "it in Send", |cx| hands_over(cx, "brain page e.md"));
+    // What was being written waits in its place.
+    click(cx, "send-show-1".into());
+    until(cx, "beta's again", |cx| send_shows(cx, "beta", "to beta"));
+    click(cx, "send-throw-0".into());
+    click(cx, "send-throw-1".into());
+    cx.simulate_keystrokes("ctrl-a backspace escape");
+    until(cx, "Send closed", |cx| !drawn(cx, "send-drawer"));
+    assert!(!drawn(cx, "panel-news-0"), "nothing waits");
+    click(cx, "panel-name-0".into());
     until(cx, "the panel away again", |cx| !drawn(cx, "panel-right"));
+
+    // Not seen yet, it is listed in the Send the user opens for another.
+    send(cx, "brain page h.md", false);
+    until(cx, "it waits", |cx| drawn(cx, "panel-news-0"));
+    open_send_for(&running, "beta", cx);
+    assert!(send_shows(cx, "beta", "") && drawn(cx, "send-show-0"));
+    click(cx, "send-show-0".into());
+    until(cx, "it in Send", |cx| hands_over(cx, "brain page h.md"));
+    // Seen, it is done with.
+    cx.simulate_keystrokes("escape");
+    until(cx, "Send closed", |cx| !drawn(cx, "send-drawer"));
     assert!(!drawn(cx, "panel-news-0"));
 
     // The user's own press in another app says so.
@@ -1827,32 +1818,14 @@ fn what_an_agent_opens_leaves_the_terminals_their_size(cx: &mut TestAppContext) 
     until(cx, "the user's Send", |cx| drawn(cx, "send-drawer"));
     assert!(sized(cx, "beside the user's Send") < whole);
 
-    // One that comes while a send is on its way waits until it has gone.
-    page.update(cx, |p, _| p.send.uploading = true);
+    // One that comes while a send is on its way waits like any other.
+    page.update(cx, |p, cx| p.send_launching(0, cx));
     send(cx, "brain page g.md", false);
-    until(cx, "Send says one more waits", |cx| drawn(cx, "send-more"));
-    page.read_with(cx, |p, _| {
-        assert_eq!(p.send.reference.as_deref(), Some("brain page d.md"));
-    });
-    // Closed and opened again meanwhile, Send is still about the earlier
-    // one. It is alone in the panel, whose own close this is.
-    click(cx, "panel-close".into());
-    until(cx, "the last one waiting", |cx| drawn(cx, "panel-news-0"));
-    cx.simulate_keystrokes("ctrl-shift-enter");
-    until(cx, "Send again", |cx| {
-        drawn(cx, "send-drawer") && drawn(cx, "send-more")
-    });
-    page.read_with(cx, |p, _| {
-        assert_eq!(p.send.reference.as_deref(), Some("brain page d.md"));
-    });
-    page.update(cx, |p, _| p.send.uploading = false);
-    click(cx, "panel-close".into());
-    until(cx, "the last one waiting", |cx| drawn(cx, "panel-news-0"));
-    cx.simulate_keystrokes("ctrl-shift-enter");
-    until(cx, "it in Send", |cx| {
-        let reference = page.read_with(cx, |p, _| p.send.reference.clone());
-        reference.as_deref() == Some("brain page g.md")
-    });
+    until(cx, "Send says it waits", |cx| drawn(cx, "send-show-0"));
+    // The send came to nothing, and is there again.
+    page.update(cx, |p, cx| p.send_launched("", 0, None, cx));
+    until(cx, "it in Send", |cx| hands_over(cx, "brain page d.md"));
+    assert!(drawn(cx, "send-show-0") && !drawn(cx, "send-show-1"));
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
@@ -2512,6 +2485,18 @@ fn a_page_starts_a_session_in_a_folder_through_launch(cx: &mut TestAppContext) {
         ))
     );
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// Its tmux server answers nothing until this is dropped.
+fn hang(running: &Running) -> ahjo_testkit::warden::Warden {
+    let pid = tmux(running, &["display-message", "-p", "#{pid}"]);
+    // It goes on however the test ends.
+    let hangs = ahjo_testkit::warden::Warden::new(r#"kill -CONT "$1""#, &[pid.as_ref()]);
+    let stopped = std::process::Command::new("kill")
+        .args(["-STOP", &pid])
+        .status();
+    assert!(stopped.unwrap().success());
+    hangs
 }
 
 fn tmux(running: &Running, args: &[&str]) -> String {
@@ -3219,7 +3204,7 @@ fn send_chooses_a_pane_and_defaults_to_the_focused_pane(cx: &mut TestAppContext)
             p.send
                 .missed
                 .iter()
-                .any(|(_, s)| s.contains("selected pane") && s.contains("gone"))
+                .any(|m| m.why.contains("selected pane") && m.why.contains("gone"))
         })
     });
     assert!(!tmux(&running, &["capture-pane", "-p", "-t", &panes[0]]).contains("echo next"));
@@ -3244,7 +3229,7 @@ fn send_chooses_a_pane_and_defaults_to_the_focused_pane(cx: &mut TestAppContext)
     .unwrap();
     until(cx, "single-pane target", |cx| {
         page.read_with(cx, |p, _| {
-            p.send_targets.iter().map(|k| k.name.as_str()).eq(["beta"])
+            p.send.targets.iter().map(|k| k.name.as_str()).eq(["beta"])
         })
     });
     cx.run_until_parked();
@@ -6845,7 +6830,7 @@ fn send_goes_to_every_session_on_the_to_line(cx: &mut TestAppContext) {
     });
     let aimed = |cx: &mut VisualTestContext| -> Vec<String> {
         page.read_with(cx, |p, _| {
-            p.send_targets.iter().map(|k| k.name.clone()).collect()
+            p.send.targets.iter().map(|k| k.name.clone()).collect()
         })
     };
     let line = |cx: &mut VisualTestContext| {
@@ -6902,10 +6887,10 @@ fn send_goes_to_every_session_on_the_to_line(cx: &mut TestAppContext) {
         until(cx, "why nothing went", |cx| {
             cx.debug_bounds("send-strayed").is_some()
         });
-        assert!(page.read_with(cx, |p, _| p.send.sending.is_empty()));
+        assert!(page.read_with(cx, |p, _| !is_sending(p)));
     }
     click(cx, "send-go".into());
-    assert!(page.read_with(cx, |p, _| p.send.sending.is_empty()));
+    assert!(page.read_with(cx, |p, _| !is_sending(p)));
     assert_eq!(left(cx), "bet");
     click(cx, "send-drop-words".into());
     until(cx, "nothing said any more", |cx| {
@@ -7213,7 +7198,7 @@ fn sends_buttons_stay_in_view_in_the_least_panel(cx: &mut TestAppContext) {
     });
     click(cx, "send-target-mark-all".into());
     until(cx, "all on the line", |cx| {
-        page.read_with(cx, |p, _| p.send_targets.len() == 9)
+        page.read_with(cx, |p, _| p.send.targets.len() == 9)
     });
     let in_view = |cx: &mut VisualTestContext, when: &str| {
         let drawer = ahjo_testkit::app::held_still(cx, "send-drawer");
@@ -7234,7 +7219,7 @@ fn sends_buttons_stay_in_view_in_the_least_panel(cx: &mut TestAppContext) {
         let least = px(20.);
         assert!(acts.top() - to.bottom() > least, "{when}: no room between");
         // One of those it goes to can be seen, the last while adding.
-        let all = page.read_with(cx, |p, _| p.send_targets.clone());
+        let all = page.read_with(cx, |p, _| p.send.targets.clone());
         let one = match when {
             "adding" => all.last(),
             _ => all.first(),
@@ -7330,10 +7315,9 @@ fn a_new_agent_taken_off_gives_the_chosen_sessions_back(cx: &mut TestAppContext)
     let launching = |cx: &mut VisualTestContext, is_answered: bool| {
         page.update(cx, |p, cx| {
             p.send.new_agent = true;
+            p.send_launching(4242, cx);
             if is_answered {
-                p.send.waiting = Some((running.node.clone(), "$99".into()));
-            } else {
-                p.send_launching(&running.node, 4242);
+                p.send_launched(&running.node, 4242, Some("$99"), cx);
             }
             cx.notify();
         });
@@ -7343,10 +7327,11 @@ fn a_new_agent_taken_off_gives_the_chosen_sessions_back(cx: &mut TestAppContext)
     };
     let goes_to = |cx: &mut VisualTestContext, names: &[&str]| {
         page.read_with(cx, |p, cx| {
-            assert!(p.send.launch.is_none() && p.send.waiting.is_none());
+            assert!(!is_sending(p));
             assert!(!p.send.new_agent);
             assert!(
-                p.send_targets
+                p.send
+                    .targets
                     .iter()
                     .map(|k| k.name.as_str())
                     .eq(names.iter().copied())
@@ -7403,7 +7388,7 @@ fn a_launch_taken_off_the_to_line_leaves_the_message_alone(cx: &mut TestAppConte
     // is heard only between two looks at the app.
     let at = ahjo_testkit::app::held_still(cx, launch).center();
     cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
-    page.update(cx, |p, _| assert!(p.send.launch.is_none()));
+    page.update(cx, |p, _| assert!(!is_sending(p)));
     cx.update(|window, cx| {
         let up = gpui::MouseUpEvent {
             button: gpui::MouseButton::Left,
@@ -7413,7 +7398,7 @@ fn a_launch_taken_off_the_to_line_leaves_the_message_alone(cx: &mut TestAppConte
         };
         window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
         page.update(cx, |p, cx| {
-            assert!(p.send.launch.is_some(), "launching");
+            assert!(is_sending(p), "launching");
             p.send_drop_new_agent(window, cx);
         });
     });
@@ -7422,8 +7407,8 @@ fn a_launch_taken_off_the_to_line_leaves_the_message_alone(cx: &mut TestAppConte
     cx.simulate_input(" alone");
     page.read_with(cx, |p, cx| {
         assert_eq!(p.send_message.read(cx).text, "for alpha alone");
-        assert!(p.send_targets.iter().map(|k| k.name.as_str()).eq(["alpha"]));
-        assert!(p.send.sending.is_empty());
+        assert!(p.send.targets.iter().map(|k| k.name.as_str()).eq(["alpha"]));
+        assert!(!is_sending(p));
     });
     let names = tmux(&running, &["list-sessions", "-F", "#{session_name}"]);
     for name in names.lines() {
@@ -7433,86 +7418,876 @@ fn a_launch_taken_off_the_to_line_leaves_the_message_alone(cx: &mut TestAppConte
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
-/// While a message is on its way, Send opened for another session or handed
-/// something says that it cannot be, and what is written then joins neither
-/// that message nor a terminal. Opened for its own session it goes on.
-#[gpui::test]
-fn send_on_its_way_refuses_another_aloud(cx: &mut TestAppContext) {
-    let Some(running) = start("terminals-send-busy") else {
-        return;
-    };
-    let (shell, cx, settings) = open_with_alpha(&running, "send-busy", cx);
-    cx.update(|window, _| window.activate_window());
+/// Send as its user finds it: whom it goes to, and what is written in it.
+fn send_shows(cx: &mut VisualTestContext, aimed: &str, message: &str) -> bool {
     let page = PAGE.with(|p| p.borrow().clone()).unwrap();
-    let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
-    let key = |name: &str| Key {
+    let aimed: &'static str = Box::leak(format!("send-aimed-{aimed}").into_boxed_str());
+    let text = page.read_with(cx, |p, cx| p.send_message.read(cx).text.clone());
+    cx.debug_bounds(aimed).is_some() && text == message
+}
+
+fn open_send_for(running: &Running, name: &str, cx: &mut VisualTestContext) {
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let key = Key {
         node: running.node.clone(),
         user: String::new(),
         name: name.into(),
     };
-    let hand_over = |cx: &mut gpui::App| {
-        let ask = Ask::Send {
-            reference: "handed over".into(),
-            target: None,
-        };
-        toy.ask(ask, cx).unwrap();
-    };
-    let refused = |cx: &mut VisualTestContext, when: &str| {
+    cx.update(|window, cx| page.update(cx, |p, cx| p.open_send(key, window, cx)));
+    cx.run_until_parked();
+}
+
+/// The link goes before the node says what became of a send, and comes back.
+fn lose_link(running: &Running, cx: &mut VisualTestContext) {
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let node = ahjo_core::NodeId(running.node.clone());
+    for state in [LinkState::Connecting, LinkState::Open] {
         cx.update(|window, cx| {
-            let p = page.read(cx);
-            assert!(p.send_area.is_focused(window), "{when}: in no field");
-            assert!(p.send.reference.as_deref() != Some("handed over"), "{when}");
-            assert!(p.send_targets.iter().eq([&key("alpha")]), "{when}");
-        });
-        until(cx, when, |cx| cx.debug_bounds("status").is_some());
-        cx.simulate_input("secret");
-        page.read_with(cx, |p, cx| {
-            let text = &p.send_message.read(cx).text;
-            assert!(!text.contains("secret"), "{when}: {text}");
-        });
-        let screen = tmux(&running, &["capture-pane", "-p", "-t", "alpha"]);
-        assert!(!screen.contains("secret"), "{when}: {screen}");
-    };
-    // The node's answer is heard only between two looks at the app.
-    for (words, is_handed) in [("echo one", false), ("echo two", true)] {
-        cx.update(|window, cx| {
-            page.update(cx, |p, cx| p.open_send(key("alpha"), window, cx));
-        });
-        cx.run_until_parked();
-        cx.simulate_input(words);
-        cx.update(|window, cx| {
-            page.update(cx, |p, cx| {
-                p.send_now(true, window, cx);
-                assert!(!p.send.sending.is_empty(), "under way");
-                p.open_send(key("alpha"), window, cx);
-                let message = p.send_message.read(cx);
-                assert!(message.is_focused(window), "its own session's");
-                if !is_handed {
-                    p.open_send(key("beta"), window, cx);
-                }
-            });
-            if is_handed {
-                hand_over(cx);
-            }
-        });
-        refused(cx, words);
-        until(cx, "it arrived", |cx| {
-            page.read_with(cx, |p, _| p.send.sending.is_empty())
+            page.update(cx, |p, cx| p.link_changed(&node, Some(state), window, cx))
         });
     }
-    // A new agent being launched for the message keeps it.
+}
+
+/// Send says that the message may have arrived already.
+fn doubts(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("send-again").is_some()
+}
+
+fn sends_no_more(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("status").is_some() && cx.debug_bounds("send-drawer").is_none()
+}
+
+fn sends(cx: &mut VisualTestContext) -> bool {
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    page.read_with(cx, |p, _| is_sending(p))
+}
+
+/// What is in Send is sent, and the link goes before the node's answer.
+fn send_in_vain(running: &Running, cx: &mut VisualTestContext) {
+    let hangs = hang(running);
+    cx.simulate_keystrokes("enter");
+    assert!(sends(cx));
+    lose_link(running, cx);
+    drop(hangs);
+    until(cx, "it is given back", |cx| !sends(cx));
+    settle(cx);
+}
+
+fn is_sending(p: &Terminals) -> bool {
+    p.send_going.is_some()
+}
+
+fn is_pasted(p: &Terminals) -> bool {
+    p.send_going.as_ref().is_some_and(|g| g.is_pasted())
+}
+
+fn send_has_keyboard(cx: &mut VisualTestContext) -> bool {
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    cx.update(|window, cx| page.read(cx).send_message.read(cx).is_focused(window))
+}
+
+fn screen_of(running: &Running, session: &str) -> String {
+    tmux(running, &["capture-pane", "-p", "-t", session])
+}
+
+fn ran(running: &Running, session: &str, line: &str) -> usize {
+    let screen = screen_of(running, session);
+    screen.lines().filter(|l| l.trim() == line).count()
+}
+
+fn beta_listed(cx: &mut VisualTestContext) {
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    until(cx, "beta listed", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "beta"))
+    });
+}
+
+/// What the user writes while a message is on its way is the next one: it
+/// stays where they write it, the keyboard with it, whatever becomes of the
+/// first.
+#[gpui::test]
+fn what_is_written_during_a_send_is_the_next_message(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-typing") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "send-typing", cx);
+    cx.update(|window, _| window.activate_window());
+    beta_listed(cx);
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("echo first-$((40+2))");
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("echo next");
+    // Nor does it go before the first has arrived.
+    cx.simulate_keystrokes("enter");
+    until(cx, "that it is not sent", |cx| {
+        cx.debug_bounds("status").is_some()
+    });
+    drop(hangs);
+    until(cx, "the first arrived", |_| {
+        ran(&running, "alpha", "first-42") == 1
+    });
+    settle(cx);
+    let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+    let said = frame.read_with(cx, |f, _| f.status.as_ref().map(|said| said.text.clone()));
+    let said = said.expect("how the first went");
+    assert!(said.contains("Sent to alpha") && said.contains("is not sent yet"));
+    cx.simulate_input("-$((40+3))");
+    assert!(send_shows(cx, "alpha", "echo next-$((40+3))"));
+    assert!(send_has_keyboard(cx));
+    cx.simulate_keystrokes("enter");
+    until(cx, "the next arrived", |_| {
+        ran(&running, "alpha", "next-43") == 1
+    });
+    until(cx, "Send closed", sends_no_more);
+
+    // One that fails does not join it, and waits for the user.
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("echo lost-$((40+2))");
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("echo after");
+    lose_link(&running, cx);
+    until(cx, "the lost one waits", |cx| {
+        cx.debug_bounds("send-more").is_some()
+    });
+    drop(hangs);
+    cx.simulate_input("-$((40+4))");
+    assert!(send_shows(cx, "alpha", "echo after-$((40+4))") && !doubts(cx));
+    assert!(send_has_keyboard(cx));
+    cx.simulate_keystrokes("enter");
+    until(cx, "it arrived", |_| {
+        ran(&running, "alpha", "after-44") == 1
+    });
+    until(cx, "the answer", |cx| !sends(cx));
+    assert!(send_shows(cx, "alpha", "") && send_has_keyboard(cx));
+    click(cx, "send-show-0".into());
+    assert!(send_shows(cx, "alpha", "echo lost-$((40+2))") && doubts(cx));
+    click(cx, "send-again".into());
+    until(cx, "Send closed", sends_no_more);
+
+    // Written and taken back is gone on with all the same.
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("echo last-$((40+2))");
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter x backspace");
+    drop(hangs);
+    until(cx, "it arrived", |cx| !sends(cx));
+    settle(cx);
+    assert!(send_shows(cx, "alpha", "") && send_has_keyboard(cx));
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// Time for an answer that should change nothing.
+fn settle(cx: &mut VisualTestContext) {
+    let end = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Opened for another session while a message is on its way, Send is that
+/// one's at once: what is written there goes there and nowhere else, and the
+/// answer to the first turns nothing under the user's hands.
+#[gpui::test]
+fn send_opens_for_another_during_a_send(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-next") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "send-next", cx);
+    cx.update(|window, _| window.activate_window());
+    beta_listed(cx);
+    let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("echo one-$((40+2))");
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    open_send_for(&running, "beta", cx);
+    cx.simulate_input("echo do not ");
+    drop(hangs);
+    until(cx, "alpha ran it", |_| {
+        ran(&running, "alpha", "one-42") == 1
+    });
+    settle(cx);
+    cx.simulate_input("delete it");
+    assert!(send_shows(cx, "beta", "echo do not delete it"));
+    assert!(send_has_keyboard(cx));
+    cx.simulate_keystrokes("enter");
+    until(cx, "beta ran it whole", |_| {
+        ran(&running, "beta", "do not delete it") == 1
+    });
+    until(cx, "Send closed", sends_no_more);
+
+    // Put away and opened again for the first session, it stays that one's.
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("echo two-$((40+2))");
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    open_send_for(&running, "beta", cx);
+    cx.simulate_keystrokes("escape");
+    until(cx, "Send put away", sends_no_more);
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("for alpha");
+    drop(hangs);
+    until(cx, "alpha ran it", |_| {
+        ran(&running, "alpha", "two-42") == 1
+    });
+    settle(cx);
+    cx.simulate_input(" alone");
+    assert!(send_shows(cx, "alpha", "for alpha alone") && send_has_keyboard(cx));
+
+    // Handed something by another page, it shows that at once as well.
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("echo three-$((40+2))");
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    let ask = Ask::Send {
+        reference: "handed over".into(),
+        target: None,
+    };
+    cx.update(|_, cx| toy.ask(ask, cx)).unwrap();
+    cx.run_until_parked();
+    cx.simulate_input("look");
+    drop(hangs);
+    until(cx, "alpha ran it", |_| {
+        ran(&running, "alpha", "three-42") == 1
+    });
+    settle(cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.send.reference.as_deref(), Some("handed over"));
+        assert_eq!(p.send_message.read(cx).text, "look");
+    });
+    assert!(!screen_of(&running, "alpha").contains("look"));
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A message that reached one session and not another is not offered to the
+/// first again: it is the other's.
+#[gpui::test]
+fn a_session_the_message_reached_is_not_offered_it_again(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-reached") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-reached", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    for (n, since) in ["", "echo since"].into_iter().enumerate() {
+        open_send_for(&running, "alpha", cx);
+        let words = format!("echo reached{n}-$((40+2))");
+        cx.simulate_input(&words);
+        page.update(cx, |p, cx| {
+            let gone = Key {
+                name: "gone".into(),
+                ..p.send.targets[0].clone()
+            };
+            p.send.targets.push(gone);
+            cx.notify();
+        });
+        let hangs = hang(&running);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input(since);
+        drop(hangs);
+        until(cx, "alpha ran it", |_| {
+            ran(&running, "alpha", &format!("reached{n}-42")) == 1
+        });
+        settle(cx);
+        assert!(send_shows(cx, "alpha,gone", since));
+        open_send_for(&running, "alpha", cx);
+        assert!(send_shows(cx, "alpha", since));
+        click(cx, "send-show-0".into());
+        assert!(send_shows(cx, "gone", &words) && !doubts(cx));
+        open_send_for(&running, "alpha", cx);
+        // What was written since waits after it.
+        click(cx, "send-throw-0".into());
+        if n == 1 {
+            click(cx, "send-throw-1".into());
+        }
+        cx.simulate_keystrokes("ctrl-a backspace escape");
+        until(cx, "Send closed", sends_no_more);
+        open_send_for(&running, "alpha", cx);
+        assert!(cx.debug_bounds("send-more").is_none(), "thrown away");
+    }
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A message that may have arrived is not sent there again unless the user
+/// says so, however often Send was closed and opened, for that session or
+/// another, since. Nor does it take the place of what is written for another.
+#[gpui::test]
+fn what_may_have_arrived_is_remembered_with_its_draft(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-doubt") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-doubt", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    until(cx, "beta listed", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "beta"))
+    });
+    let count = || {
+        let screen = tmux(&running, &["capture-pane", "-p", "-t", "alpha"]);
+        screen.lines().filter(|l| l.trim() == "once-42").count()
+    };
+    let words = "echo once-$((40+2))";
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input(words);
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    open_send_for(&running, "beta", cx);
+    cx.simulate_input("for beta");
+    lose_link(&running, cx);
+    until(cx, "alpha's waits", |cx| {
+        cx.debug_bounds("send-more").is_some()
+    });
+    assert!(send_shows(cx, "beta", "for beta") && !doubts(cx));
+    drop(hangs);
+    until(cx, "it did arrive", |_| count() == 1);
+
+    // Another for the same session is no doubt's.
+    open_send_for(&running, "alpha", cx);
+    assert!(!doubts(cx) && send_shows(cx, "alpha", ""));
+    click(cx, "send-show-0".into());
+    assert!(doubts(cx) && send_shows(cx, "alpha", words), "shown");
+    open_send_for(&running, "beta", cx);
+    assert!(!doubts(cx) && send_shows(cx, "beta", "for beta"));
+    click(cx, "send-show-0".into());
+    assert!(doubts(cx) && send_shows(cx, "alpha", words), "back at it");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(send_shows(cx, "alpha", words), "nothing went");
+
+    // Sent again in vain, it may be there from before all the same.
+    let node = ahjo_core::NodeId(running.node.clone());
+    let link = |state: LinkState, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            page.update(cx, |p, cx| p.link_changed(&node, Some(state), window, cx))
+        });
+    };
+    link(LinkState::Connecting, cx);
+    click(cx, "send-again".into());
+    page.read_with(cx, |p, _| assert!(p.send.missed[0].why.contains("is away")));
+    until(cx, "it still may be there", doubts);
+    link(LinkState::Open, cx);
+    click(cx, "send-again".into());
+    until(cx, "alpha ran it again", |_| count() == 2);
+    // Beta's, put aside for it, waits there.
+    until(cx, "the answer", |cx| !sends(cx));
+    assert!(cx.debug_bounds("send-show-0").is_some());
+    open_send_for(&running, "alpha", cx);
+    assert!(!doubts(cx) && send_shows(cx, "alpha", ""));
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A new agent asked for while the message is on its way to others is not
+/// launched before theirs has arrived. Its own goes to it also when Send is
+/// opened for another session before it runs, and leaves that one's alone.
+#[gpui::test]
+fn a_new_agent_waits_for_the_send_under_way(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-launch-wait") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-launch-wait", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let sessions = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.fleet.all.len());
+    let before = sessions(cx);
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("echo both");
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    let launch: &'static str = Box::leak(format!("launch-{MAX_WINDOWS}").into_boxed_str());
+    add_to_send(cx, "send-target-first".into());
+    until(cx, "the launcher", |cx| cx.debug_bounds(launch).is_some());
+    scroll_to_launch(cx, "send-above");
+    click(cx, launch.into());
+    until(cx, "why it does not", |cx| {
+        cx.debug_bounds("status").is_some()
+    });
+    drop(hangs);
+    until(cx, "alpha has it", |_| {
+        tmux(&running, &["capture-pane", "-p", "-t", "alpha"])
+            .lines()
+            .any(|l| l.trim() == "both")
+    });
+    until(cx, "the answer", |cx| {
+        !page.read_with(cx, |p, _| is_sending(p))
+    });
+    assert!(send_shows(cx, "new-agent", ""));
+    click(cx, "send-message".into());
+    cx.simulate_input("echo newcomer");
+    assert_eq!(sessions(cx), before, "none was launched");
+    scroll_to_launch(cx, "send-above");
+    click(cx, launch.into());
+    open_send_for(&running, "beta", cx);
+    cx.simulate_input("for beta");
+    until(cx, "the new session", |cx| sessions(cx) > before);
+    until(cx, "it got the message", |_| {
+        let all = tmux(&running, &["list-sessions", "-F", "#{session_name}"]);
+        let mut new = all.lines().filter(|s| !["alpha", "beta"].contains(s));
+        new.any(|s| screen_of(&running, s).contains("echo newcomer"))
+    });
+    settle(cx);
+    assert!(send_shows(cx, "beta", "for beta") && send_has_keyboard(cx));
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// Messages that failed wait one by one, each with all its sessions, and
+/// nothing shows them but the user: what is typed on after another has arrived
+/// is the next message where the user was writing.
+#[gpui::test]
+fn failed_messages_wait_whole_until_the_user_shows_them(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-failed") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-failed", cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(1200.)));
+    cx.update(|window, _| window.activate_window());
+    beta_listed(cx);
+    // Another tab holds the panel open, whatever Send does.
+    cx.simulate_keystrokes("ctrl-shift-f");
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("echo both");
+    add_to_send(cx, format!("send-target-{}::beta", running.node));
+    cx.simulate_keystrokes("escape");
+    click(cx, "send-message".into());
+    send_in_vain(&running, cx);
+    open_send_for(&running, "alpha", cx);
+    assert!(send_shows(cx, "alpha", ""), "it does not come by itself");
+    cx.simulate_input("echo second");
+    send_in_vain(&running, cx);
+    open_send_for(&running, "alpha", cx);
+    assert!(send_shows(cx, "alpha", ""), "nor does either");
+
+    open_send_for(&running, "beta", cx);
+    cx.simulate_input("echo third-$((40+2))");
+    cx.simulate_keystrokes("enter");
+    until(cx, "beta ran it", |_| {
+        ran(&running, "beta", "third-42") == 1
+    });
+    until(cx, "the answer", |cx| !sends(cx));
+    settle(cx);
+    cx.simulate_input("echo next");
+    assert!(send_shows(cx, "beta", "echo next") && send_has_keyboard(cx));
+
+    click(cx, "send-show-0".into());
+    assert!(send_shows(cx, "alpha,beta", "echo both") && doubts(cx));
+    click(cx, "send-show-0".into());
+    assert!(send_shows(cx, "alpha", "echo second") && doubts(cx));
+    click(cx, "send-show-0".into());
+    assert!(send_shows(cx, "beta", "echo next") && !doubts(cx));
+    click(cx, "send-throw-1".into());
+    click(cx, "send-show-0".into());
+    assert!(send_shows(cx, "alpha,beta", "echo both"), "the other went");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A message thrown away stays where it was listed until Send closes, to be
+/// had back: a second press in the same place, however late, throws away no
+/// other.
+#[gpui::test]
+fn a_discarded_message_can_be_had_back(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-discard") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-discard", cx);
+    cx.update(|window, _| window.activate_window());
+    for words in ["echo one", "echo two"] {
+        open_send_for(&running, "alpha", cx);
+        cx.simulate_input(words);
+        send_in_vain(&running, cx);
+    }
+    open_send_for(&running, "alpha", cx);
+    let at = cx.debug_bounds("send-throw-0").unwrap().center();
+    for _ in 0..2 {
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("send-show-0").is_none());
+    assert!(cx.debug_bounds("send-show-1").is_some(), "the other stays");
+    click(cx, "send-undo-0".into());
+    click(cx, "send-show-0".into());
+    assert!(send_shows(cx, "alpha", "echo one") && doubts(cx));
+    click(cx, "send-throw-0".into());
+    cx.simulate_keystrokes("escape");
+    until(cx, "Send closed", sends_no_more);
+    open_send_for(&running, "alpha", cx);
+    click(cx, "send-show-0".into());
+    assert!(send_shows(cx, "alpha", "echo one"));
+    assert!(cx.debug_bounds("send-more").is_none(), "the other is gone");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// While Send is closed with a message waiting in it the panel's name says
+/// so, open or hidden, and a press there shows Send.
+#[gpui::test]
+fn the_panel_says_what_waits_in_send(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-dot") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-dot", cx);
+    cx.update(|window, _| window.activate_window());
+    let drawn = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).is_some();
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("echo late");
+    send_in_vain(&running, cx);
+    assert!(drawn(cx, "send-show-0") && !drawn(cx, "panel-news-0"));
+    for is_hidden in [true, false] {
+        if !is_hidden {
+            cx.simulate_keystrokes("ctrl-shift-f");
+        }
+        open_send_for(&running, "alpha", cx);
+        cx.simulate_keystrokes("escape");
+        until(cx, "Send closed", |cx| !drawn(cx, "send-drawer"));
+        assert_eq!(drawn(cx, "panel-right"), !is_hidden);
+        assert!(drawn(cx, "panel-news-0"));
+        click(cx, "panel-name-0".into());
+        until(cx, "Send again", |cx| drawn(cx, "send-show-0"));
+        assert!(!drawn(cx, "panel-news-0"));
+        click(cx, "panel-name-0".into());
+        until(cx, "the panel away", |cx| !drawn(cx, "panel-right"));
+        assert!(drawn(cx, "panel-news-0"));
+    }
+    // Shown and closed again it is there as it was, until it is thrown away.
+    click(cx, "panel-name-0".into());
+    click(cx, "send-show-0".into());
+    cx.simulate_keystrokes("escape");
+    until(cx, "Send closed", |cx| !drawn(cx, "send-drawer"));
+    click(cx, "panel-name-0".into());
+    until(cx, "it in Send", |cx| {
+        send_shows(cx, "alpha", "echo late") && doubts(cx)
+    });
+    // The list of sessions does not come over it under the press.
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.open_send_with(None, None, window, cx));
+        window.blur(cx);
+    });
+    click(cx, "send-throw-0".into());
+    until(cx, "it thrown away", |cx| drawn(cx, "send-undo-0"));
+    cx.update(|window, cx| window.focus(&page.read(cx).send_message.focus_handle(cx), cx));
+    cx.simulate_keystrokes("escape");
+    until(cx, "Send closed", |cx| !drawn(cx, "send-drawer"));
+    assert!(!drawn(cx, "panel-news-0"));
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A message that fails with Send closed waits in the panel, whose name says
+/// so, for all it was sent to. So does one that is only what was handed over,
+/// also once Send was opened for another session.
+#[gpui::test]
+fn what_fails_with_send_closed_waits_in_the_panel(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-closed") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-closed", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    beta_listed(cx);
+    let alpha = page.read_with(cx, |p, _| {
+        let alpha = p.fleet.all.iter().find(|s| s.name == "alpha");
+        Key::of(alpha.unwrap())
+    });
+    let reference = Some("handed over".to_string());
     cx.update(|window, cx| {
         page.update(cx, |p, cx| {
-            p.open_send(key("alpha"), window, cx);
-            p.send.new_agent = true;
-            p.send_launching(&running.node, 4242);
-            p.open_send(key("beta"), window, cx);
-        });
-        hand_over(cx);
+            p.open_send_with(reference, Some(alpha), window, cx)
+        })
     });
-    refused(cx, "launching");
+    add_to_send(cx, format!("send-target-{}::beta", running.node));
+    cx.simulate_keystrokes("escape");
+    click(cx, "send-message".into());
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("escape");
+    until(cx, "Send closed", |cx| {
+        cx.debug_bounds("send-drawer").is_none()
+    });
+    lose_link(&running, cx);
+    drop(hangs);
+    until(cx, "the panel's mark", |cx| {
+        cx.debug_bounds("panel-news-0").is_some()
+    });
+    click(cx, "panel-name-0".into());
+    let is_whole = |cx: &mut VisualTestContext| {
+        let reference = page.read_with(cx, |p, _| p.send.reference.clone());
+        send_shows(cx, "alpha,beta", "")
+            && doubts(cx)
+            && reference.as_deref() == Some("handed over")
+    };
+    until(cx, "it in Send", is_whole);
+    open_send_for(&running, "beta", cx);
+    assert!(send_shows(cx, "beta", "") && !doubts(cx));
+    click(cx, "send-show-0".into());
+    assert!(is_whole(cx));
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A new agent is on the To line again when Send is opened again where it was
+/// launched, to be taken off. One whose session never shows gives the message
+/// back in time, and others can be sent.
+#[gpui::test]
+fn a_launch_that_comes_to_nothing_gives_its_message_back(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-unlisted") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-unlisted", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    beta_listed(cx);
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("for the new one");
+    let launch = |cx: &mut VisualTestContext| {
+        page.update(cx, |p, cx| {
+            p.send.new_agent = true;
+            p.send_launching(4242, cx);
+            p.send_launched(&running.node, 4242, Some("$99"), cx);
+        });
+        open_send_for(&running, "beta", cx);
+        assert!(send_shows(cx, "beta", "") && sends(cx));
+    };
+    launch(cx);
+    open_send_for(&running, "alpha", cx);
+    assert!(send_shows(cx, "new-agent", ""), "it is still launching");
+    click(cx, "send-drop-new-agent".into());
+    assert!(send_shows(cx, "alpha", "for the new one") && !sends(cx));
+
+    launch(cx);
+    cx.executor()
+        .advance_clock(ahjo_terminals_contract::commands::LAUNCH_WAIT);
+    until(cx, "it is given up", |cx| !sends(cx));
+    cx.simulate_input("echo free-$((40+2))");
+    assert!(send_shows(cx, "beta", "echo free-$((40+2))"));
+    cx.simulate_keystrokes("enter");
+    until(cx, "beta ran it", |_| ran(&running, "beta", "free-42") == 1);
+    click(cx, "send-show-0".into());
+    assert!(send_shows(cx, "new-agent", "for the new one"));
+
+    // Where the user still is in that Send, the message does not come under
+    // their hands either.
+    for is_given_up in [true, false] {
+        page.update(cx, |p, cx| {
+            p.send_launching(4242, cx);
+            p.send_launched(&running.node, 4242, Some("$99"), cx);
+        });
+        if is_given_up {
+            cx.executor()
+                .advance_clock(ahjo_terminals_contract::commands::LAUNCH_WAIT);
+            until(cx, "it is given up", |cx| !sends(cx));
+            assert!(send_shows(cx, "new-agent", ""));
+        }
+        click(cx, "send-message".into());
+        cx.simulate_input("since");
+        if !is_given_up {
+            click(cx, "send-drop-new-agent".into());
+            assert!(!sends(cx));
+        }
+        let text = page.read_with(cx, |p, cx| p.send_message.read(cx).text.clone());
+        assert_eq!(text, "since");
+        cx.simulate_keystrokes("ctrl-a backspace");
+        click(cx, "send-show-0".into());
+        assert!(send_shows(cx, "new-agent", "for the new one"));
+    }
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// Pastes a file into Send's message.
+fn attach_to_send(running: &Running, cx: &mut VisualTestContext) {
+    let file = running.fixture.join("attached.txt");
+    std::fs::write(&file, "attached").unwrap();
+    let item = gpui::ClipboardItem {
+        entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+            std::iter::once(file).collect(),
+        ))],
+    };
+    cx.write_to_clipboard(item);
+    click(cx, "send-message".into());
+    cx.simulate_keystrokes("ctrl-v");
+}
+
+/// A message goes to the pane it was sent to, also when a session added while
+/// its file is on its way ends that choice for the next send.
+#[gpui::test]
+fn a_send_keeps_the_pane_it_was_sent_to(cx: &mut TestAppContext) {
+    let Some(running) = start_config("terminals-send-pane-kept", false, false, true, false) else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-pane-kept", cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|window, _| window.activate_window());
+    tmux(&running, &["split-window", "-d", "-t", "alpha"]);
+    let panes = tmux(&running, &["list-panes", "-t", "alpha", "-F", "#{pane_id}"]);
+    let panes: Vec<&str> = panes.lines().collect();
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    open_send_for(&running, "alpha", cx);
+    until(cx, "its panes", |cx| {
+        cx.debug_bounds("send-pane-1").is_some()
+    });
+    click(cx, "send-pane-1".into());
+    attach_to_send(&running, cx);
+    cx.simulate_input("echo to-the-pane");
+    page.read_with(cx, |p, _| assert_eq!(p.send.files.len(), 1));
+    let beta: &'static str =
+        Box::leak(format!("send-target-{}::beta", running.node).into_boxed_str());
+    cx.simulate_keystrokes("tab");
+    until(cx, "beta offered", |cx| cx.debug_bounds(beta).is_some());
+    let at = ahjo_testkit::app::held_still(cx, beta).center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+    // The node's answer is heard only between two looks at the app.
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.send_now(false, window, cx));
+        let up = gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+    });
     page.read_with(cx, |p, _| {
-        assert!(p.send.launch.is_some() && p.send.new_agent);
+        assert!(p.send.targets.len() == 2 && is_sending(p));
+    });
+    let has =
+        |pane: &str| tmux(&running, &["capture-pane", "-p", "-t", pane]).contains("to-the-pane");
+    until(cx, "either pane has it", |_| has(panes[0]) || has(panes[1]));
+    assert!(has(panes[1]) && !has(panes[0]), "the one chosen");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// The pane chosen while the message's file is on its way is where it goes:
+/// it is the one Send shows.
+#[gpui::test]
+fn a_pane_chosen_during_an_upload_gets_the_message(cx: &mut TestAppContext) {
+    let Some(running) = start_config("terminals-send-pane-late", false, false, true, false) else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-pane-late", cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.update(|window, _| window.activate_window());
+    tmux(&running, &["split-window", "-d", "-t", "alpha"]);
+    let panes = tmux(&running, &["list-panes", "-t", "alpha", "-F", "#{pane_id}"]);
+    let panes: Vec<&str> = panes.lines().collect();
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    open_send_for(&running, "alpha", cx);
+    until(cx, "its panes", |cx| {
+        cx.debug_bounds("send-pane-1").is_some()
+    });
+    click(cx, "send-pane-1".into());
+    attach_to_send(&running, cx);
+    cx.simulate_input("echo to-the-pane");
+    let at = ahjo_testkit::app::held_still(cx, "send-pane-0").center();
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.send_now(false, window, cx));
+        press(at, window, cx);
+        assert!(is_sending(page.read(cx)));
+    });
+    let has = |pane: &str| screen_of(&running, pane).contains("to-the-pane");
+    until(cx, "either pane has it", |_| has(panes[0]) || has(panes[1]));
+    assert!(has(panes[0]) && !has(panes[1]), "the one shown");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A press between two looks at the app, as the node's answer is heard only
+/// there.
+fn press(at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut gpui::App) {
+    let (button, modifiers) = (gpui::MouseButton::Left, Modifiers::none());
+    let down = gpui::MouseDownEvent {
+        button,
+        position: at,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+    let up = gpui::MouseUpEvent {
+        button,
+        position: at,
+        modifiers,
+        click_count: 1,
+    };
+    window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+    window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+}
+
+/// A session taken off while the message's file is on its way gets nothing,
+/// and that the message may be there from before is not forgotten.
+#[gpui::test]
+fn a_session_taken_off_during_an_upload_keeps_its_doubt(cx: &mut TestAppContext) {
+    let Some(running) = start_config("terminals-send-gap", false, false, true, false) else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-gap", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    open_send_for(&running, "alpha", cx);
+    attach_to_send(&running, cx);
+    cx.simulate_input("echo gap-$((40+2))");
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    until(cx, "its file is there", |cx| {
+        page.read_with(cx, |p, _| is_pasted(p))
+    });
+    lose_link(&running, cx);
+    drop(hangs);
+    until(cx, "that it waits", |cx| {
+        cx.debug_bounds("send-show-0").is_some()
+    });
+    click(cx, "send-show-0".into());
+    until(cx, "that it may have arrived", doubts);
+    settle(cx);
+    let count = || screen_of(&running, "alpha").matches("echo gap").count();
+    let before = count();
+    let again = ahjo_testkit::app::held_still(cx, "send-again").center();
+    let off: &'static str =
+        Box::leak(format!("send-drop-{}::alpha", running.node).into_boxed_str());
+    let off = cx.debug_bounds(off).unwrap().center();
+    cx.update(|window, cx| {
+        press(again, window, cx);
+        assert!(is_sending(page.read(cx)));
+        press(off, window, cx);
+        assert!(page.read(cx).send.targets.is_empty());
+    });
+    settle(cx);
+    assert!(send_shows(cx, "none", "echo gap-$((40+2))"));
+    click(cx, format!("send-target-{}::alpha", running.node));
+    until(cx, "the doubt again", doubts);
+    assert_eq!(count(), before, "it did not go again");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A session renamed while Send is open for it is the one Send is open for:
+/// its draft is found under the new name, and it is not told its own name.
+#[gpui::test]
+fn a_renamed_session_keeps_its_send_draft(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-renamed") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-renamed", cx);
+    cx.update(|window, _| window.activate_window());
+    open_send_for(&running, "alpha", cx);
+    cx.simulate_input("echo renamed-$((40+2))");
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let rename = page.read_with(cx, |p, _| {
+        let mut rows = p.session_menu(0, &p.send.targets[0]).into_iter();
+        rows.find(|r| r.label.starts_with("Rename")).unwrap().run
+    });
+    cx.update(|window, cx| rename.unwrap()(window, cx));
+    until(cx, "the name's field", |cx| {
+        cx.debug_bounds("session-name-field").is_some()
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("gamma");
+    cx.simulate_keystrokes("enter");
+    until(cx, "gamma on the To line", |cx| {
+        send_shows(cx, "gamma", "echo renamed-$((40+2))")
+    });
+    open_send_for(&running, "gamma", cx);
+    assert!(send_shows(cx, "gamma", "echo renamed-$((40+2))"));
+    click(cx, "send-go".into());
+    until(cx, "gamma ran it", |_| {
+        let screen = tmux(&running, &["capture-pane", "-p", "-t", "gamma"]);
+        assert!(!screen.contains("session gamma"), "{screen}");
+        screen.lines().any(|l| l.trim() == "renamed-42")
     });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
@@ -7525,17 +8300,20 @@ fn an_unknown_outcome_is_not_forgotten_with_a_new_agent(cx: &mut TestAppContext)
         return;
     };
     let (_shell, cx, settings) = open_with_alpha(&running, "send-unknown", cx);
-    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
     cx.simulate_keystrokes("ctrl-shift-enter");
     until(cx, "Send opened", |cx| {
         cx.debug_bounds("send-aimed-alpha").is_some()
     });
-    page.update(cx, |p, cx| {
-        let alpha = p.send_targets[0].clone();
-        p.send.missed.push((alpha, "No answer.".into()));
-        p.send.stuck = true;
-        cx.notify();
+    cx.simulate_input("echo once");
+    let hangs = hang(&running);
+    cx.simulate_keystrokes("enter");
+    lose_link(&running, cx);
+    drop(hangs);
+    until(cx, "that it waits", |cx| {
+        cx.debug_bounds("send-show-0").is_some()
     });
+    click(cx, "send-show-0".into());
+    until(cx, "that it may have arrived", doubts);
     add_to_send(cx, "send-target-first".into());
     until(cx, "the new agent", |cx| {
         cx.debug_bounds("send-aimed-new-agent").is_some()
@@ -7544,9 +8322,9 @@ fn an_unknown_outcome_is_not_forgotten_with_a_new_agent(cx: &mut TestAppContext)
     until(cx, "alpha back", |cx| {
         cx.debug_bounds("send-aimed-alpha").is_some()
     });
-    page.read_with(cx, |p, _| assert!(p.send.stuck));
+    assert!(doubts(cx));
     click(cx, format!("send-drop-{}::alpha", running.node));
-    page.read_with(cx, |p, _| assert!(!p.send.stuck, "it is off the line"));
+    until(cx, "alpha off the line", |cx| !doubts(cx));
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
@@ -7592,13 +8370,14 @@ fn send_tells_two_sessions_of_one_name_apart(cx: &mut TestAppContext) {
     });
     let said = page.read_with(cx, |p, _| {
         let of = |k: &ahjo_terminals_app::store::sessions::Key| p.send_named(k);
-        p.send_targets.iter().map(of).collect::<Vec<_>>()
+        p.send.targets.iter().map(of).collect::<Vec<_>>()
     });
     assert!(said[1] != said[2], "{said:?}");
     click(cx, format!("send-drop-{}::beta", other.node));
     until(cx, "only the second taken off", |cx| {
         page.read_with(cx, |p, _| {
-            p.send_targets
+            p.send
+                .targets
                 .iter()
                 .map(|k| k.node.as_str())
                 .eq([running.node.as_str(); 2])

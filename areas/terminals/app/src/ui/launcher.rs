@@ -479,6 +479,14 @@ impl Launcher {
             return;
         }
         let index = self.index;
+        if index == SEND && shell.read(cx).send_going.is_some() {
+            let said = "Send is still sending; launch the new agent once it has.";
+            shell.update(cx, |s, cx| {
+                s.report(said, true, None);
+                cx.notify();
+            });
+            return;
+        }
         let user = self.user.clone();
         let sent = shell.update(cx, |s, cx| {
             let conf = s.fleet.get(&node).and_then(|c| c.launcher.clone());
@@ -514,7 +522,7 @@ impl Launcher {
             s.track_launch(&node, id, l, lands, cx);
             s.remember_folder_of(&node, id);
             if index == SEND {
-                s.send_launching(&node, id);
+                s.send_launching(id, cx);
             }
             s.settings.last_harness = Some(harness.clone());
             let default = conf

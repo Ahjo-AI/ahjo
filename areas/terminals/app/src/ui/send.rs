@@ -43,13 +43,23 @@
 //! another, Send shows that one's (empty if none), and the first comes back
 //! when it is opened for the first again. Sessions marked besides the one it
 //! was opened for share that draft, not their own. Put away, each draft
-//! stays until a send of it arrives.
+//! stays until it is sent.
 //!
-//! A send that arrived everywhere closes the panel, and the word that it
-//! arrived offers Peek where it went to one session. What came into it since
-//! it was sent keeps the panel open, with that alone; where one failed the
-//! panel stays, keeps only the sessions it did not reach and says why for
-//! each. Where the reason is a rule rather than a failure (a shell would
+//! The message is out of Send as it is sent: what is written next is the next
+//! message, and Send opens for another session meanwhile. One is on its way
+//! at a time. Arrived everywhere, it closes the panel unless the user has
+//! gone on in it or something waits there, and the word that it arrived offers
+//! Peek where it went to one session.
+//!
+//! One that did not arrive waits, whole, for the sessions it did not reach;
+//! so does what an agent hands over. Send lists what waits over the message,
+//! and only the user's press shows one, what was being written then waiting
+//! in its place: no words join others, or move, under the user's hands. One
+//! thrown away stands there until Send closes, to be had back. With Send out
+//! of view and nothing written in it, it holds the one that came. While any
+//! waits and Send is out of view the panel's name says so.
+//!
+//! Where the reason is a rule rather than a failure (a shell would
 //! run the line naming a session; an outcome unknown might have arrived),
 //! the user can send anyway, by the button beside the line or Alt+Enter
 //! from anywhere in the panel. The rules are `store::send`'s.
@@ -69,14 +79,18 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_core::NodeId;
 use ahjo_terminals_contract::Outcome;
+use ahjo_terminals_contract::commands::LAUNCH_WAIT;
 use gpui::{
     AnyElement, AsyncApp, ClickEvent, Context, ExternalPaths, FontWeight, KeyDownEvent,
-    MouseButton, SharedString, WeakEntity, Window, div, prelude::*, px,
+    MouseButton, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
 
 /// Where attachments land: a node, and the user there.
 type Landing = (String, String);
+
+/// The files as they landed there: their paths, or why not.
+type Written = (Landing, Result<Vec<String>, String>);
 
 /// The finder's row for a new agent, and its chips.
 const NEW_AGENT: &str = "new-agent";
@@ -84,90 +98,94 @@ const AGENTS: &str = "agents";
 const SHELLS: &str = "shells";
 const WAITING: &str = "waiting";
 
-/// The panel's state besides its fields: what it hands over and how the
-/// last send went.
+/// A message: whole, from when Send is opened for it until it has arrived or
+/// the user throws it away. What Send shows is one, its words in the fields.
 #[derive(Default)]
 pub struct Draft {
     /// The session Send was opened for (none when it was opened for none),
-    /// whose draft the message and files are; marking other sessions to
-    /// send the same message to does not move it.
+    /// whose draft it is; marking other sessions to send it to does not move
+    /// it.
     pub draft_for: Option<Key>,
+    /// Those it goes to, in the order they were chosen. While a new agent is
+    /// chosen they wait for that to be taken off, or for its session.
+    pub targets: Vec<Key>,
+    /// What is written, and the words on the To line that added nobody, while
+    /// Send's fields do not hold them.
+    message: String,
+    line: String,
     /// The one line naming the object handed over.
     pub reference: Option<String>,
     /// The session Send was opened from: it is aimed at it, and the line
     /// naming it goes only to other sessions picked instead.
     pub source: Option<Key>,
-    /// The reference is the line naming a session (`send::session_reference`).
-    pub names_a_session: bool,
     /// The session that printed the diagram the reference is, if known.
     pub printed_by: Option<Key>,
     /// Files from this computer, written on the target's node on send.
     pub files: Vec<Attachment>,
-    /// Why the last send did not simply arrive, shown above the actions.
+    /// How the last send went besides `missed`, shown above the actions.
     pub said: Option<String>,
-    /// Where the last send did not arrive, by session, and why.
-    pub missed: Vec<(Key, String)>,
-    /// Where the last send of several arrived.
-    pub reached: Vec<Key>,
-    /// What the send under way carries, to whom.
-    pub carried: Option<Carried>,
-    /// The last send was stopped by words on the To line that add nobody.
-    pub is_strayed: bool,
-    /// A send's outcome is unknown: no sending again from here until the
-    /// user says to.
-    pub stuck: bool,
+    /// Where the last send did not arrive, and where it may have.
+    pub missed: Vec<Missed>,
+    /// The words on the To line that add nobody, where they stopped the last
+    /// send: told while they stand there.
+    pub strayed: Option<String>,
     /// The user chose to send the line naming a session to a shell
     /// too.
     pub anyway: bool,
     /// The picker's "New agent…" row is chosen: it alone is on the To line,
-    /// until taken off or its session is there, and the sessions chosen
-    /// before wait for that.
+    /// until taken off or its session is there.
     pub new_agent: bool,
     /// Explicitly chosen pane; absent means the target tile's pane.
     pub pane: Option<u32>,
-    /// The panel's launch, by node and request, awaiting its session.
-    pub launch: Option<(String, u32)>,
-    /// The panel's launched session (node, id), awaiting its first pane.
-    pub waiting: Option<(String, String)>,
-    /// The sends in flight, by request, each with its session, whether it
-    /// was a launch's paste, and whether it presses Enter.
-    pub sending: Vec<(u32, Key, bool, bool)>,
-    /// Files being written on the target's node.
-    pub uploading: bool,
+    /// It was sent in vain, handed over by an agent or put aside: put away,
+    /// it is listed in Send and comes back from there alone.
+    waits: bool,
+    /// The user threw it away: Send lists it, to be had back, until it closes.
+    is_discarded: bool,
+    /// The message on its way was sent from here, and the user has done
+    /// nothing here since: what the To line shows is whom that goes to, and
+    /// Send closes as it arrives.
+    pub is_sent: bool,
     /// The focused window's grid as the panel opened, for its launch.
     pub launch_grid: Option<super::page::Grid>,
 }
 
-/// What a send carries, as it was when the user sent it: what is written,
-/// attached or added to the To line after that is not of it.
-pub struct Carried {
-    targets: Vec<Key>,
-    message: String,
-    files: Vec<Attachment>,
+/// A message on its way, and how far it is.
+pub struct Going {
+    draft: Draft,
+    /// It presses Enter after the paste.
+    enter: bool,
+    /// It goes to the agent launched for it.
+    launched: bool,
+    /// Where it arrived so far.
+    reached: Vec<Key>,
+    stage: Stage,
 }
 
-/// What an agent handed over that the user has not seen yet.
-pub struct Handed {
-    reference: String,
-    target: Option<Key>,
+enum Stage {
+    /// A new agent for it was asked for, by this request.
+    Launching(u32),
+    /// The new agent's session on `node`, by its id, is not listed with a
+    /// pane yet, and is waited for until this ends.
+    Starting {
+        node: String,
+        session: String,
+        _waiting: Task<()>,
+    },
+    /// Its files are being written on the nodes it goes to, which ends with
+    /// this.
+    Uploading { _writing: Task<()> },
+    /// Pasted into these sessions, each by a request not answered yet.
+    Pasted(Vec<(u32, Key)>),
 }
 
-/// What agents handed over, each until Send has shown it, the first first:
-/// one never takes another's place, nor that of what the user writes.
-#[derive(Default)]
-pub struct Waits {
-    all: Vec<Handed>,
-    /// Send shows the first when it is next drawn.
-    is_due: bool,
-}
-
-/// A session's draft while Send is open for another: what was written
-/// and attached for it, and the words on its To line that added nobody.
-#[derive(Default)]
-pub struct Kept {
-    pub message: String,
-    pub line: String,
-    pub files: Vec<Attachment>,
+/// A session a send did not simply arrive in, and why.
+pub struct Missed {
+    session: Key,
+    pub why: String,
+    /// Nobody knows whether it arrived: it goes there again only when the
+    /// user says so.
+    may_be_there: bool,
 }
 
 /// A local file, a clipboard image kept in memory until sent, or a file
@@ -179,20 +197,56 @@ pub enum Attachment {
     OnNode(NodeFile),
 }
 
+impl Going {
+    /// Those of its sessions it did not simply arrive in.
+    fn missed(&self) -> impl Iterator<Item = &Missed> {
+        let left = |k: &Key| self.draft.targets.contains(k) && !self.reached.contains(k);
+        (self.draft.missed.iter()).filter(move |m| left(&m.session))
+    }
+
+    /// It did not simply arrive in `k`. Where it may have been from before,
+    /// no failure now takes that away.
+    fn miss(&mut self, k: Key, why: String, may_be_there: bool) {
+        let before = self.draft.missed.extract_if(.., |m| m.session == k);
+        let may_be_there = before.fold(may_be_there, |may, m| may || m.may_be_there);
+        self.draft.missed.push(Missed {
+            session: k,
+            why,
+            may_be_there,
+        });
+    }
+
+    /// It is in the sessions' hands, and can no longer be changed.
+    pub fn is_pasted(&self) -> bool {
+        matches!(self.stage, Stage::Pasted(_))
+    }
+
+    /// The sessions it names besides its draft's.
+    fn keys(&mut self) -> impl Iterator<Item = &mut Key> {
+        let pasted = match &mut self.stage {
+            Stage::Pasted(pasted) => pasted.as_mut_slice(),
+            _ => &mut [],
+        };
+        (self.reached.iter_mut()).chain(pasted.iter_mut().map(|(_, k)| k))
+    }
+}
+
+impl Draft {
+    fn keys(&mut self) -> impl Iterator<Item = &mut Key> {
+        [&mut self.draft_for, &mut self.source, &mut self.printed_by]
+            .into_iter()
+            .flatten()
+            .chain(&mut self.targets)
+            .chain(self.missed.iter_mut().map(|m| &mut m.session))
+    }
+}
+
 impl Terminals {
     /// Opens Send from session `session` (a window's Send, Peek's, its
     /// menu's, Ctrl+Shift+Enter in its terminal), aimed at it. The line naming it
     /// goes along only to another session picked instead.
     pub fn open_send(&mut self, session: Key, window: &mut Window, cx: &mut Context<Self>) {
-        let reference = Some(self.session_reference(&session));
-        self.open_send_from(
-            reference,
-            Some(session.clone()),
-            Some(session),
-            true,
-            window,
-            cx,
-        );
+        self.open_send_as(None, Some(session.clone()), Some(session), window, cx);
     }
 
     /// The line naming session `key` in a message: its name and where it
@@ -306,75 +360,53 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_send_from(reference, target, None, false, window, cx);
+        self.open_send_as(reference, target, None, window, cx);
     }
 
-    fn busy(&self) -> bool {
-        !self.send.sending.is_empty() || self.send.uploading || self.send.waiting.is_some()
-    }
-
-    /// A message is under way, or waits for the agent being launched for it.
-    fn is_on_its_way(&self) -> bool {
-        self.busy() || self.send.launch.is_some()
-    }
-
-    /// While a message is on its way Send takes up no other, and says so:
-    /// what it shows is that one. The keyboard is in the panel but in no
-    /// field, so what the user writes for the other joins neither that
-    /// message nor a terminal.
-    fn refuses_another(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.is_on_its_way() {
-            return false;
-        }
-        self.send_waits.is_due = false;
-        self.show_in_panel(surface::SEND, window, cx);
-        window.focus(&self.send_area, cx);
-        self.report(
-            "Send is still sending; hand it this again once it has.",
-            true,
-            None,
-        );
-        true
-    }
-
-    fn open_send_from(
+    /// Each session has its own draft, kept, put away with Escape or not,
+    /// until it is sent: opened for another, the one shown is kept and that
+    /// session's own comes back.
+    fn open_send_as(
         &mut self,
         reference: Option<String>,
         target: Option<Key>,
         source: Option<Key>,
-        names_a_session: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Opened with nothing new to hand over, Send shows what an agent
-        // handed over for the same session.
-        let is_bare = reference.is_none() || names_a_session;
-        // Opened again for the one session it stands at, it has nothing to
-        // change: what is written there goes to that session next.
-        let is_there = target.is_some()
-            && self.send.draft_for == target
-            && !self.send.new_agent
-            && self.send_targets.iter().eq(&target);
-        if self.is_on_its_way() && is_bare && is_there {
-            self.send_waits.is_due = false;
-            self.show_in_panel(surface::SEND, window, cx);
-            return;
+        if self.in_panel(surface::SEND, cx) {
+            self.send_seen(cx);
         }
-        if self.refuses_another(window, cx) {
-            return;
-        }
-        let mut waits = self.send_waits.all.iter();
-        match waits.position(|w| is_bare && w.target == target) {
-            Some(at) => self.take_waiting(at, cx),
-            None => self.new_draft(reference, target, source, names_a_session, cx),
-        }
-        self.send_waits.is_due = false;
+        self.put_away(cx);
+        let mut away = self.send_away.iter();
+        let own = away.position(|d| !d.waits && !d.is_discarded && d.draft_for == target);
+        let own = own.map(|at| self.send_away.remove(at)).unwrap_or_default();
+        let named = source.as_ref().map(|k| self.session_reference(k));
+        let reference = reference.or(named);
+        let printed = reference
+            .as_ref()
+            .is_some_and(|r| r.starts_with(super::diagram::BLOCK));
+        let draft = Draft {
+            targets: target.iter().cloned().collect(),
+            message: own.message,
+            line: own.line,
+            files: own.files,
+            reference,
+            source,
+            printed_by: self.diagram_of.clone().filter(|_| printed),
+            // Back where its new agent is launched, that is on the To line,
+            // to be taken off.
+            new_agent: self.is_launching_for(&target),
+            launch_grid: self.launch_grids.borrow()[self.settings.workspace.focus],
+            draft_for: target,
+            ..Default::default()
+        };
+        self.show_draft(draft, cx);
         self.show_in_panel(surface::SEND, window, cx);
     }
 
-    /// Send with what an agent hands over. It waits until the user has seen
-    /// it: for the hidden panel to be opened, and for what Send shows now to
-    /// be sent or closed. The keyboard stays where the user types.
+    /// Send with what an agent hands over. The keyboard stays where the user
+    /// types.
     pub(super) fn offer_send(
         &mut self,
         reference: String,
@@ -382,117 +414,155 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.send_waits.all.push(Handed { reference, target });
-        if !self.in_panel(surface::SEND, cx)
-            && self.offer_waiting(cx)
-            && window.focused(cx).is_none()
-        {
-            self.show_waiting(cx);
+        let draft = Draft {
+            draft_for: target.clone(),
+            targets: target.into_iter().collect(),
+            reference: Some(reference),
+            launch_grid: self.launch_grids.borrow()[self.settings.workspace.focus],
+            ..Default::default()
+        };
+        self.keep_waiting(draft, cx);
+        if window.focused(cx).is_none() {
             self.send_resume(window, cx);
         }
+    }
+
+    /// `draft` waits for the user. Out of view with nothing written, Send
+    /// holds it, and the panel offers that; else Send lists it, and what it
+    /// shows stays.
+    fn keep_waiting(&mut self, mut draft: Draft, cx: &mut Context<Self>) {
+        cx.notify();
+        draft.waits = true;
+        let in_view = self.in_panel(surface::SEND, cx);
+        if in_view || self.send.waits || self.has_words(cx) {
+            self.send_away.push(draft);
+        } else {
+            self.put_away(cx);
+            self.show_draft(draft, cx);
+        }
+        if !in_view {
+            let panel = self.panel_of(surface::SEND, cx);
+            self.host.offer_panel(panel, cx);
+        }
+    }
+
+    /// Something is written or attached in Send.
+    fn has_words(&self, cx: &Context<Self>) -> bool {
+        !self.send_message.read(cx).text.is_empty()
+            || !self.send.files.is_empty()
+            || !self.send_finder.read(cx).words().is_empty()
+    }
+
+    /// Takes the message out of Send, if there is one: words, files, or what
+    /// was handed over and waits.
+    fn put_away(&mut self, cx: &mut Context<Self>) {
+        let has_words = self.has_words(cx);
+        let mut draft = std::mem::take(&mut self.send);
+        let mut others = (draft.targets.iter()).filter(|k| draft.source.as_ref() != Some(*k));
+        let is_handed =
+            draft.reference.is_some() && (draft.source.is_none() || others.next().is_some());
+        if has_words || is_handed && draft.waits {
+            draft.message = self.send_message.read(cx).text.clone();
+            draft.line = self.send_finder.read(cx).words().to_string();
+            self.send_away.push(draft);
+        }
+    }
+
+    /// The user saw what Send shows and leaves it: what was only handed over
+    /// is done with, unless it was sent in vain.
+    fn send_seen(&mut self, cx: &Context<Self>) {
+        let is_sent_in_vain = self.send.new_agent || !self.send.missed.is_empty();
+        self.send.waits &= is_sent_in_vain || self.has_words(cx);
+    }
+
+    /// The user closed Send: what waits there is as it was when it opens
+    /// again, but for what was thrown away.
+    pub(super) fn send_closed(&mut self, cx: &mut Context<Self>) {
+        self.send_away.retain(|d| !d.is_discarded);
+        self.send_seen(cx);
         cx.notify();
     }
 
-    /// Puts the first of what waits in the panel. Whether it shows now.
-    fn offer_waiting(&mut self, cx: &mut Context<Self>) -> bool {
-        self.send_waits.is_due = true;
-        let panel = self.panel_of(surface::SEND, cx);
-        self.host.offer_panel(panel, cx)
+    /// Something waits for the user: in the list, or in Send itself.
+    fn has_waiting(&self) -> bool {
+        self.send.waits || self.send_waiting().any(|(_, d)| !d.is_discarded)
     }
 
-    /// Send left the panel, sent or closed: the next that waits is offered.
-    pub(super) fn send_left(&mut self, cx: &mut Context<Self>) {
-        let stands = self.in_panel(surface::SEND, cx) || self.host.panel_waits(surface::SEND, cx);
-        if !stands && !self.send_waits.all.is_empty() {
-            self.offer_waiting(cx);
-            cx.notify();
-        }
-    }
-
-    /// Send is drawn: the user sees the first of what waits, if it is due.
-    fn show_waiting(&mut self, cx: &mut Context<Self>) {
-        if self.send_waits.is_due && !self.is_on_its_way() && !self.send_waits.all.is_empty() {
-            self.take_waiting(0, cx);
-            self.send_waits.is_due = false;
+    /// The panel's name says that something waits in Send while Send is out of
+    /// view.
+    pub(super) fn say_send_waits(&self, cx: &mut Context<Self>) {
+        match (self.has_waiting(), self.host.holds_panel(surface::SEND, cx)) {
+            (true, false) => {
+                let panel = self.panel_of(surface::SEND, cx);
+                self.host.hold_panel(panel, cx);
+            }
+            (false, true) => self.host.let_go_panel(surface::SEND, cx),
+            _ => {}
         }
     }
 
-    /// Makes the one at `at` of what waits what Send shows.
-    fn take_waiting(&mut self, at: usize, cx: &mut Context<Self>) {
-        if self.is_on_its_way() {
-            return;
-        }
-        let Handed { reference, target } = self.send_waits.all.remove(at);
-        let target = target.filter(|k| self.fleet.session(k).is_some());
-        self.new_draft(Some(reference), target, None, false, cx);
+    /// Send shows `draft`. The same words stay as they are, caret and all.
+    fn show_draft(&mut self, mut draft: Draft, cx: &mut Context<Self>) {
+        let message = std::mem::take(&mut draft.message);
+        let line = std::mem::take(&mut draft.line);
+        self.send = draft;
+        self.send_message.update(cx, |f, cx| {
+            if f.text != message {
+                f.set(&message, false, cx);
+            }
+        });
+        self.send_finder.update(cx, |f, cx| f.put(line, cx));
+        cx.notify();
     }
 
-    /// Makes what Send shows anew. While the last one is still on its way,
-    /// its draft stays until it lands.
-    fn new_draft(
-        &mut self,
-        reference: Option<String>,
-        target: Option<Key>,
-        source: Option<Key>,
-        names_a_session: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_on_its_way() {
-            return;
-        }
-        // Each session has its own draft, kept, put away with Escape or
-        // not, until a send of it arrives (`settle`): opened for another,
-        // the one shown is kept and that session's own comes back.
-        let files = self.swap_draft(target.as_ref(), cx);
-        self.stop_handover(cx);
-        let printed = reference
-            .as_ref()
-            .is_some_and(|r| r.starts_with(super::diagram::BLOCK));
-        let launch_grid = self.launch_grids.borrow()[self.settings.workspace.focus];
-        self.send = Draft {
-            draft_for: target.clone(),
-            reference,
-            source,
-            names_a_session,
-            printed_by: self.diagram_of.clone().filter(|_| printed),
-            files,
-            launch_grid,
-            ..Default::default()
-        };
-        self.send_targets = target.into_iter().collect();
+    /// What Send lists, by its place among those put away: what waits, and
+    /// what was written for a session that is gone, as nothing opens Send for
+    /// that one.
+    fn send_waiting(&self) -> impl Iterator<Item = (usize, &Draft)> {
+        let is_gone = |k: &Key| !self.is_node_away(&k.node) && self.fleet.session(k).is_none();
+        (self.send_away.iter().enumerate())
+            .filter(move |(_, d)| d.waits || d.draft_for.as_ref().is_some_and(is_gone))
     }
 
-    /// Keeps the draft shown for the session it was written for and puts
-    /// `target`'s own in the message (empty if it has none); answers its
-    /// files. Opened for the same session again, the message is left as
-    /// it is, caret and all.
-    fn swap_draft(&mut self, target: Option<&Key>, cx: &mut Context<Self>) -> Vec<Attachment> {
-        let files = std::mem::take(&mut self.send.files);
-        let line = self.send_finder.read(cx).words().to_string();
-        if self.send.draft_for.as_ref() == target {
-            self.send_finder.update(cx, |f, cx| f.put(line, cx));
-            return files;
+    /// Shows the one put away at `at`; what Send shows takes its place.
+    fn show_waiting(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.send_away.remove(at);
+        self.send.waits = true;
+        self.put_away(cx);
+        self.show_draft(draft, cx);
+        self.send_resume(window, cx);
+    }
+
+    /// `going` is not on its way any more: it waits, for those of its
+    /// sessions it did not reach.
+    fn give_back(&mut self, going: Going, cx: &mut Context<Self>) {
+        let (mut draft, reached) = (going.draft, going.reached);
+        draft.targets.retain(|k| !reached.contains(k));
+        draft.missed.retain(|m| !reached.contains(&m.session));
+        self.send.is_sent = false;
+        self.keep_waiting(draft, cx);
+    }
+
+    /// The last one given back never left Send: it is there again, unless the
+    /// user has begun another.
+    fn take_back(&mut self, cx: &mut Context<Self>) {
+        if self.in_panel(surface::SEND, cx)
+            && !self.has_words(cx)
+            && let Some(draft) = self.send_away.pop()
+        {
+            self.send.waits = true;
+            self.put_away(cx);
+            self.show_draft(draft, cx);
         }
-        let message = self.send_message.read(cx).text.clone();
-        let shown = self.send.draft_for.take();
-        if message.is_empty() && files.is_empty() && line.is_empty() {
-            self.send_drafts.remove(&shown);
-        } else {
-            let kept = Kept {
-                message,
-                line,
-                files,
-            };
-            self.send_drafts.insert(shown, kept);
-        }
-        let kept = self
-            .send_drafts
-            .remove(&target.cloned())
-            .unwrap_or_default();
-        self.send_message
-            .update(cx, |f, cx| f.set(&kept.message, false, cx));
-        (self.send_finder).update(cx, |f, cx| f.put(kept.line, cx));
-        kept.files
+    }
+
+    /// The new agent being launched is for a message sent from the Send of
+    /// `draft_for`.
+    fn is_launching_for(&self, draft_for: &Option<Key>) -> bool {
+        self.send_going.as_ref().is_some_and(|g| {
+            let launches = matches!(g.stage, Stage::Launching(_) | Stage::Starting { .. });
+            launches && g.draft.draft_for == *draft_for
+        })
     }
 
     /// The user came back to the panel: the keyboard goes to the
@@ -501,7 +571,8 @@ impl Terminals {
         if !self.in_panel(surface::SEND, cx) {
             return;
         }
-        if self.send_targets.is_empty() && !self.send.new_agent {
+        self.send.is_sent = false;
+        if self.send.targets.is_empty() && !self.send.new_agent {
             self.send_to_line(window, cx);
         } else {
             field::focus(&self.send_message, window, cx);
@@ -516,7 +587,7 @@ impl Terminals {
     }
 
     /// Send's launcher is done and goes: the keyboard stays on the To line,
-    /// or in no field (`refuses_another`), or is in the message.
+    /// or is in the message.
     pub(super) fn send_keep_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_adding(window, cx) && !self.send_area.is_focused(window) {
             field::focus(&self.send_message, window, cx);
@@ -567,12 +638,11 @@ impl Terminals {
 
     /// Adds `keys` to the sessions Send goes to, in the place of a new agent.
     fn send_add(&mut self, keys: Vec<Key>, cx: &mut Context<Self>) {
-        self.send_changed();
-        self.send.new_agent = false;
         self.stop_handover(cx);
+        self.send.is_sent = false;
         for key in keys {
-            if !self.send_targets.contains(&key) {
-                self.send_targets.push(key);
+            if !self.send.targets.contains(&key) {
+                self.send.targets.push(key);
             }
         }
         self.send.pane = None;
@@ -580,23 +650,48 @@ impl Terminals {
         self.send_to_scroll.scroll_to_bottom();
     }
 
-    /// Whom it goes to is another choice now: how the last send went is over,
-    /// but for an unknown outcome, while that session is on the line.
-    fn send_changed(&mut self) {
-        self.send.said = None;
-        if !self.send.stuck {
-            self.send.missed.clear();
-        }
-        self.send.is_strayed = false;
+    /// Those of the chosen sessions the last send did not simply arrive in.
+    fn send_missed(&self) -> impl Iterator<Item = &Missed> {
+        (self.send.missed.iter()).filter(|m| self.send.targets.contains(&m.session))
     }
 
-    /// The new agent being launched does not get the message any more.
+    /// The message may be in a session on the To line already: nothing goes
+    /// from here until the user says to.
+    fn may_be_twice(&self) -> bool {
+        !self.send.new_agent && self.send_missed().any(|m| m.may_be_there)
+    }
+
+    /// Where it goes is another choice now: how the last send went is over,
+    /// but for where it may have arrived.
+    fn send_changed(&mut self) {
+        self.send.said = None;
+        self.send.missed.retain(|m| m.may_be_there);
+        self.send.strayed = None;
+    }
+
+    /// Takes a new agent off the To line: one being launched does not get the
+    /// message any more.
     fn stop_handover(&mut self, cx: &mut Context<Self>) {
-        let launch = self.send.launch.take().is_some();
-        if self.send.waiting.take().is_some() || launch {
+        self.send_changed();
+        if self.send.new_agent
+            && self.is_launching_for(&self.send.draft_for)
+            && let Some(going) = self.send_going.take()
+        {
+            self.give_back(going, cx);
+            self.take_back(cx);
             self.launchers[SEND].update(cx, |l, cx| l.done(cx));
             self.send.said = Some("The new agent starts without the message.".into());
         }
+        self.send.new_agent = false;
+    }
+
+    /// The message whose files are being written, if `k` is shown as one of
+    /// those it goes to.
+    fn send_uploading(&mut self, k: &Key) -> Option<&mut Going> {
+        let is_sent = self.send.is_sent;
+        self.send_going.as_mut().filter(|g| {
+            is_sent && matches!(g.stage, Stage::Uploading { .. }) && g.draft.targets.contains(k)
+        })
     }
 
     /// What the finder heard: a session taken joins those on the To line,
@@ -614,6 +709,7 @@ impl Terminals {
             }
             FinderEvent::Take(id) if id.as_ref() == NEW_AGENT => {
                 self.send_changed();
+                self.send.is_sent = false;
                 self.send.new_agent = true;
                 self.send_finder.update(cx, |f, cx| f.clear(cx));
                 let l = self.launchers[SEND].clone();
@@ -636,11 +732,19 @@ impl Terminals {
     /// Takes `k` off the sessions Send goes to. With none left the line asks
     /// for one.
     fn send_drop(&mut self, k: &Key, window: &mut Window, cx: &mut Context<Self>) {
-        self.send_targets.retain(|t| t != k);
-        self.send.missed.retain(|(t, _)| t != k);
-        self.send.stuck &= !self.send.missed.is_empty();
+        // Not pasted yet, the message does not go there either.
+        if let Some(going) = self.send_uploading(k) {
+            going.draft.targets.retain(|t| t != k);
+            if going.draft.targets.is_empty()
+                && let Some(going) = self.send_going.take()
+            {
+                self.give_back(going, cx);
+                self.take_back(cx);
+            }
+        }
+        self.send.targets.retain(|t| t != k);
         self.send.pane = None;
-        if self.send_targets.is_empty() {
+        if self.send.targets.is_empty() {
             self.send_to_line(window, cx);
         }
         cx.notify();
@@ -649,8 +753,6 @@ impl Terminals {
     /// Takes the new agent off the To line: the sessions chosen before it are
     /// back.
     pub fn send_drop_new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.send_changed();
-        self.send.new_agent = false;
         self.stop_handover(cx);
         if self.is_adding(window, cx) {
             self.send_to_line(window, cx);
@@ -668,19 +770,24 @@ impl Terminals {
         }
         if self.send.new_agent {
             self.send_drop_new_agent(window, cx);
-        } else if let Some(last) = self.send_targets.last().cloned() {
+        } else if let Some(last) = self.send.targets.last().cloned() {
             self.send_drop(&last, window, cx);
         }
     }
 
     /// Send (Enter) or Paste only (Ctrl+Enter) to the chosen targets.
     pub fn send_now(&mut self, enter: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || self.send.stuck || self.send.launch.is_some() {
+        if self.may_be_twice() {
             return;
         }
+        self.send_anyhow(enter, window, cx);
+    }
+
+    /// Send again: also where it may be already.
+    fn send_anyhow(&mut self, enter: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Words meant for a session never pass for one it went to.
-        self.send.is_strayed = self.stray_words(cx).is_some();
-        if self.send.is_strayed {
+        self.send.strayed = self.stray_words(cx);
+        if self.send.strayed.is_some() {
             self.send.said = None;
             cx.notify();
             return;
@@ -694,23 +801,75 @@ impl Terminals {
         if self.draft_text(cx).trim().is_empty() && self.send.files.is_empty() {
             return;
         }
-        if self.send_targets.is_empty() {
+        if self.send.targets.is_empty() {
             self.send_to_line(window, cx);
             return;
         }
         // The session Send came from is not told its own name: with no
         // message or file, there is nothing for it.
-        if !self.send_targets.iter().any(|k| self.has_words_for(k, cx)) {
+        if !self.send.targets.iter().any(|k| self.has_words_for(k, cx)) {
             return;
         }
-        self.deliver(self.send_targets.clone(), enter, false, cx);
+        if let Some(going) = &self.send_going {
+            let to = self.send_whom(going);
+            let said = format!("Not sent yet: a message is still on its way to {to}.");
+            self.report(&said, true, None);
+            cx.notify();
+            return;
+        }
+        let going = self.take_message(enter, cx);
+        let away = self.send_away.len();
+        self.deliver(going, cx);
+        // Refused at once.
+        if self.send_away.len() > away {
+            self.take_back(cx);
+        }
+    }
+
+    /// Whom `going` goes to, in a sentence.
+    fn send_whom(&self, going: &Going) -> String {
+        match going.stage {
+            Stage::Launching(_) | Stage::Starting { .. } => "the new agent".into(),
+            _ => send::names(&self.names_of(&going.draft.targets)),
+        }
+    }
+
+    fn names_of(&self, keys: &[Key]) -> Vec<String> {
+        keys.iter().map(|k| self.send_named(k)).collect()
+    }
+
+    /// Takes the message out of Send, to be sent to those on the To line: what
+    /// is written there from now on is the next one.
+    fn take_message(&mut self, enter: bool, cx: &mut Context<Self>) -> Going {
+        self.send_changed();
+        let next = Draft {
+            draft_for: self.send.draft_for.clone(),
+            targets: self.send.targets.clone(),
+            new_agent: self.send.new_agent,
+            pane: self.send.pane,
+            launch_grid: self.send.launch_grid,
+            is_sent: true,
+            ..Default::default()
+        };
+        let mut draft = std::mem::replace(&mut self.send, next);
+        self.send_message.update(cx, |f, cx| {
+            draft.message = f.text.clone();
+            f.set("", false, cx);
+        });
+        Going {
+            draft,
+            enter,
+            launched: false,
+            reached: vec![],
+            stage: Stage::Pasted(vec![]),
+        }
     }
 
     /// Target `k` gets something: a message, a file or the reference.
     fn has_words_for(&self, k: &Key, cx: &Context<Self>) -> bool {
         let typed = &self.send_message.read(cx).text;
         !self.send.files.is_empty()
-            || !send::message(self.reference_to(k), typed, &[])
+            || !send::message(self.reference_to(k, &self.send), typed, &[])
                 .trim()
                 .is_empty()
     }
@@ -721,44 +880,33 @@ impl Terminals {
         send::message(reference, &typed, &[])
     }
 
-    /// The reference as target `k` gets it (`send::reference_for`); the
+    /// The reference of `draft` as target `k` gets it (`send::reference_for`); the
     /// session Send was opened from is not told its own name.
-    fn reference_to(&self, k: &Key) -> Option<&str> {
-        if self.send.source.as_ref() == Some(k) {
+    fn reference_to<'a>(&self, k: &Key, draft: &'a Draft) -> Option<&'a str> {
+        if draft.source.as_ref() == Some(k) {
             return None;
         }
         send::reference_for(
-            self.send.reference.as_deref(),
-            self.send.names_a_session,
+            draft.reference.as_deref(),
+            draft.source.is_some(),
             self.fleet.session(k),
-            self.send.anyway,
+            draft.anyway,
         )
     }
 
     /// Writes the attachments on each target's node, once a node, then
     /// pastes the message into each.
-    fn deliver(&mut self, targets: Vec<Key>, enter: bool, launched: bool, cx: &mut Context<Self>) {
-        self.send.said = None;
-        self.send.missed.clear();
-        self.send.reached.clear();
-        let files = self.send.files.clone();
-        self.send.carried = Some(Carried {
-            targets: targets.clone(),
-            message: self.send_message.read(cx).text.clone(),
-            files: files.clone(),
-        });
-        if files.is_empty() {
-            for k in targets {
-                self.paste(k, enter, launched, vec![], cx);
-            }
-            self.settle(enter, cx);
+    fn deliver(&mut self, mut going: Going, cx: &mut Context<Self>) {
+        cx.notify();
+        if going.draft.files.is_empty() {
+            self.paste_all(going, &[], cx);
             return;
         }
-        self.send.uploading = true;
-        cx.spawn(async move |this, cx| {
+        let (targets, files) = (going.draft.targets.clone(), going.draft.files.clone());
+        let _writing = cx.spawn(async move |this, cx| {
             // Each node and user written to once: where, and the paths
             // there or why not.
-            let mut written: Vec<(Landing, Result<Vec<String>, String>)> = vec![];
+            let mut written: Vec<Written> = vec![];
             for k in &targets {
                 let at = (k.node.clone(), k.user.clone());
                 if written.iter().any(|(w, _)| *w == at) {
@@ -769,273 +917,282 @@ impl Terminals {
                 written.push((at, paths));
             }
             let _ = this.update(cx, |s, cx| {
-                s.send.uploading = false;
-                // Taken off the To line meanwhile, a session gets nothing.
-                let still = |k: &Key| !s.send.new_agent && s.send_targets.contains(k);
-                let carried = s.send.carried.as_ref();
-                let targets: Vec<Key> = (carried.into_iter())
-                    .flat_map(|c| &c.targets)
-                    .filter(|k| still(k))
-                    .cloned()
-                    .collect();
-                for k in targets {
-                    let at = (k.node.clone(), k.user.clone());
-                    match written.iter().find(|(w, _)| *w == at).map(|(_, p)| p) {
-                        Some(Ok(paths)) => s.paste(k, enter, launched, paths.clone(), cx),
-                        Some(Err(why)) => s.send.missed.push((k, why.clone())),
-                        None => {}
-                    }
+                if let Some(going) = s.send_going.take() {
+                    s.paste_all(going, &written, cx);
                 }
-                s.settle(enter, cx);
-                cx.notify();
             });
-        })
-        .detach();
-        cx.notify();
+        });
+        going.stage = Stage::Uploading { _writing };
+        self.send_going = Some(going);
     }
 
-    /// Pastes the message into `k`'s pane, or notes why it could not be.
-    fn paste(
-        &mut self,
-        k: Key,
-        enter: bool,
-        launched: bool,
-        files: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let typed = (self.send.carried.as_ref()).map_or_else(String::new, |c| c.message.clone());
-        let name = self.send_named(&k);
+    /// Pastes the message into each session it goes to, with its files as
+    /// `written` there.
+    fn paste_all(&mut self, mut going: Going, written: &[Written], cx: &mut Context<Self>) {
+        let mut pasted = vec![];
+        for k in going.draft.targets.clone() {
+            let here = written
+                .iter()
+                .find(|(at, _)| at.0 == k.node && at.1 == k.user);
+            let files = here.map_or(Ok(&[][..]), |(_, paths)| paths.as_deref());
+            let files = files.map_err(String::clone);
+            match files.and_then(|files| self.paste(&k, &going, files)) {
+                Ok(Some(id)) => {
+                    self.answered(&k, cx);
+                    pasted.push((id, k));
+                }
+                Ok(None) => {}
+                Err(why) => going.miss(k, why, false),
+            }
+        }
+        going.stage = Stage::Pasted(pasted);
+        self.send_go_on(going, cx);
+    }
+
+    /// Pastes the message into `k`'s pane: the request that does, none where
+    /// there is nothing for it (`has_words_for`), or why it could not be.
+    fn paste(&mut self, k: &Key, going: &Going, files: &[String]) -> Result<Option<u32>, String> {
+        let name = self.send_named(k);
         if self.is_node_away(&k.node) {
             let node = self
                 .node_called(&k.node)
                 .filter(|called| !called.is_empty());
             let node = node.unwrap_or_else(|| k.node.clone());
-            let why = format!("Not sent to {name}: {node} is away.");
-            self.send.missed.push((k, why));
-            return;
+            return Err(format!("Not sent to {name}: {node} is away."));
         }
-        let Some(s) = self.fleet.session(&k) else {
-            let why = format!("{name} is not running.");
-            self.send.missed.push((k, why));
-            return;
+        let Some(s) = self.fleet.session(k) else {
+            return Err(format!("{name} is not running."));
         };
-        let Some(pane) = self.send_pane(&k) else {
-            let why = format!("{name} has no pane to paste into.");
-            self.send.missed.push((k, why));
-            return;
+        let Some(pane) = self.send_pane(k, going.draft.pane) else {
+            return Err(format!("{name} has no pane to paste into."));
         };
         if !s.panes.iter().any(|p| p.id == pane) {
-            let why = format!("The selected pane of {name} is gone; choose another.");
-            self.send.missed.push((k, why));
-            return;
+            return Err(format!(
+                "The selected pane of {name} is gone; choose another."
+            ));
         }
         // A launched agent may not report its program yet; it is an agent.
-        let reference = match launched {
-            true => self.send.reference.as_deref(),
-            false => self.reference_to(&k),
+        let reference = match going.launched {
+            true => going.draft.reference.as_deref(),
+            false => self.reference_to(k, &going.draft),
         };
-        let text = send::message(reference, &typed, &files);
+        let text = send::message(reference, &going.draft.message, files);
         if text.trim().is_empty() {
-            // Nothing for it (`has_words_for`): only the others are sent to.
-            return;
+            return Ok(None);
         }
         // A launched agent may still be starting: the node waits until it
         // is ready for the paste (#242).
         let above = self.settings.send_file_above();
-        match (self.fleet).paste_to(&k.node, pane, &text, enter, launched, above) {
-            Ok(id) => {
-                self.answered(&k, cx);
-                self.send.sending.push((id, k, launched, enter));
-            }
-            Err(why) => {
-                let why = format!("Not sent to {name}: {why}");
-                self.send.missed.push((k, why));
-            }
-        }
-        cx.notify();
+        (self.fleet)
+            .paste_to(&k.node, pane, &text, going.enter, going.launched, above)
+            .map(Some)
+            .map_err(|why| format!("Not sent to {name}: {why}"))
     }
 
-    /// Nothing is in flight any more: everywhere reached closes the
-    /// panel; otherwise it stays with the sessions not reached and why.
-    fn settle(&mut self, enter: bool, cx: &mut Context<Self>) {
-        if self.busy() {
+    /// `going` waits for the sessions it was pasted into, or is done.
+    fn send_go_on(&mut self, going: Going, cx: &mut Context<Self>) {
+        cx.notify();
+        if matches!(&going.stage, Stage::Pasted(pasted) if !pasted.is_empty()) {
+            self.send_going = Some(going);
+        } else if going.missed().next().is_some() {
+            self.fell_short(going, cx);
+        } else {
+            self.arrived(going, cx);
+        }
+    }
+
+    /// Nothing is in flight any more, and not every session has it: it waits
+    /// for those not reached, with why.
+    fn fell_short(&mut self, mut going: Going, cx: &mut Context<Self>) {
+        let why: Vec<&str> = going.missed().map(|m| m.why.as_str()).collect();
+        let why = format!("{} The message waits in Send.", why.join(" "));
+        let reached = self.names_of(&going.reached);
+        going.draft.said =
+            (!reached.is_empty()).then(|| format!("Arrived in {}.", send::names(&reached)));
+        self.give_back(going, cx);
+        self.report(&why, true, None);
+        self.save(cx);
+    }
+
+    /// It arrived everywhere it was sent: Send closes, unless the user has
+    /// gone on in it or something waits there.
+    fn arrived(&mut self, going: Going, cx: &mut Context<Self>) {
+        let is_done =
+            std::mem::take(&mut self.send.is_sent) && !self.has_words(cx) && !self.has_waiting();
+        // There was nothing for the new agent.
+        if going.reached.is_empty() {
             return;
         }
-        let reached = std::mem::take(&mut self.send.reached);
-        for k in &reached {
-            sessions::remember(&mut self.settings.recent_targets, &k.text(), 5);
-        }
-        let names: Vec<String> = reached.iter().map(|k| self.send_named(k)).collect();
-        if self.send.missed.is_empty() {
-            if reached.is_empty() {
-                self.send.carried = None;
-                return;
-            }
-            self.arrived(&reached, send::arrived_all(&names, enter), cx);
-        } else {
-            // Only those not reached stay to be sent again, and those added
-            // since.
-            let carried = self.send.carried.take();
-            let missed = &self.send.missed;
-            self.send_targets.retain(|t| {
-                let is_new = !carried.as_ref().is_some_and(|c| c.targets.contains(t));
-                is_new || missed.iter().any(|(k, _)| k == t)
-            });
-            if !names.is_empty() {
-                self.send.said = Some(format!("Arrived in {}.", send::names(&names)));
-            }
-            let why: Vec<String> = self.send.missed.iter().map(|(_, w)| w.clone()).collect();
-            self.report(&why.join(" "), true, None);
-            self.save(cx);
-        }
-        cx.notify();
-    }
-
-    /// It arrived everywhere it was sent, as `said` says: what was sent goes,
-    /// and Send closes, unless something came into it since.
-    fn arrived(&mut self, reached: &[Key], said: String, cx: &mut Context<Self>) {
+        let names = self.names_of(&going.reached);
+        let mut said = match (names.as_slice(), going.launched) {
+            ([name], true) => send::arrived(name, true, going.enter),
+            _ => send::arrived_all(&names, going.enter),
+        };
         // Sent to one session, the word it arrived offers a look at it.
-        let peek = match reached {
+        let peek = match going.reached.as_slice() {
             [one] => Some(self.peek_offer(one.clone())),
             _ => None,
         };
-        if let Some(sent) = self.send.carried.take() {
-            let is_new = |k: &Key| !sent.targets.contains(k);
-            let is_added = self.send.new_agent || self.send_targets.iter().any(is_new);
-            if is_added {
-                // Those added since have yet to get the message.
-                self.send_targets.retain(is_new);
-            } else {
-                self.send.files.retain(|f| !sent.files.contains(f));
-                let now = self.send_message.read(cx).text.clone();
-                let rest = send::unsent(&sent.message, &now);
-                if rest != now {
-                    (self.send_message).update(cx, |f, cx| f.set(rest, false, cx));
-                }
-            }
-            let is_written = !self.send_message.read(cx).text.trim().is_empty();
-            let is_typed = !self.send_finder.read(cx).words().is_empty();
-            if is_added || is_written || is_typed || !self.send.files.is_empty() {
-                if !is_added {
-                    self.send.reference = None;
-                }
-                self.send.said = Some(format!("{said}."));
-            } else {
-                self.host.close_panel(surface::SEND, cx);
-            }
+        if is_done {
+            self.send_closed(cx);
+            self.host.close_panel(surface::SEND, cx);
+        } else if self.send.draft_for == going.draft.draft_for {
+            self.send.said = Some(format!("{said}."));
+        }
+        if self.in_panel(surface::SEND, cx) && self.has_words(cx) {
+            said.push_str(". What is written in Send is not sent yet");
         }
         self.report(&said, false, peek);
         self.save(cx);
-        cx.notify();
     }
 
     /// Session `old` is called `new` now, wherever Send has it.
     pub(super) fn send_renamed(&mut self, old: &Key, new: &Key) {
-        let send = &mut self.send;
-        let carried = send.carried.iter_mut().flat_map(|c| &mut c.targets);
-        let sending = send.sending.iter_mut().map(|(_, k, ..)| k);
-        let missed = send.missed.iter_mut().map(|(k, _)| k);
-        let of_send = carried.chain(sending).chain(missed);
-        for k in of_send
-            .chain(&mut send.reached)
-            .chain(&mut self.send_targets)
-        {
-            if k == old {
-                *k = new.clone();
+        let going = self.send_going.iter_mut().flat_map(Going::keys);
+        going.filter(|k| *k == old).for_each(|k| *k = new.clone());
+        // The line that names it does so by its name.
+        let named = self.session_reference(new);
+        let going = self.send_going.iter_mut().map(|g| &mut g.draft);
+        for draft in going.chain(&mut self.send_away).chain([&mut self.send]) {
+            draft
+                .keys()
+                .filter(|k| *k == old)
+                .for_each(|k| *k = new.clone());
+            if draft.source.as_ref() == Some(new) && draft.reference.is_some() {
+                draft.reference = Some(named.clone());
             }
         }
     }
 
-    /// The chosen pane, otherwise the pane shown by the target's tile,
+    /// The `chosen` pane, otherwise the pane shown by the target's tile,
     /// otherwise the target's first pane. A pane is chosen only while
     /// Send goes to one session.
-    fn send_pane(&self, key: &Key) -> Option<u32> {
+    fn send_pane(&self, key: &Key, chosen: Option<u32>) -> Option<u32> {
         let session = self.fleet.session(key)?;
-        self.send
-            .pane
-            .filter(|_| self.send_targets.len() == 1)
-            .or_else(|| {
-                let ws = &self.settings.workspace;
-                ws.shown(ws.focus)
-                    .filter(|binding| &binding.key == key)
-                    .or_else(|| {
-                        ws.windows()
-                            .iter()
-                            .filter_map(|w| w.shown())
-                            .find(|binding| &binding.key == key)
-                    })
-                    .and_then(|binding| binding.pane)
-                    .filter(|id| session.panes.iter().any(|pane| pane.id == *id))
-                    .or_else(|| session.panes.first().map(|pane| pane.id))
-            })
+        chosen.or_else(|| {
+            let ws = &self.settings.workspace;
+            ws.shown(ws.focus)
+                .filter(|binding| &binding.key == key)
+                .or_else(|| {
+                    ws.windows()
+                        .iter()
+                        .filter_map(|w| w.shown())
+                        .find(|binding| &binding.key == key)
+                })
+                .and_then(|binding| binding.pane)
+                .filter(|id| session.panes.iter().any(|pane| pane.id == *id))
+                .or_else(|| session.panes.first().map(|pane| pane.id))
+        })
     }
 
     /// The node said what became of a send.
     pub(super) fn send_delivered(&mut self, id: u32, outcome: Outcome, cx: &mut Context<Self>) {
-        let Some(at) = self.send.sending.iter().position(|(i, ..)| *i == id) else {
+        let is_its = |g: &mut Going| matches!(&g.stage, Stage::Pasted(all) if all.iter().any(|(i, _)| *i == id));
+        let Some(mut going) = self.send_going.take_if(is_its) else {
             return;
         };
-        let (_, k, launched, enter) = self.send.sending.remove(at);
-        let asks = self.fleet.session(&k).and_then(sessions::waiting);
-        let name = self.send_named(&k);
-        match send::said(outcome, &name, enter, asks) {
-            None if launched => {
-                let said = send::arrived(&name, launched, enter);
-                self.arrived(&[k], said, cx);
-                return;
-            }
-            None => self.send.reached.push(k),
-            Some(why) => {
-                self.send.stuck |= outcome == Outcome::Unknown;
-                self.send.missed.push((k, why));
+        let Stage::Pasted(pasted) = &mut going.stage else {
+            return;
+        };
+        let answered = pasted.extract_if(.., |(i, _)| *i == id);
+        for (_, k) in answered.collect::<Vec<_>>() {
+            let asks = self.fleet.session(&k).and_then(sessions::waiting);
+            match send::said(outcome, &self.send_named(&k), going.enter, asks) {
+                Some(why) => going.miss(k, why, outcome == Outcome::Unknown),
+                None => {
+                    if !going.launched {
+                        sessions::remember(&mut self.settings.recent_targets, &k.text(), 5);
+                    }
+                    going.reached.push(k);
+                }
             }
         }
-        self.settle(enter, cx);
-        cx.notify();
+        self.send_go_on(going, cx);
     }
 
-    /// The panel's launcher asked `node` for a session (request `id`).
-    pub fn send_launching(&mut self, node: &str, id: u32) {
-        self.send_changed();
-        self.send.launch = Some((node.to_string(), id));
+    /// The panel's launcher asked for a session, by request `id`: the message
+    /// is for that.
+    pub fn send_launching(&mut self, id: u32, cx: &mut Context<Self>) {
+        let mut going = self.take_message(false, cx);
+        going.launched = true;
+        going.stage = Stage::Launching(id);
+        self.send_going = Some(going);
     }
 
-    /// A launch answered: the panel's own pastes its message, unsubmitted.
-    pub(super) fn send_launched(
+    /// Launch `id` answered with the new session's id, or failed: the
+    /// panel's own gets the message, unsubmitted.
+    pub fn send_launched(
         &mut self,
         node: &str,
         id: u32,
         session: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        match send::landed(self.send.launch.as_ref(), node, id, session) {
-            send::Landed::NotOurs => return,
-            send::Landed::Failed => {}
-            send::Landed::Wait(sid) => {
-                // Its chip stands until its session does, in its place.
-                self.send.waiting = Some((node.to_string(), sid));
+        let is_its = |g: &mut Going| matches!(g.stage, Stage::Launching(asked) if asked == id);
+        let Some(mut going) = self.send_going.take_if(is_its) else {
+            return;
+        };
+        self.launchers[SEND].update(cx, |l, cx| l.done(cx));
+        match session {
+            // Its chip stands until its session does, in its place.
+            Some(session) => {
+                let _waiting = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(LAUNCH_WAIT).await;
+                    let _ = this.update(cx, |s, cx| {
+                        if let Some(going) = s.send_going.take() {
+                            s.give_back(going, cx);
+                            let said =
+                                "The new agent's session never showed. The message waits in Send.";
+                            s.report(said, true, None);
+                        }
+                    });
+                });
+                going.stage = Stage::Starting {
+                    node: node.to_string(),
+                    session: session.to_string(),
+                    _waiting,
+                };
+                self.send_going = Some(going);
                 self.send_waited(cx);
             }
+            // It is back beside the launcher that says why, unless the user
+            // has gone on there.
+            None => {
+                let is_sent = self.send.is_sent;
+                self.give_back(going, cx);
+                if is_sent {
+                    self.take_back(cx);
+                }
+            }
         }
-        self.send.launch = None;
-        self.launchers[SEND].update(cx, |l, cx| l.done(cx));
         cx.notify();
     }
 
     /// The fleet changed: a launched session awaiting its message gets it
     /// once it is listed with a pane.
     pub(super) fn send_waited(&mut self, cx: &mut Context<Self>) {
-        let Some((node, sid)) = &self.send.waiting else {
+        let Some(Stage::Starting { node, session, .. }) =
+            self.send_going.as_ref().map(|g| &g.stage)
+        else {
             return;
         };
-        let Some((key, enter)) = send::launch_paste(&self.fleet.all, node, sid) else {
+        let Some((key, enter)) = send::launch_paste(&self.fleet.all, node, session) else {
             return;
         };
-        self.send.waiting = None;
-        self.send.new_agent = false;
-        self.send_targets = vec![key.clone()];
-        self.send.pane = None;
-        self.deliver(vec![key], enter, true, cx);
+        let is_here = self.send.new_agent && self.is_launching_for(&self.send.draft_for);
+        let Some(mut going) = self.send_going.take() else {
+            return;
+        };
+        if is_here {
+            self.send.new_agent = false;
+            self.send.targets = vec![key.clone()];
+            self.send.pane = None;
+        }
+        going.draft.targets = vec![key];
+        going.draft.new_agent = false;
+        going.draft.pane = None;
+        going.enter = enter;
+        self.deliver(going, cx);
     }
 
     /// A paste into a session's terminal (Ctrl+V): Send opens for that
@@ -1043,7 +1200,8 @@ impl Terminals {
     /// draft's caret and its files or picture attached, ready to send.
     /// Shift+Insert and a middle click still paste into the program.
     pub(super) fn send_paste(&mut self, session: Key, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.read_from_clipboard().is_some() && self.send_from(session, window, cx) {
+        if cx.read_from_clipboard().is_some() {
+            self.send_from(session, window, cx);
             self.send_message.update(cx, |f, cx| f.paste_clipboard(cx));
         }
     }
@@ -1057,9 +1215,8 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.send_from(session, window, cx) {
-            self.send_attach(paths, cx);
-        }
+        self.send_from(session, window, cx);
+        self.send_attach(paths, cx);
     }
 
     /// A file on a node, dragged from Files onto a session's window.
@@ -1070,26 +1227,19 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.send_from(session, window, cx) {
-            self.send_attach_node(file, cx);
-        }
+        self.send_from(session, window, cx);
+        self.send_attach_node(file, cx);
     }
 
     /// Opens Send from `session` for what the user hands it there, the
     /// keyboard in the message; handed in Peek, Peek makes way, as its
-    /// Send button does, or it would keep the keyboard. Refused, saying so,
-    /// while the last send is on its way: what it carries is cleared once
-    /// it arrives.
-    fn send_from(&mut self, session: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.refuses_another(window, cx) {
-            return false;
-        }
+    /// Send button does, or it would keep the keyboard.
+    fn send_from(&mut self, session: Key, window: &mut Window, cx: &mut Context<Self>) {
         if self.peek.as_ref().is_some_and(|p| p.key == session) {
             self.close(surface::PEEK, cx);
         }
         self.open_send(session, window, cx);
         field::focus(&self.send_message, window, cx);
-        true
     }
 
     /// Files from this computer, dropped on the panel or picked.
@@ -1154,18 +1304,13 @@ impl Terminals {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx).clone();
-        self.show_waiting(cx);
-        let busy = self.busy();
         self.offer_send_targets(cx);
         let is_adding = self.is_adding(window, cx);
-        if self.send_finder.read(cx).words().is_empty() {
-            self.send.is_strayed = false;
-        }
         // All that goes with the message or is asked about it: in a short
         // panel it scrolls, and the message under it stands.
         let mut above: Vec<AnyElement> = vec![];
         if !self.send.new_agent
-            && let [key] = self.send_targets.as_slice()
+            && let [key] = self.send.targets.as_slice()
             && let Some(session) = self.fleet.session(key)
             && (session.panes.len() > 1
                 || self
@@ -1173,10 +1318,10 @@ impl Terminals {
                     .pane
                     .is_some_and(|id| !session.panes.iter().any(|p| p.id == id)))
         {
-            let selected = self.send_pane(key);
+            let selected = self.send_pane(key, self.send.pane);
             let mut choices = div().flex().flex_wrap().gap(px(6.));
             for (index, pane) in session.panes.iter().enumerate() {
-                let id = pane.id;
+                let (id, its) = (pane.id, key.clone());
                 let label = format!("Pane {} · %{}", index + 1, id);
                 choices = choices.child(
                     kit::button(
@@ -1198,8 +1343,11 @@ impl Terminals {
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.send.pane = Some(id);
-                        s.send.said = None;
-                        s.send.missed.clear();
+                        // Not pasted yet, the message goes there too.
+                        if let Some(going) = s.send_uploading(&its) {
+                            going.draft.pane = Some(id);
+                        }
+                        s.send_changed();
                         cx.notify();
                     })),
                 );
@@ -1209,25 +1357,16 @@ impl Terminals {
         }
         // Launched, its launcher is done, though the chip stands until its
         // session does.
-        if self.send.new_agent && self.send.waiting.is_none() {
+        let going = self.send_going.as_ref();
+        let is_starting = going.is_some_and(|g| matches!(g.stage, Stage::Starting { .. }));
+        if self.send.new_agent && !(is_starting && self.is_launching_for(&self.send.draft_for)) {
             let words = "The new agent gets the message pasted, not sent: press Enter there once it is ready.";
             above.push(kit::note(&t, words, Some(t.dim)).into_any_element());
             let launcher = self.launchers[SEND].clone();
             above.push(div().flex_none().child(launcher).into_any_element());
         }
         above.extend(self.render_send_reference(&t, cx));
-        let more = self.send_waits.all.len();
-        if more > 0 {
-            let words = match more {
-                1 => "One more from an agent waits; it shows after this one.".into(),
-                n => format!("{n} more from agents wait; the next shows after this one."),
-            };
-            let note = kit::note(&t, words, Some(t.dim));
-            above.push(
-                note.debug_selector(|| "send-more".into())
-                    .into_any_element(),
-            );
-        }
+        above.extend(self.render_send_waiting(&t, cx));
         if !self.send.files.is_empty() {
             above.push(self.render_send_files(&t, cx).into_any_element());
         }
@@ -1280,17 +1419,23 @@ impl Terminals {
         // Nothing goes until a target is chosen, and the button says which.
         let aimed: Vec<String> = match self.send.new_agent {
             true => vec![],
-            false => (self.send_targets.iter())
+            false => (self.send.targets.iter())
                 .map(|k| self.send_named(k))
                 .collect(),
         };
-        let blocked = busy || self.send.stuck || aimed.is_empty();
-        let go = if self.send.uploading {
-            "Attaching…".to_string()
-        } else if busy {
-            "Sending…".to_string()
-        } else {
-            send::go_words(&aimed)
+        let going = self.send_going.as_ref();
+        let blocked = going.is_some() || self.may_be_twice() || aimed.is_empty();
+        let go = match going.map(|g| &g.stage) {
+            None => send::go_words(&aimed),
+            // What is written here is for others.
+            Some(_) if !self.send.is_sent => {
+                let whom = going.map(|g| self.send_whom(g)).unwrap_or_default();
+                format!("Still sending to {whom}…")
+            }
+            Some(Stage::Launching(_)) => "Launching…".to_string(),
+            Some(Stage::Uploading { .. }) => "Attaching…".to_string(),
+            Some(Stage::Starting { .. }) => "Waiting for the new agent…".to_string(),
+            Some(Stage::Pasted(_)) => "Sending…".to_string(),
         };
         let acts = div()
             .debug_selector(|| "send-acts".into())
@@ -1424,7 +1569,7 @@ impl Terminals {
         let choices = self.send_choices();
         let chosen: Vec<SharedString> = match self.send.new_agent {
             true => vec![NEW_AGENT.into()],
-            false => self.send_targets.iter().map(|k| k.text().into()).collect(),
+            false => self.send.targets.iter().map(|k| k.text().into()).collect(),
         };
         self.send_finder.update(cx, |f, _| {
             f.offer(
@@ -1449,7 +1594,7 @@ impl Terminals {
         };
         // Aimed only at the session it names, it goes nowhere: not shown.
         let others = self.send_others().count();
-        if others == 0 && !self.send_targets.is_empty() && !self.send.new_agent {
+        if others == 0 && !self.send.targets.is_empty() && !self.send.new_agent {
             return vec![];
         }
         let left_out = self.send_left_out();
@@ -1535,6 +1680,82 @@ impl Terminals {
         out
     }
 
+    /// The other messages that wait, each with a way to it and a way to throw
+    /// it away. One thrown away keeps its place, with nothing where it was
+    /// thrown away from: a second press there is for no other.
+    fn render_send_waiting(
+        &self,
+        t: &crate::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let rows = self.send_waiting().enumerate().map(|(row, (at, d))| {
+            let whom = match d.new_agent {
+                true => "a new agent".into(),
+                false => send::names(&self.names_of(&d.targets)),
+            };
+            let may_be_there = d.missed.iter().any(|m| m.may_be_there);
+            let line = d.message.lines().find(|l| !l.trim().is_empty());
+            let what = match line.or(d.reference.as_deref()) {
+                Some(what) => what,
+                None if d.files.is_empty() => &d.line,
+                None => "files",
+            };
+            let is_discarded = d.is_discarded;
+            let words = match whom.as_str() {
+                _ if is_discarded => format!("Discarded: {what}"),
+                "" => format!("Not sent: {what}"),
+                _ if may_be_there => format!("{whom} may have it: {what}"),
+                _ => format!("Not sent to {whom}: {what}"),
+            };
+            let discard = cx.listener(move |s, _: &ClickEvent, _, cx| {
+                s.send_away[at].is_discarded = !is_discarded;
+                cx.notify();
+            });
+            let throw = kit::button(t, ("send-throw", at), "Discard", Kind::Quiet);
+            let acts = match is_discarded {
+                true => [
+                    kit::button(t, ("send-undo", at), "Undo", Kind::Plain)
+                        .debug_selector(move || format!("send-undo-{row}"))
+                        .on_click(discard),
+                    throw.invisible(),
+                ],
+                false => [
+                    kit::button(t, ("send-show", at), "Show", Kind::Plain)
+                        .debug_selector(move || format!("send-show-{row}"))
+                        .on_click(cx.listener(move |s, _: &ClickEvent, window, cx| {
+                            s.show_waiting(at, window, cx)
+                        })),
+                    throw
+                        .debug_selector(move || format!("send-throw-{row}"))
+                        .on_click(discard),
+                ],
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .text_size(px(size::SMALL))
+                .text_color(if is_discarded { t.dim } else { t.text2 })
+                .child(div().flex_1().min_w_0().truncate().child(words))
+                .children(acts)
+        });
+        let rows: Vec<_> = rows.collect();
+        let list = div().debug_selector(|| "send-more".into());
+        (!rows.is_empty()).then(|| {
+            list.flex()
+                .flex_col()
+                // A press leaves the keyboard where it is: on the To line its
+                // list would come over the button pressed.
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .gap(px(4.))
+                .children(rows)
+                .into_any_element()
+        })
+    }
+
     /// The targets the line naming a session is left out for: those at a
     /// shell prompt, which would run it as a command.
     fn send_left_out(&self) -> Vec<String> {
@@ -1544,13 +1765,13 @@ impl Terminals {
         let others: Vec<&Key> = self.send_others().collect();
         let targets: Vec<_> = others.iter().map(|k| self.fleet.session(k)).collect();
         let names: Vec<String> = others.iter().map(|k| self.send_named(k)).collect();
-        send::left_out(self.send.names_a_session, &targets, &names)
+        send::left_out(self.send.source.is_some(), &targets, &names)
     }
 
     /// The targets other than the session Send was opened from: those the
     /// reference may go to.
     fn send_others(&self) -> impl Iterator<Item = &Key> {
-        (self.send_targets.iter()).filter(|k| self.send.source.as_ref() != Some(*k))
+        (self.send.targets.iter()).filter(|k| self.send.source.as_ref() != Some(*k))
     }
 
     /// Send anyway, or Leave it out again.
@@ -1575,8 +1796,8 @@ impl Terminals {
     /// arrived.
     fn render_send_said(&self, t: &crate::theme::Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![];
-        if self.send.is_strayed {
-            let words = self.send_finder.read(cx).words();
+        let words = self.send_finder.read(cx).words();
+        if self.send.strayed.as_deref() == Some(words) {
             let why = format!("Nothing sent: “{words}” on the To line is not added.");
             out.push(
                 kit::note(t, why, Some(t.error))
@@ -1587,15 +1808,15 @@ impl Terminals {
         if let Some(why) = &self.send.said {
             out.push(kit::note(t, why.clone(), Some(t.text2)).into_any_element());
         }
-        for (k, why) in &self.send.missed {
-            let name = k.name.clone();
+        for m in self.send_missed() {
+            let name = m.session.name.clone();
             out.push(
-                kit::note(t, why.clone(), Some(t.error))
+                kit::note(t, m.why.clone(), Some(t.error))
                     .debug_selector(move || format!("send-missed-{name}"))
                     .into_any_element(),
             );
         }
-        if self.send.stuck {
+        if self.may_be_twice() {
             out.push(
                 div()
                     .flex()
@@ -1610,10 +1831,9 @@ impl Terminals {
                         kit::button(t, "send-again", "Send again", Kind::Plain)
                             .flex_none()
                             .debug_selector(|| "send-again".into())
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                s.send.stuck = false;
-                                s.send_now(true, window, cx);
-                            })),
+                            .on_click(
+                                cx.listener(|s, _, window, cx| s.send_anyhow(true, window, cx)),
+                            ),
                     )
                     .into_any_element(),
             );
@@ -1630,11 +1850,11 @@ impl Terminals {
         t: &crate::theme::Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let is_empty = self.send_targets.is_empty() && !self.send.new_agent;
+        let is_empty = self.send.targets.is_empty() && !self.send.new_agent;
         self.send_finder.read(cx).query.clone().update(cx, |f, _| {
             f.set_placeholder(if is_empty { "Find a session" } else { "Add…" })
         });
-        let names: Vec<String> = self.send_targets.iter().map(|k| k.name.clone()).collect();
+        let names: Vec<String> = self.send.targets.iter().map(|k| k.name.clone()).collect();
         let selector = match (self.send.new_agent, is_empty) {
             (true, _) => "send-aimed-new-agent".to_string(),
             (_, true) => "send-aimed-none".to_string(),
@@ -1657,7 +1877,7 @@ impl Terminals {
                 ));
         }
         let focused = self.focused_key();
-        for k in self.send_targets.iter().filter(|_| !self.send.new_agent) {
+        for k in self.send.targets.iter().filter(|_| !self.send.new_agent) {
             // One that ended, or whose node is away, stays until taken off:
             // sending to it says so too.
             let state = if self.is_node_away(&k.node) {

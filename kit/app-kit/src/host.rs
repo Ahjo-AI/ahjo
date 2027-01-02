@@ -788,7 +788,8 @@ impl Host {
 
     /// [`Self::show_panel`] for what a command opened, not the user: only
     /// the user opens the panel, as that narrows the terminals. A hidden one
-    /// stays hidden, and its name shows that something new waits in it.
+    /// stays hidden, and its name shows that a new tab waits in it; what is
+    /// there for one act waits by [`Self::hold_panel`].
     /// Whether the content shows now.
     pub fn offer_panel(&self, panel: crate::panel::Panel, cx: &mut App) -> bool {
         let name = panel.name.clone();
@@ -874,11 +875,23 @@ impl Host {
         self.read(cx, names).unwrap_or_default()
     }
 
-    /// This page's content `name` waits in the hidden panel, offered by a
-    /// command ([`Self::offer_panel`]).
-    pub fn panel_waits(&self, name: &str, cx: &App) -> bool {
+    /// `panel`, there for one act, waits for the user until
+    /// [`Self::let_go_panel`]: whenever it is out of view the panel's name
+    /// says so, and a press there shows it.
+    pub fn hold_panel(&self, panel: crate::panel::Panel, cx: &mut App) {
+        let panel = self.own_panel(panel);
+        self.update(cx, |h, cx| h.hold_panel(panel, cx));
+    }
+
+    pub fn let_go_panel(&self, name: &str, cx: &mut App) {
         let name = self.layer_name(name);
-        self.read(cx, |h| h.panel().waits(&name)).unwrap_or(false)
+        self.update(cx, |h, cx| h.let_go_panel(&name, cx));
+    }
+
+    /// This page's content `name` waits by [`Self::hold_panel`].
+    pub fn holds_panel(&self, name: &str, cx: &App) -> bool {
+        let name = self.layer_name(name);
+        self.read(cx, |h| h.holds_panel(&name)).unwrap_or(false)
     }
 
     /// This page's content `name` shows in the open panel.

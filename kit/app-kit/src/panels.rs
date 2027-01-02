@@ -245,16 +245,6 @@ impl<T: Named + Clone> Panels<T> {
         did
     }
 
-    /// What is there for one act has one place: `name` comes into the panel
-    /// shown, and waits in no other.
-    pub(crate) fn has_one_place(&mut self, name: &str) {
-        let at = self.at;
-        let others = self.all.iter_mut().enumerate().filter(|(i, _)| *i != at);
-        for (_, panel) in others {
-            panel.parts.forget_held(name);
-        }
-    }
-
     /// Changes content `name` wherever it stands.
     pub fn change(&mut self, name: &str, mut change: impl FnMut(&mut T)) {
         for panel in &mut self.all {
@@ -324,21 +314,6 @@ mod tests {
         panels.add();
         panels.bring("written", "");
         assert!(!panels.parts().is_preview("written"));
-    }
-
-    #[test]
-    fn what_is_there_for_one_act_waits_in_one_panel() {
-        let mut panels = Panels::default();
-        let first = panels.current().id();
-        panels.parts_mut().offer(Thing("file", false), "");
-        panels.parts_mut().offer(Thing("send", true), "");
-        panels.add();
-        panels.has_one_place("send");
-        panels.parts_mut().show(Thing("send", true), false, "");
-        assert_eq!(shown(&panels), ["send"]);
-        panels.parts_mut().remove("send");
-        panels.go_to(first);
-        assert!(!panels.parts().waits("send") && panels.parts().waits("file"));
     }
 
     #[test]

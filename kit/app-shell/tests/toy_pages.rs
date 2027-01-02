@@ -1989,6 +1989,47 @@ fn each_of_the_users_panels_comes_back_from_its_name(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
+/// What is there for one act and waits for the user is said by the name of the
+/// panel last shown while it is out of view, and a press there shows it, the
+/// tabs hidden or not, until its page lets go of it.
+#[gpui::test]
+fn what_waits_for_the_user_is_said_while_out_of_view(cx: &mut TestAppContext) {
+    use ahjo_app_kit::panel::Panel;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("panel-holds");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    cx.run_until_parked();
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    let [tab, send] = ["one", "send"].map(|name| cx.new(|cx| Note::new(name, cx)));
+    let drawn = |cx: &mut VisualTestContext, name: &'static str| {
+        cx.run_until_parked();
+        cx.debug_bounds(name).is_some()
+    };
+    cx.update(|_, cx| {
+        host.show_panel(Panel::new("one", tab), cx);
+        host.hold_panel(Panel::new("send", send).passing(), cx);
+    });
+    for _ in 0..2 {
+        assert!(drawn(cx, "panel-news-0") && !drawn(cx, "send"));
+        click(cx, "panel-name-0");
+        assert!(drawn(cx, "send") && drawn(cx, "one") && !drawn(cx, "panel-news-0"));
+        // Hides both.
+        click(cx, "panel-name-0");
+        until(cx, "the panel away", |cx| !drawn(cx, "one"));
+    }
+    click(cx, "panel-add");
+    cx.simulate_keystrokes("escape");
+    assert!(drawn(cx, "panel-news-1") && !drawn(cx, "panel-news-0"));
+    cx.update(|_, cx| host.let_go_panel("send", cx));
+    assert!(!drawn(cx, "panel-news-1"));
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
 /// The top edge of what is there for one act gives it more or less of the
 /// panel, which is kept; a press that moves nothing keeps nothing, and a
 /// double click gives back its share.

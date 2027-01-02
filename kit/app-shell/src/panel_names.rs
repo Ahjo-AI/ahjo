@@ -40,12 +40,6 @@ impl Shell {
             .collect()
     }
 
-    /// Whether something a command opened waits in panel `id`.
-    fn has_news(&self, id: PanelId, cx: &Context<Self>) -> bool {
-        let panel = self.hub.read(cx).panels.get(id);
-        panel.is_some_and(|p| p.parts().has_news())
-    }
-
     /// The room the names take on the bar, each with its own, and with one
     /// that stands for all. That one is as wide whichever is shown, so no
     /// page's tab moves as it changes.
@@ -57,7 +51,14 @@ impl Shell {
         let each: Vec<f32> = names
             .map(|(id, name)| match self.naming == Some(id) {
                 true => FIELD,
-                false => part(&name, window) + if self.has_news(id, cx) { NEWS } else { 0. },
+                false => {
+                    part(&name, window)
+                        + if self.hub.read(cx).has_news(id) {
+                            NEWS
+                        } else {
+                            0.
+                        }
+                }
             })
             .collect();
         let ends = part(PLUS, window) + 1. + MARGIN * 2.;
@@ -66,7 +67,7 @@ impl Shell {
             return [all, all];
         }
         let mut panels = self.names(cx).into_iter();
-        let news = if panels.any(|(id, _)| self.has_news(id, cx)) {
+        let news = if panels.any(|(id, _)| self.hub.read(cx).has_news(id)) {
             NEWS
         } else {
             0.
@@ -88,7 +89,7 @@ impl Shell {
         let is_shown = hub.panel().tabs_stand_open(page);
         let mut names = self.names(cx);
         // One name for all has the mark of any.
-        let any_news = fold && names.iter().any(|(id, _)| self.has_news(*id, cx));
+        let any_news = fold && names.iter().any(|(id, _)| hub.has_news(*id));
         if fold {
             names.retain(|(id, _)| *id == self.naming.unwrap_or(current));
         }
@@ -100,7 +101,7 @@ impl Shell {
                 continue;
             }
             let is_shown = is_shown && id == current;
-            let has_news = any_news || self.has_news(id, cx);
+            let has_news = any_news || self.hub.read(cx).has_news(id);
             let words = if fold {
                 format!("{name}{LIST}")
             } else {
@@ -111,7 +112,11 @@ impl Shell {
             let tip = match (fold, id == current) {
                 (true, _) => "Every panel".to_owned(),
                 (_, true) => {
-                    let act = if is_shown { "Hide" } else { "Show" };
+                    let act = if is_shown && !has_news {
+                        "Hide"
+                    } else {
+                        "Show"
+                    };
                     keys_file::with_hint(&format!("{act} {whole}"), KEY, cx)
                 }
                 _ => format!("Show {whole}"),
@@ -193,13 +198,19 @@ impl Shell {
 
     /// Shows panel `id`, or hides it where it shows. What is there for one
     /// act goes as when the panel hides; one that refuses keeps its place.
+    /// What waits out of view shows first.
     pub(crate) fn press_panel(&mut self, id: PanelId, window: &mut Window, cx: &mut Context<Self>) {
         // A name being typed is kept: the press leaves the keyboard in it.
         self.name_edit.update(cx, |e, cx| e.commit(cx));
         let page = self.shown_page().unwrap_or_default();
         let hub = self.hub.read(cx);
         let is_current = hub.panels.current().id() == id;
-        if is_current && hub.panel().tabs_stand_open(page) {
+        if let Some(held) = hub.held_panel().filter(|_| is_current).cloned() {
+            self.hub.update(cx, |h, cx| {
+                h.go_to_panel(id, cx);
+                h.show_panel(held, cx);
+            });
+        } else if is_current && hub.panel().tabs_stand_open(page) {
             self.put_panel_away(window, cx);
         } else if is_current || self.close_passing(window, cx) {
             self.hub.update(cx, |h, cx| h.go_to_panel(id, cx));

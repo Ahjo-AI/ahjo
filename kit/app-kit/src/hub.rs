@@ -142,6 +142,8 @@ pub struct Hub {
     reopening: Option<String>,
     /// The user's panels, one of which shows at the window's edge.
     pub panels: crate::panels::Panels,
+    /// What is there for one act and waits for the user, as its page says.
+    held: Vec<crate::panel::Panel>,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub panel_focus: gpui::FocusHandle,
     /// The part of it that holds what is there for one act (Send).
@@ -234,6 +236,7 @@ impl Hub {
             side: HashMap::new(),
             reopening: None,
             panels: Default::default(),
+            held: vec![],
             panel_focus: cx.focus_handle(),
             passing_focus: cx.focus_handle(),
             parts_focus: HashMap::new(),
@@ -695,7 +698,6 @@ impl Hub {
         let alone = panel.on == SideOn::OwnPage;
         self.change_panel(cx, |h| {
             let page = h.shown.unwrap_or_default();
-            h.panels.has_one_place(&panel.name);
             h.panels.parts_mut().show(panel, alone, page)
         });
     }
@@ -707,9 +709,41 @@ impl Hub {
         (self.panels).change(&panel.name, |c| *c = panel.clone());
         self.change_panel(cx, |h| {
             let page = h.shown.unwrap_or_default();
-            h.panels.has_one_place(&panel.name);
             h.panels.parts_mut().offer(panel, page)
         });
+    }
+
+    /// What is there for one act waits for the user until
+    /// [`Self::let_go_panel`]: out of view, the name of the panel shown, or
+    /// last shown, says so, and a press there shows it.
+    pub fn hold_panel(&mut self, panel: crate::panel::Panel, cx: &mut Context<Self>) {
+        self.held.retain(|p| p.name != panel.name);
+        self.held.push(panel);
+        cx.notify();
+    }
+
+    pub fn let_go_panel(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.held.retain(|p| p.name != name);
+        cx.notify();
+    }
+
+    pub fn holds_panel(&self, name: &str) -> bool {
+        self.held.iter().any(|p| p.name == name)
+    }
+
+    /// What is held and out of view.
+    pub fn held_panel(&self) -> Option<&crate::panel::Panel> {
+        let page = self.shown.unwrap_or_default();
+        self.held
+            .iter()
+            .find(|p| !self.panel().shows(&p.name, page))
+    }
+
+    /// Whether something waits for the user in panel `id`.
+    pub fn has_news(&self, id: PanelId) -> bool {
+        let has_news = |p: &crate::panels::NamedPanel| p.parts().has_news();
+        self.panels.get(id).is_some_and(has_news)
+            || self.panels.current().id() == id && self.held_panel().is_some()
     }
 
     /// What is shown until [`Self::reopened`] stands in the place of the
