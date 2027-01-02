@@ -314,15 +314,18 @@ pub struct RunDeleted {
     pub deleted: String,
 }
 
+/// For what waits until the run's worker has ended, or works in a repository.
+const ENDS: std::time::Duration = std::time::Duration::from_secs(60);
+
 ahjo_core::typed_commands! {
     names NAMES;
     RunList => "run_list", RunsListed;
     RunShow => "run_show", RunShown;
     RunWait => "run_wait", RunWaited;
-    RunResume => "run_resume", RunChanged;
-    RunAbort => "run_abort", RunChanged;
-    RunLand => "run_land", RunLanded;
-    RunDelete => "run_delete", RunDeleted;
+    RunResume => "run_resume", RunChanged, timeout ENDS;
+    RunAbort => "run_abort", RunChanged, timeout ENDS;
+    RunLand => "run_land", RunLanded, timeout ENDS;
+    RunDelete => "run_delete", RunDeleted, timeout ENDS;
     RunRead => "run_read", RunReadShown;
 }
 

@@ -630,9 +630,9 @@ impl Report {
                         let what = if (error.not_done())
                             .is_some_and(|e| e.code == ahjo_issue_contract::CHANGE_UNKNOWN)
                         {
-                            "Report may not have been filed"
+                            "The report may not have been filed"
                         } else {
-                            "Report not filed"
+                            "The report was not filed"
                         };
                         report.not_filed(error.said(what), words, cx);
                     }

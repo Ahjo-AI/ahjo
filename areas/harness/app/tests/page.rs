@@ -5,7 +5,7 @@ use ahjo_testkit::app::{self, Door, Served, Started, Way, bounds, serve, until};
 use ahjo_testkit::{fresh_dir, node::Node, sessions};
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -624,6 +624,8 @@ struct Late {
     held: Arc<AtomicUsize>,
     /// How many of those go on, the first held first.
     release: Arc<AtomicUsize>,
+    /// Those held are cut off instead.
+    cuts: Arc<AtomicBool>,
 }
 
 impl Late {
@@ -638,7 +640,9 @@ impl Late {
             hold: Arc::default(),
             held: Arc::default(),
             release: Arc::default(),
+            cuts: Arc::default(),
         };
+        let cuts = late.cuts.clone();
         let (hold, held, release) = (late.hold.clone(), late.held.clone(), late.release.clone());
         let asks = late.asks.clone();
         let taken = Arc::new(AtomicUsize::new(0));
@@ -668,12 +672,16 @@ impl Late {
                     }
                     let _ = to.shutdown(Shutdown::Both);
                 });
-                let (held, release) = (held.clone(), release.clone());
+                let (held, release, cuts) = (held.clone(), release.clone(), cuts.clone());
                 std::thread::spawn(move || {
                     let mut buf = [0; 16384];
                     while let Ok(n @ 1..) = from.read(&mut buf) {
                         while turn.load(SeqCst) > release.load(SeqCst) {
                             held.fetch_max(turn.load(SeqCst), SeqCst);
+                            if cuts.load(SeqCst) {
+                                let _ = back.shutdown(Shutdown::Both);
+                                return;
+                            }
                             std::thread::sleep(Duration::from_millis(2));
                         }
                         if back.write_all(&buf[..n]).is_err() {
@@ -1003,7 +1011,7 @@ fn a_change_without_an_answer_may_have_been_done(cx: &mut TestAppContext) {
     click(two.cx, "shape-refresh");
     let hook = "shape-hook-~/.claude/settings.json-Stop-0-0";
     until(two.cx, "the hook", |cx| bounds(cx, hook).is_some());
-    let may_be = "It may have been done all the same: look before you do it again.";
+    let may_be = "The hook may have been changed: look before you do it again.";
     let shell = two.shell.clone();
     let said = |cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, cx| {
@@ -1050,6 +1058,20 @@ fn a_change_without_an_answer_may_have_been_done(cx: &mut TestAppContext) {
     bring_back(&mut two);
     until(two.cx, "the hook shown as off", |cx| {
         bounds(cx, &format!("{hook}-off")).is_some()
+    });
+    assert!(said(two.cx).ends_with(may_be), "{}", said(two.cx));
+
+    // The answer alone is lost: the folder is read again all the same.
+    two.shell.update(two.cx, |s, cx| {
+        let frame = s.hub().read(cx).frame.clone();
+        frame.update(cx, |frame, _| frame.status = None)
+    });
+    two.late.cuts.store(true, SeqCst);
+    two.late.hold.store(1, SeqCst);
+    app::click(two.cx, &format!("{hook}-off-switch"));
+    until(two.cx, may_be, |cx| said(cx).ends_with(may_be));
+    until(two.cx, "the hook shown as on", |cx| {
+        bounds(cx, hook).is_some()
     });
     std::fs::remove_dir_all(two.dir).unwrap();
 }

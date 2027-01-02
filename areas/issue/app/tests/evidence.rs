@@ -630,7 +630,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     frozen.simulate_keystrokes("escape");
     gone(cx);
     std::fs::remove_file(&held).unwrap();
-    said(cx, &shell, "Report not filed: ");
+    said(cx, &shell, "The report was not filed: ");
     std::fs::remove_file(&refuses).unwrap();
 
     // Escape while it files gives the window back at once. The answer that

@@ -33,15 +33,29 @@ impl NotConfirmed {
         (!may_have_arrived(&self.0)).then_some(&self.0)
     }
 
-    /// The words for the user. `failed`, such as "Not saved", begins them
-    /// only when that is so; empty, the reason stands alone.
+    /// Whether it was not done only because the node was not reached: once
+    /// it is, this says nothing of it any more.
+    pub fn is_unreached(&self) -> bool {
+        self.0.code == UNREACHABLE
+    }
+
+    /// The words for the user. `failed`, such as "Not saved" or "The hook was
+    /// not changed", begins them only when that is so; empty, the reason
+    /// stands alone. What may have been done is named from it: "The hook may
+    /// have been changed".
     pub fn said(&self, failed: &str) -> String {
         let why = crate::plain(&self.0.message);
         match self.not_done() {
-            None => format!(
-                "{}. It may have been done all the same: look before you do it again.",
-                why.trim_end_matches('.')
-            ),
+            None => {
+                let (what, done) = (failed.strip_prefix("Not ").map(|done| ("It", done)))
+                    .or_else(|| failed.rsplit_once(" not "))
+                    .unwrap_or(("It", "done all the same"));
+                format!(
+                    "{}. {} may have been {done}: look before you do it again.",
+                    why.trim_end_matches('.'),
+                    what.trim_end_matches(" was").trim_end_matches(" were")
+                )
+            }
             Some(_) if failed.is_empty() => why,
             Some(_) => format!("{failed}: {why}"),
         }
@@ -68,10 +82,19 @@ mod tests {
             assert_eq!(said(code, ""), "desk did not answer.");
         }
         for code in [UNANSWERED, INVALID_RESPONSE] {
-            assert_eq!(
-                said(code, "Not saved"),
-                "desk did not answer. It may have been done all the same: look before you do it again."
-            );
+            for (failed, may_be) in [
+                ("", "It may have been done all the same"),
+                ("Not saved", "It may have been saved"),
+                ("The hook was not changed", "The hook may have been changed"),
+                (
+                    "Your changes were not saved",
+                    "Your changes may have been saved",
+                ),
+                ("“Do not” was not deleted", "“Do not” may have been deleted"),
+            ] {
+                let words = format!("desk did not answer. {may_be}: look before you do it again.");
+                assert_eq!(said(code, failed), words);
+            }
         }
     }
 }

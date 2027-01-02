@@ -1,7 +1,7 @@
 //! A run on the page skeleton, as the user reads it on coming back:
 //! where it stands in one line, what it produced, then each step with who
 //! does it, its seat and its brief.
-use super::run::sentence;
+use super::run::{LAND, RESUME, STOP, sentence};
 use super::*;
 use crate::store::{run_state, words};
 use ahjo_app_kit::menu::MenuRow;
@@ -173,10 +173,17 @@ impl RelaysPage {
                 div()
                     .debug_selector(|| "run-error".into())
                     .text_color(t.error)
-                    .child(ahjo_app_kit::widgets::select::label(
-                        "run-error",
-                        error.clone(),
-                    )),
+                    .child(
+                        div()
+                            .debug_selector({
+                                let said = format!("run-error-{error}");
+                                move || said
+                            })
+                            .child(ahjo_app_kit::widgets::select::label(
+                                "run-error",
+                                error.clone(),
+                            )),
+                    ),
             );
         }
         if self.run.frozen.is_none() && self.run.error.is_some() {
@@ -242,11 +249,17 @@ impl RelaysPage {
             acts.push(RunAct::Land);
         }
         let graph = self.run.graph;
+        let doing = self.run_doing();
+        let (stopping, landing) = (doing == Some(STOP), doing == Some(LAND));
         let shown = acts
             .iter()
             .map(|&act| {
                 let id = act.id();
-                let shown = pane::act(t, id, act.label(graph))
+                let label = match act {
+                    RunAct::Land if landing => LAND.0,
+                    act => act.label(graph),
+                };
+                let shown = pane::act(t, id, label)
                     .debug_selector(move || id.into())
                     .tooltip(kit::tip(act.tip(graph)));
                 let shown =
@@ -282,8 +295,15 @@ impl RelaysPage {
             // Stop stays where it is whatever the head folds.
             .when(!run.r#final, |head| {
                 head.child(
-                    pane::act(t, "run-abort", "Stop")
-                        .debug_selector(|| "run-abort".into())
+                    pane::act(t, "run-abort", if stopping { STOP.0 } else { "Stop" })
+                        .debug_selector(move || {
+                            if stopping {
+                                "run-stopping"
+                            } else {
+                                "run-abort"
+                            }
+                            .into()
+                        })
                         .tooltip(kit::tip("Stop the run; its seats close"))
                         .on_popup_click(popup::to_page(
                             cx.entity().downgrade(),
@@ -333,7 +353,7 @@ impl RelaysPage {
                 self.show_graph(cx);
                 cx.notify();
             }
-            RunAct::Land => self.run_command(|run| RunLand { run, force: false }, cx),
+            RunAct::Land => self.run_command(LAND, |run| RunLand { run, force: false }, cx),
         }
     }
 
@@ -565,6 +585,11 @@ impl RelaysPage {
             .enumerate()
         {
             let control = if i == 0 {
+                let label = if self.run_doing() == Some(RESUME) {
+                    RESUME.0
+                } else {
+                    label
+                };
                 kit::button(t, id, label, Kind::Primary)
             } else {
                 pane::act(t, id, label)
@@ -574,6 +599,7 @@ impl RelaysPage {
                     .debug_selector(move || id.into())
                     .on_click(cx.listener(move |p, _, _, cx| {
                         p.run_command(
+                            RESUME,
                             |run| RunResume {
                                 run,
                                 ..command.clone()

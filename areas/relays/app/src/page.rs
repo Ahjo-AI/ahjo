@@ -134,6 +134,9 @@ pub struct RelaysPage {
     window: gpui::AnyWindowHandle,
     comments_ui: comments::CommentsUi,
     run: run::RunUi,
+    /// What runs are asked to do and have not answered, by node and run:
+    /// kept while the user is elsewhere.
+    runs_doing: std::collections::BTreeMap<(String, String), run::Doing>,
     /// The messages that failed and may be in a seat's session all the same,
     /// until they are delivered.
     may_be_there: std::collections::HashSet<(run_step::SeatKey, String)>,
@@ -350,6 +353,7 @@ impl RelaysPage {
             window: window.window_handle(),
             comments_ui: comments::CommentsUi::default(),
             run,
+            runs_doing: Default::default(),
             may_be_there: Default::default(),
             generation: 0,
             editor: None,
@@ -809,10 +813,6 @@ impl RelaysPage {
     fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
         if self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft before leaving it.".into());
-        } else if self.run.busy {
-            self.state.error = Some(
-                "The run is being told what you asked; open it again once it has answered.".into(),
-            );
         } else if self.writing || self.editor.as_ref().is_some_and(|e| e.busy) {
             self.state.error = Some("The relay is being saved; open it again once saved.".into());
         } else {

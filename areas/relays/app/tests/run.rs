@@ -5,7 +5,7 @@ use ahjo_core::NodeId;
 use ahjo_node_kit::{Built, Listing, NodeClient, Setup};
 use ahjo_relay_engine::{ExecutionSink, Executor, LabExecutor, StepExecution, StepResult};
 use ahjo_term::Sessions;
-use ahjo_testkit::app::{Served, Started, serve, until};
+use ahjo_testkit::app::{Door, Served, Started, Way, serve, until};
 use ahjo_testkit::{
     node::Node,
     sessions::{self, FakeSessions},
@@ -16,6 +16,8 @@ use gpui::{
     VisualTestContext, Window, point, px,
 };
 use serde_json::json;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
@@ -900,6 +902,140 @@ fn start_run(running: &Served<std::path::PathBuf>, brief: &str) -> String {
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+/// Where the user is when a run they stopped has its answer, or none.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Run,
+    /// Another relay of the same page.
+    Relay,
+    /// Another tab, the run still open on Relays.
+    Tab,
+}
+
+/// A run that is stopped, its step going on, so Stop waits for it. The user
+/// goes to its relay and comes back: it is still being stopped, and is not
+/// stopped twice. Then they go to `at`, and the run is stopped or, without
+/// `answers`, its node goes before it can say so.
+fn a_stopped_run_is_told(at: At, answers: bool, cx: &mut TestAppContext) {
+    let (release, receiver) = mpsc::channel();
+    let mut running = start(false, &Lab::new(receiver));
+    let run = start_run(&running, "held");
+    let door = Door::to(&running.url);
+    running.url = door.url.clone();
+    let (shell, cx) = panel_app(cx, &running);
+    let reveal = |what: &str, id: &str, cx: &mut VisualTestContext| {
+        let ask = Ask::Reveal {
+            what: what.into(),
+            id: id.into(),
+            node: Some(NodeId(running.id.clone())),
+            part: None,
+            beside: false,
+        };
+        shell.update(cx, |s, cx| {
+            let host = Host::new(s.hub()).for_page("test", &[]);
+            host.ask(ask, cx).unwrap();
+        });
+    };
+    reveal("run", &run, cx);
+    until(cx, "the step under way", |cx| {
+        cx.debug_bounds("run-step-fmn_work-running").is_some()
+    });
+    click(cx, "run-abort");
+    until(cx, "stop confirmation", |cx| {
+        cx.debug_bounds("stop-confirm").is_some()
+    });
+    click(cx, "stop-confirm");
+    until(cx, "the stop on its way", |cx| {
+        door.was_asked("run_abort") && cx.debug_bounds("run-stopping").is_some()
+    });
+    let to_relay = |cx: &mut VisualTestContext| {
+        reveal("relay", "gated", cx);
+        until(cx, "the relay", |cx| {
+            cx.debug_bounds("relay-card-fmn_work").is_some()
+                && cx.debug_bounds("run-stopping").is_none()
+        });
+    };
+    to_relay(cx);
+    reveal("run", &run, cx);
+    until(cx, "the run, still being stopped", |cx| {
+        cx.debug_bounds("run-stopping").is_some()
+    });
+    click(cx, "run-stopping");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("stop-confirm").is_none());
+    match at {
+        At::Run => {}
+        At::Relay => to_relay(cx),
+        At::Tab => {
+            shell.update(cx, |s, cx| {
+                Host::new(s.hub()).for_page("other", &[]).show(cx);
+            });
+            until(cx, "the other tab", |cx| {
+                shell.read_with(cx, |s, _| s.shown_page() == Some("other"))
+            });
+        }
+    }
+    if answers {
+        // A toast fades on a clock that the test does not wait for.
+        let told = Rc::new(Cell::new(false));
+        let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+        let _heard = cx.update(|_, cx| {
+            let told = told.clone();
+            cx.observe(&frame, move |frame, cx| {
+                let toast = frame.read(cx).toast.as_ref();
+                if toast.is_some_and(|t| t.text == "The run of “Gated” was stopped") {
+                    told.set(true);
+                }
+            })
+        });
+        release.send(()).unwrap();
+        until(cx, "that it was stopped", |_| told.get());
+        return;
+    }
+    let node = running.id.clone();
+    let name = shell.read_with(cx, |s, cx| Host::new(s.hub()).node_name(&node, cx));
+    door.set(Way::Shut);
+    let doubt = "The run of “Gated” may have been stopped: look before you do it again.";
+    until(cx, doubt, |cx| {
+        let status = shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            frame.status_shown().map(|said| said.text.clone())
+        });
+        match at {
+            At::Relay | At::Tab => status.is_some_and(|said| said.ends_with(doubt)),
+            At::Run => {
+                let words = format!("run-error-{name} did not answer: no header end. {doubt}");
+                cx.debug_bounds(Box::leak(words.into_boxed_str())).is_some()
+            }
+        }
+    });
+    release.send(()).unwrap();
+}
+
+/// (ahjo-y9tqk)
+#[gpui::test]
+fn a_stop_without_an_answer_may_have_been_done(cx: &mut TestAppContext) {
+    a_stopped_run_is_told(At::Run, false, cx);
+}
+
+/// (ahjo-y9tqk)
+#[gpui::test]
+fn a_stop_without_an_answer_is_told_to_one_who_has_gone_on(cx: &mut TestAppContext) {
+    a_stopped_run_is_told(At::Relay, false, cx);
+}
+
+/// (ahjo-y9tqk)
+#[gpui::test]
+fn a_stop_without_an_answer_is_told_on_another_tab(cx: &mut TestAppContext) {
+    a_stopped_run_is_told(At::Tab, false, cx);
+}
+
+/// (ahjo-y9tqk)
+#[gpui::test]
+fn a_run_is_told_to_be_stopped_on_another_tab(cx: &mut TestAppContext) {
+    a_stopped_run_is_told(At::Tab, true, cx);
 }
 
 /// Opened on Relays while the node answers no read, a run keeps its place;

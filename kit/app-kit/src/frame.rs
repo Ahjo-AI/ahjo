@@ -15,6 +15,7 @@ use crate::theme::{Theme, alpha, motion, size, theme};
 use crate::widgets::kit;
 use crate::widgets::select::{self, Selectable};
 use crate::zoom::{self, Zoom};
+use ahjo_core::{NodeId, unanswered::NotConfirmed};
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Context, Div, ElementId, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Image, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -61,6 +62,9 @@ pub struct Status {
     pub closed: Option<Run>,
     /// Small pictures of what it is about, at most [`PICTURE_PIXELS`].
     pub pictures: Vec<Arc<Image>>,
+    /// It failed only because this node was not reached, so it goes when
+    /// the node is back.
+    pub until_back: Option<NodeId>,
 }
 
 impl Status {
@@ -74,6 +78,7 @@ impl Status {
             other: None,
             closed: None,
             pictures: Vec::new(),
+            until_back: None,
         }
     }
 
@@ -89,6 +94,16 @@ impl Status {
         Self {
             failure: true,
             ..Self::new(text)
+        }
+    }
+
+    /// Why a change asked of `node` is not known to be done, `failed` as
+    /// [`NotConfirmed::said`] has it. One that only the link failed goes when
+    /// the node is back; a doubt stays.
+    pub fn not_confirmed(failed: &str, why: &NotConfirmed, node: &NodeId) -> Self {
+        Self {
+            until_back: why.is_unreached().then(|| node.clone()),
+            ..Self::failure(why.said(failed))
         }
     }
 
@@ -1124,6 +1139,7 @@ fn notice_column(
         other,
         closed,
         pictures,
+        until_back: _,
     }) = status
     {
         let mut notice = kit::panel(&t)

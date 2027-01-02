@@ -15,6 +15,7 @@ use ahjo_app_kit::widgets::code::{Code, CodeEvent};
 use ahjo_app_kit::widgets::field::{FieldEvent, TextField};
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::{fit, markdown, pane, syntax};
+use ahjo_core::NodeId;
 use ahjo_core::unanswered::{NotConfirmed, UNANSWERED, UNREACHABLE};
 use ahjo_harness_contract::commands::{
     AtNode, CreateHook, DeleteHook, EditHook, EditSetting, HookEdited, ReadFile, ShowShape,
@@ -599,7 +600,8 @@ impl HarnessPage {
         };
         self.shape.saving = true;
         let node = self.shape.node.clone();
-        self.harness_change(&node, body, cx, |page, answer, cx| {
+        let at = NodeId(node.clone());
+        self.harness_change(&node, body, cx, move |page, answer, cx| {
             page.shape.saving = false;
             match answer {
                 Ok(answer) => {
@@ -615,7 +617,10 @@ impl HarnessPage {
                     page.shape_load(cx);
                     page.catalog_load(cx);
                 }
-                Err(e) => page.host.report(Status::failure(e.said("Not saved")), cx),
+                Err(e) => {
+                    let status = Status::not_confirmed("Not saved", &e, &at);
+                    page.host.report(status, cx)
+                }
             }
             cx.notify();
         });
@@ -624,8 +629,9 @@ impl HarnessPage {
 
     /// Says why a hook or setting is not known to be changed, and reads the
     /// folder again when it may be: what is shown is where the user looks.
-    fn not_changed(&mut self, e: &NotConfirmed, failed: &str, cx: &mut Context<Self>) {
-        self.host.report(Status::failure(e.said(failed)), cx);
+    fn not_changed(&mut self, node: &str, e: &NotConfirmed, failed: &str, cx: &mut Context<Self>) {
+        let status = Status::not_confirmed(failed, e, &NodeId(node.into()));
+        self.host.report(status, cx);
         if e.not_done().is_none() {
             // Failing too, it would take the place of what was just said.
             self.shape_read(false, cx);
@@ -645,6 +651,7 @@ impl HarnessPage {
         };
         let harness = self.shape.harness.clone();
         let node = self.shape.node.clone();
+        let at = node.clone();
         let done = move |page: &mut Self,
                          answer: Result<AtNode<HookEdited>, NotConfirmed>,
                          cx: &mut Context<Self>| {
@@ -656,7 +663,7 @@ impl HarnessPage {
                     page.shape.close(&closes);
                     page.shape_load(cx);
                 }
-                Err(e) => page.not_changed(&e, "Hook not changed", cx),
+                Err(e) => page.not_changed(&at, &e, "The hook was not changed", cx),
             }
             cx.notify();
         };
@@ -803,6 +810,7 @@ impl HarnessPage {
         }
         let closes = self.shape.pick.clone();
         let node = self.shape.node.clone();
+        let at = node.clone();
         self.harness_change(&node, edit, cx, move |page, answer, cx| {
             page.shape.sending = false;
             match answer {
@@ -810,7 +818,7 @@ impl HarnessPage {
                     page.shape.close(&closes);
                     page.shape_load(cx);
                 }
-                Err(e) => page.not_changed(&e, "Setting not changed", cx),
+                Err(e) => page.not_changed(&at, &e, "The setting was not changed", cx),
             }
             cx.notify();
         });

@@ -1107,7 +1107,7 @@ impl ScheduledPage {
                                         edited.map_err(|e| {
                                             format!(
                                                 "{name} is saved, paused. {}",
-                                                e.said("It is without your changes")
+                                                e.said("Your changes were not saved")
                                             )
                                         }),
                                         cx,
@@ -1157,9 +1157,10 @@ impl ScheduledPage {
                     if (e.not_done())
                         .is_some_and(|e| e.message.starts_with(ahjo_scheduled_contract::HELD)) =>
                 {
-                    Err("Nothing was sent: the prompt is held.".into())
+                    let held = "Nothing was sent: the prompt is held.";
+                    Err(Status::failure(held))
                 }
-                Err(e) => Err(e.said("")),
+                Err(e) => Err(Status::not_confirmed("", &e, &NodeId(at))),
             };
             page.say(&on, said, cx);
         };
@@ -1250,18 +1251,18 @@ impl ScheduledPage {
     /// Says how an act on prompt `id` went: in its card while that is
     /// open on it, else in a toast, or on the status line when it failed.
     /// An answer for one prompt never shows on another's card.
-    fn say(&mut self, id: &str, said: Result<String, String>, cx: &mut Context<Self>) {
+    fn say(&mut self, id: &str, said: Result<String, Status>, cx: &mut Context<Self>) {
         let in_card = self.card.is_some() && self.chosen.as_ref().is_some_and(|k| k.id == id);
         match (in_card, said) {
             (true, Ok(notice)) => {
                 self.state.notice = Some(notice);
                 self.state.error = None;
             }
-            (true, Err(e)) => self.state.error = Some(e),
+            (true, Err(e)) => self.state.error = Some(e.text),
             (false, Ok(notice)) => self.host.toast(&notice, cx),
             // Done from the panel, it is said there.
-            (false, Err(e)) if self.host.panel_shows(PANEL, cx) => self.panel_error = Some(e),
-            (false, Err(e)) => self.host.report(Status::failure(e), cx),
+            (false, Err(e)) if self.host.panel_shows(PANEL, cx) => self.panel_error = Some(e.text),
+            (false, Err(e)) => self.host.report(e, cx),
         }
         cx.notify();
     }
@@ -1293,7 +1294,7 @@ impl ScheduledPage {
                 }
                 let said = answer
                     .map(|_| "Prompt deleted.".to_string())
-                    .map_err(|e| e.said("Not deleted"));
+                    .map_err(|e| Status::not_confirmed("Not deleted", &e, &NodeId(at)));
                 page.say(&gone, said, cx);
             },
             cx,

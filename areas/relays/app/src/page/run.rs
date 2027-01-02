@@ -3,12 +3,20 @@ use super::*;
 use crate::store::run_state;
 
 use ahjo_app_kit::ask::Ask;
+use ahjo_app_kit::frame::Status;
 use ahjo_relays_contract::{
     Relay, RunAttempts, RunProjection,
     run_commands::{RunAbort, RunShow},
 };
 use gpui::{AnyElement, FocusHandle, Focusable};
 use std::collections::BTreeMap;
+
+/// What a run is asked to do: as it is under way, and once it is done.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Doing(pub(super) &'static str, &'static str);
+pub(super) const STOP: Doing = Doing("Stopping…", "stopped");
+pub(super) const RESUME: Doing = Doing("Resuming…", "resumed");
+pub(super) const LAND: Doing = Doing("Landing…", "landed");
 
 pub(super) struct RunUi {
     pub(super) selected: Option<String>,
@@ -24,8 +32,6 @@ pub(super) struct RunUi {
     pub(super) conversations: super::run_conversation::Conversations,
     pub(super) reveal_step: Option<String>,
     pub(super) frozen: Option<Relay>,
-    /// A run command is sent and not yet answered.
-    pub(super) busy: bool,
     /// Stop's confirmation, beside Stop, while it is open.
     pub(super) stop_popup: Option<PopupId>,
     pub(super) stop_reason: Entity<TextField>,
@@ -71,7 +77,6 @@ impl RunUi {
             conversations: Default::default(),
             reveal_step: None,
             frozen: None,
-            busy: false,
             stop_popup: None,
             stop_reason: cx.new(|cx| TextField::new(cx, "Why (optional)")),
             ticking: false,
@@ -207,6 +212,9 @@ impl RelaysPage {
     /// Stop pressed: its confirmation beside it, the keyboard in its
     /// reason.
     pub(super) fn open_stop(&mut self, at: Spot, cx: &mut Context<Self>) {
+        if self.run_doing().is_some() {
+            return;
+        }
         self.run
             .stop_reason
             .update(cx, |field, cx| field.set("", false, cx));
@@ -226,37 +234,57 @@ impl RelaysPage {
             self.host.close_popup(id, cx);
         }
     }
+    /// What the run shown is asked to do, until its node has answered.
+    pub(super) fn run_doing(&self) -> Option<Doing> {
+        let (node, _) = self.state.selected.clone()?;
+        let run = self.run.selected.clone()?;
+        self.runs_doing.get(&(node, run)).copied()
+    }
     pub(super) fn run_command<C: ahjo_core::TypedCommand>(
         &mut self,
+        doing: Doing,
         command: impl FnOnce(String) -> C,
         cx: &mut Context<Self>,
     ) {
-        if self.run.busy {
-            return;
-        }
         let (Some((node, _)), Some(run)) = (self.state.selected.clone(), self.run.selected.clone())
         else {
             return;
         };
+        if self.run_doing().is_some() {
+            return;
+        }
+        let title = (self.run.frozen.as_ref().map(|relay| relay.title.clone()))
+            .or_else(|| Some(self.selected_run()?.relay_slug.clone()))
+            .unwrap_or_else(|| run.clone());
+        let of = (node.clone(), run.clone());
+        self.runs_doing.insert(of.clone(), doing);
         let node = NodeId(node);
-        self.run.busy = true;
         self.run.error = None;
-        let asked = self.host.call(node.clone(), command(run.clone()), cx);
+        let asked = self.host.change(node.clone(), command(run), cx);
         cx.spawn(async move |this, cx| {
             let result = asked.await;
             let _ = this.update(cx, |page, cx| {
-                if page.run.selected.as_deref() != Some(&run)
-                    || page
-                        .state
-                        .selected
-                        .as_ref()
-                        .is_none_or(|(n, _)| n != node.as_str())
-                {
-                    return;
-                }
-                page.run.busy = false;
-                if let Err(error) = result {
-                    page.run.error = Some(format!("{}: {}", error.code, error.message));
+                page.runs_doing.remove(&of);
+                let at = page.state.selected.as_ref().map(|(node, _)| node);
+                let is_shown = page.host.shown_page(cx) == Some(Self::ID)
+                    && at == Some(&of.0)
+                    && page.run.selected.as_ref() == Some(&of.1);
+                let failed = format!("The run of “{title}” was not {}", doing.1);
+                match result {
+                    Ok(_) if is_shown => {}
+                    Ok(_) => {
+                        let done = format!("The run of “{title}” was {}", doing.1);
+                        page.host.toast(&done, cx)
+                    }
+                    // What only the link failed is no longer so once the
+                    // node is back, which the status line sees to.
+                    Err(why) if is_shown && !why.is_unreached() => {
+                        page.run.error = Some(why.said(&failed))
+                    }
+                    Err(why) => {
+                        let status = Status::not_confirmed(&failed, &why, &node);
+                        page.host.report(status, cx)
+                    }
                 }
                 cx.notify();
             });
@@ -456,6 +484,7 @@ impl RelaysPage {
                         let reason = page.run.stop_reason.read(cx).text.trim().to_owned();
                         page.end_stop(cx);
                         page.run_command(
+                            STOP,
                             |run| RunAbort {
                                 run,
                                 reason: Some(reason),

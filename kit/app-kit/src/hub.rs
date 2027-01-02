@@ -107,6 +107,13 @@ pub enum HubEvent {
     },
 }
 
+/// What a failure the user has not closed is about.
+#[derive(PartialEq)]
+enum FailureOf {
+    Link,
+    Other,
+}
+
 pub struct Hub {
     pub fleet: Fleet,
     /// `app.json`, as the app holds it.
@@ -121,6 +128,8 @@ pub struct Hub {
     heard: HashSet<String>,
     /// Nodes said to be away.
     away: HashSet<String>,
+    /// What was last said of a link: its words, and when.
+    link_said: Option<(String, SystemTime)>,
     /// What a click on each desktop notification posted does, by its tag.
     clicks: HashMap<String, Run>,
     /// The read models pages share, by type.
@@ -219,6 +228,7 @@ impl Hub {
             answers: vec![],
             heard: HashSet::new(),
             away: HashSet::new(),
+            link_said: None,
             clicks: HashMap::new(),
             models: HashMap::new(),
             side: HashMap::new(),
@@ -341,13 +351,11 @@ impl Hub {
             .map(|c| c.reason.clone().unwrap_or_default());
         if let Some(why) = refused {
             let (label, run) = Self::reconnect(cx);
-            self.report(
-                Status {
-                    action: Some((label, run)),
-                    ..Status::failure(why)
-                },
-                cx,
-            );
+            let status = Status {
+                action: Some((label, run)),
+                ..Status::failure(why)
+            };
+            self.report_link(status, cx);
         }
         cx.notify();
     }
@@ -359,7 +367,7 @@ impl Hub {
                 kind,
                 body,
             }),
-            Notice::Opened if Some(node) != self.fleet.here_id() => {}
+            Notice::Opened if Some(&node) != self.fleet.here_id().as_ref() => {}
             Notice::Opened => {
                 if let Some(h) = self.fleet.here().hello.clone() {
                     let number =
@@ -369,14 +377,20 @@ impl Hub {
                         self.node_called(self.fleet.here()),
                         ahjo_core::versions::build_name(number, &h.version)
                     );
-                    // Connected as asked: nothing to say, unless it follows
-                    // a failure the user saw.
-                    let failed = |s: &Status| s.failure;
-                    if !self.frame.read(cx).status.as_ref().is_some_and(failed) {
+                    // Connected as asked: nothing to say, unless a failure
+                    // of the link stands, or another beside which the user
+                    // was told that the link was lost.
+                    let failed = match self.failure_stands(cx) {
+                        _ if self.withdraw_unreached(&node, cx) => true,
+                        Some(FailureOf::Link) => true,
+                        Some(FailureOf::Other) => self.away.contains(&node),
+                        None => false,
+                    };
+                    if !failed {
                         return;
                     }
                     let text = format!("Connected to {to}");
-                    self.report(Status::new(text), cx);
+                    self.report_link(Status::new(text), cx);
                 }
             }
         }
@@ -470,10 +484,11 @@ impl Hub {
             match state {
                 LinkState::Open => {
                     self.heard.insert(node.clone());
+                    self.withdraw_unreached(&node, cx);
                     // The first one's return is told as it connects.
                     if self.away.remove(&node) && here.as_ref() != Some(&node) {
                         let name = settings::label(&self.settings.nodes, &node);
-                        self.report(Status::new(format!("{name} is back")), cx);
+                        self.report_link(Status::new(format!("{name} is back")), cx);
                     }
                 }
                 LinkState::Connecting => {}
@@ -491,11 +506,49 @@ impl Hub {
                         hhmm(now)
                     ));
                     status.action = Some(Self::reconnect(cx));
-                    self.report(status, cx);
+                    self.report_link(status, cx);
                     self.away.insert(node);
                 }
             }
         }
+    }
+
+    /// Says what a link did. A failure that is not about a link stays until
+    /// the user closes it: the words pass beside it as a toast, once, and
+    /// the device's own mark shows its state.
+    fn report_link(&mut self, status: Status, cx: &mut Context<Self>) {
+        let stands = self.failure_stands(cx) == Some(FailureOf::Other);
+        let last = self.link_said.replace((status.text.clone(), status.at));
+        if !stands {
+            self.report(status, cx);
+        } else if last.is_none_or(|(text, _)| text != status.text) {
+            self.toast(&status.text, cx);
+        }
+    }
+
+    /// Takes back what failed only because `node` was not reached, now that
+    /// it is. Whether that stood on the status line.
+    fn withdraw_unreached(&mut self, node: &str, cx: &mut Context<Self>) -> bool {
+        let of_node = |s: &&Status| s.until_back.as_ref().is_some_and(|n| n.as_str() == node);
+        let status = self.frame.read(cx).status.as_ref();
+        let Some(at) = status.filter(of_node).map(|s| s.at) else {
+            return false;
+        };
+        self.frame.update(cx, |f, cx| f.withdraw(at, cx));
+        true
+    }
+
+    /// What the failure on the status line is about, if one stands there.
+    fn failure_stands(&self, cx: &App) -> Option<FailureOf> {
+        let stood = self.frame.read(cx).status.as_ref().filter(|s| s.failure)?;
+        let of_link = self
+            .link_said
+            .as_ref()
+            .is_some_and(|(_, at)| *at == stood.at);
+        Some(match of_link {
+            true => FailureOf::Link,
+            false => FailureOf::Other,
+        })
     }
 
     /// Says something on the status line.

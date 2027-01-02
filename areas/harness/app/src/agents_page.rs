@@ -352,7 +352,7 @@ impl AgentsPage {
                     Err(error) => {
                         page.error = Some(format!(
                             "{}. Your edits are still here; Cancel reads the agent again.",
-                            error.said("Could not save").trim_end_matches('.')
+                            error.said("Not saved").trim_end_matches('.')
                         ))
                     }
                 }

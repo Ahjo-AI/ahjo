@@ -15,6 +15,7 @@ use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::popup::{self, CardAct, Popup, PopupId, Spot};
 use ahjo_app_kit::theme::{size, theme};
 use ahjo_app_kit::widgets::calendar::Dropped;
+use ahjo_core::NodeId;
 use ahjo_core::unanswered::NotConfirmed;
 use ahjo_scheduled_contract::commands::{ScheduledEdit, ScheduledMoveSend, ScheduledPromptResult};
 use ahjo_scheduled_contract::schedule::{self, FARTHEST_MOVE, SendChange};
@@ -694,7 +695,8 @@ impl ScheduledPage {
                 self.ask(asks, cx);
             }
             Err(e) => {
-                self.host.report(Status::failure(e.said("Not moved")), cx);
+                let status = Status::not_confirmed("Not moved", &e, &NodeId(node.into()));
+                self.host.report(status, cx);
                 self.read(node, cx);
             }
         }
