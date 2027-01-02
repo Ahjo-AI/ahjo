@@ -71,9 +71,15 @@ pub struct SessionSend {
     /// Send only while a coding agent runs in the pane, not to the shell it leaves when it quits: refused with no_agent, and nothing is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_only: Option<bool>,
+    /// Wait up to a minute while the user has a message half written there, as what an agent sends always does, instead of being refused at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_draft: Option<bool>,
     /// The issue (a Bead) the text is about, named last in the line Ahjo puts first in what an agent sends an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
+    /// When the session was created, in seconds since 1970. One created at another time is refused: a restarted tmux server gives its ids out again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
 }
 
 /// How long a launch with a brief waits in all for its agent to take it.

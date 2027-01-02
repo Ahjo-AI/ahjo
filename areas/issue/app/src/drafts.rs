@@ -693,7 +693,9 @@ impl Drafts {
             pane: None,
             enter: None,
             agent_only: Some(true),
+            wait_for_draft: None,
             issue: None,
+            created: None,
         };
         let answer = host.call(NodeId(target.node.clone()), send, cx);
         cx.spawn(async move |this, cx| {

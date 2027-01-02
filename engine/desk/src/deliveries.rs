@@ -3,8 +3,8 @@
 //! growing waits, then parked until somebody asks for it.
 
 use ahjo_core::Error;
-use ahjo_desk_model::{Ask, COMMAND_LINE, Status, Target, Undelivered, Verdict};
-use rusqlite::{Connection, OptionalExtension, params};
+use ahjo_desk_model::{Ask, COMMAND_LINE, Status, Target, Undelivered, Untold, Verdict, one_line};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::store::{Desk, Store, failed, read};
 
@@ -12,65 +12,21 @@ use crate::store::{Desk, Store, failed, read};
 /// parked: after most of a working day.
 const WAITS: [i64; 6] = [10_000, 60_000, 300_000, 1_800_000, 7_200_000, 21_600_000];
 
-/// What `delivery.target` says of an answer whose session is still to be told
-/// of it. A Desk app tells it, not the server: it waits for one to take it.
-///
-/// Its `due` says who may tell: 0, any app by itself, as the session has surely
-/// not heard; a time to come, the app that holds it until then; one that is
-/// past, nobody without the user's word. `asked` counts how often it was taken.
-pub(crate) const SESSION: &str = "session";
+/// What `delivery.target` says of the line that tells a session of the answer
+/// to its ask. It is typed once: `due` is 0 until somebody begins to, and then
+/// none. With a `why` it did not arrive, and waits for the user.
+pub(crate) const LINE: &str = "line";
 
-/// How long an app that took a telling holds it, in milliseconds: longer than
-/// the slowest thing it does with it, which is starting a session.
-const HOLD: i64 = 180_000;
-
-/// The `due` of a telling whose app does not know whether it arrived.
-const UNSURE: i64 = 1;
-
-/// What is known of a telling that a session still waits for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Telling {
-    /// The session has not heard.
-    Free,
-    /// An app is telling it.
-    Held,
-    /// It may have heard: the app that told it is not sure, or never said.
-    Unsure,
-}
-
-impl Telling {
-    fn of(due: i64, now: i64) -> Self {
-        match due {
-            0 => Self::Free,
-            due if due > now => Self::Held,
-            _ => Self::Unsure,
-        }
-    }
-}
-
-/// An ask whose session is still to be told of its answer.
+/// A line that is being typed, by whoever took it.
 #[derive(Debug)]
-pub struct Untold {
-    pub ask: Ask,
-    pub telling: Telling,
-    /// Why the app that told it is not sure, when it said.
-    pub why: String,
-    /// What it was last taken with: the user's word to tell it again names it.
-    pub claim: String,
-}
-
-/// What names the taking of the telling `row` that made it `asked` times.
-fn claim(row: i64, asked: i64) -> String {
-    format!("{row}.{asked}")
-}
-
-/// How a telling that an app took has ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Told,
-    /// Nothing of it reached the session.
-    NotSent,
-    Unsure,
+pub struct Line {
+    id: i64,
+    pub session: String,
+    /// When that session was created, when the ask says so.
+    pub created: Option<i64>,
+    /// The pane the agent worked in, by tmux's number, when the ask says so.
+    pub pane: Option<u32>,
+    pub text: String,
 }
 
 /// One thing to pass on.
@@ -113,7 +69,7 @@ pub(crate) fn queue(
         )
         .map_err(failed)?;
     }
-    queue_telling_elsewhere(db, key, ask, is_answer)?;
+    queue_line_elsewhere(db, key, ask, is_answer)?;
     match is_answer && desk.tells_brain {
         true => queue_page(db, key, ask.revision),
         false => Ok(()),
@@ -123,7 +79,7 @@ pub(crate) fn queue(
 /// The session that asked is to be told of an answer given in a chat or on
 /// the browser page. Of one that a Desk app sends, the app says whether it is
 /// to be told, and of an ask that has moved on there is nothing left to tell.
-fn queue_telling_elsewhere(
+fn queue_line_elsewhere(
     db: &Connection,
     key: i64,
     ask: &Ask,
@@ -131,26 +87,26 @@ fn queue_telling_elsewhere(
 ) -> Result<(), Error> {
     db.execute(
         "DELETE FROM delivery WHERE ask = ?1 AND target = ?2",
-        params![key, SESSION],
+        params![key, LINE],
     )
     .map_err(failed)?;
     let via = ask.now.answer.as_ref().and_then(|it| it.via.as_deref());
     let is_told_here = via.is_none_or(|via| via == COMMAND_LINE);
     match is_answer && !is_told_here {
-        true => queue_telling(db, key, ask),
+        true => queue_line(db, key, ask),
         false => Ok(()),
     }
 }
 
-/// A Desk app is to tell the session that asked of the answer, once.
-pub(crate) fn queue_telling(db: &Connection, key: i64, ask: &Ask) -> Result<(), Error> {
+/// The session that asked is to be told of the answer.
+pub(crate) fn queue_line(db: &Connection, key: i64, ask: &Ask) -> Result<(), Error> {
     let session = ask.now.posted.session.as_deref().unwrap_or_default();
     if session.is_empty() || ask.now.status != Status::Answered {
         return Ok(());
     }
     db.execute(
-        "INSERT INTO delivery (ask, target, change) VALUES (?1, ?2, ?3)",
-        params![key, SESSION, ask.revision],
+        "INSERT INTO delivery (ask, target, change, text) VALUES (?1, ?2, ?3, ?4)",
+        params![key, LINE, ask.revision, line(ask)],
     )
     .map(drop)
     .map_err(failed)
@@ -170,6 +126,12 @@ fn queue_page(db: &Connection, key: i64, change: i64) -> Result<(), Error> {
     })
     .map_err(failed)?;
     Ok(())
+}
+
+/// An answer as its session is told it, so that it reads as coming from the
+/// Desk and a line break submits no part of it.
+fn line(ask: &Ask) -> String {
+    format!("[from Ahjo Desk] {}", one_line(&told(ask)))
 }
 
 /// An answer as its Bead is told it.
@@ -192,6 +154,82 @@ fn told(ask: &Ask) -> String {
         "{id} {}: {words}{comment}{files} (desk show {id})",
         answer.signed()
     )
+}
+
+/// Takes the line in `row` on for whoever is to type it, and nobody else.
+fn begun(tx: &Transaction, row: i64, ask: &Ask, text: String) -> Result<Line, Error> {
+    let begins = "UPDATE delivery SET due = NULL, why = '' WHERE id = ?1";
+    tx.execute(begins, [row]).map_err(failed)?;
+    let posted = &ask.now.posted;
+    let tmux = posted.tmux.as_ref();
+    let session = tmux.map(|it| &it.id).or(posted.session.as_ref());
+    Ok(Line {
+        id: row,
+        session: session.cloned().unwrap_or_default(),
+        created: tmux.map(|it| it.created),
+        pane: tmux.and_then(|it| it.pane.strip_prefix('%')?.parse().ok()),
+        text: match text.is_empty() {
+            true => line(ask),
+            false => text,
+        },
+    })
+}
+
+/// What a session that takes an ask over hears of its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retold {
+    /// Nothing: there is none, or it arrived in the other session.
+    No,
+    Yes,
+    /// The same as the other session may hear, where somebody has begun to
+    /// type it.
+    Both,
+}
+
+/// Queues the line of `ask` anew for the session that took the ask over, when
+/// it is not known to have arrived. One begun in the other session is not
+/// stopped once it is being typed, only no longer recorded.
+pub(crate) fn queue_line_again(tx: &Transaction, key: i64, ask: &Ask) -> Result<Retold, Error> {
+    let its =
+        "DELETE FROM delivery WHERE ask = ?1 AND target = ?2 RETURNING due IS NULL AND why = ''";
+    let begun = tx
+        .query_row(its, params![key, LINE], |row| row.get::<_, bool>(0))
+        .optional()
+        .map_err(failed)?;
+    if begun.is_some() {
+        queue_line(tx, key, ask)?;
+    }
+    Ok(match begun {
+        None => Retold::No,
+        Some(false) => Retold::Yes,
+        Some(true) => Retold::Both,
+    })
+}
+
+/// Settles the lines of before this start. One that was being typed may have
+/// arrived: only the user has it typed again. So has what a Desk app was to
+/// tell before the server did: its row (`session`, `due` 0 until an app took
+/// it) went when the session had heard. It has no text: [`begun`] makes it.
+pub(crate) fn end_lines(tx: &Transaction) -> Result<(), Error> {
+    for (which, why) in [
+        (
+            "target = 'line' AND due IS NULL AND why = ''",
+            "the Desk stopped as it told it, so it may have been told",
+        ),
+        (
+            "target = 'session' AND due = 0",
+            "no Desk app had told it when the Desk was updated",
+        ),
+        (
+            "target = 'session'",
+            "the Desk was updated before it was sure, so it may have been told",
+        ),
+    ] {
+        let ends =
+            format!("UPDATE delivery SET target = 'line', due = NULL, why = ?1 WHERE {which}");
+        tx.execute(&ends, [why]).map_err(failed)?;
+    }
+    Ok(())
 }
 
 impl Store {
@@ -300,7 +338,7 @@ impl Store {
                  WHERE (?1 IS NULL OR key = ?1) AND target <> ?2 ORDER BY delivery.id",
             )
             .map_err(failed)?;
-        let rows = found.query_map(params![desk, SESSION], |row| {
+        let rows = found.query_map(params![desk, LINE], |row| {
             let to: String = row.get(4)?;
             let mut it = Undelivered {
                 desk: row.get(1)?,
@@ -323,114 +361,115 @@ impl Store {
         rows.and_then(Iterator::collect).map_err(failed)
     }
 
-    /// The asks of `desk` whose session is still to be told of an answer, as of
-    /// `now` in milliseconds since 1970, the oldest answer first.
-    pub fn untold(&self, desk: &str, now: i64) -> Result<Vec<Untold>, Error> {
+    /// The first line that nobody has begun to type, for whoever asks to type.
+    pub fn next_line(&self) -> Result<Option<Line>, Error> {
+        self.write(|tx| {
+            let mut found = tx
+                .prepare_cached(
+                    "SELECT delivery.id, desk, number, text FROM delivery \
+                     JOIN ask ON ask.id = delivery.ask \
+                     WHERE target = ?1 AND due = 0 ORDER BY delivery.id",
+                )
+                .map_err(failed)?;
+            let mut rows = found.query([LINE]).map_err(failed)?;
+            while let Some(row) = rows.next().map_err(failed)? {
+                let get = |at| row.get::<_, i64>(at).map_err(failed);
+                // One of a desk that is not configured now waits for it.
+                let Some((desk_id, desk)) = self.desk_of(get(1)?) else {
+                    continue;
+                };
+                let (_, ask) = read(tx, desk_id, desk, &format!("{}{}", desk.prefix, get(2)?))?;
+                let text = row.get(3).map_err(failed)?;
+                return begun(tx, get(0)?, &ask, text).map(Some);
+            }
+            Ok(None)
+        })
+    }
+
+    /// The line of the ask `id` that did not arrive, for the user to have
+    /// typed in a session of their choice.
+    pub fn untold_line(&self, desk: &str, id: &str) -> Result<Line, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        self.write(|tx| {
+            let (key, ask) = read(tx, *desk_id, desk, id)?;
+            let found = tx
+                .query_row(
+                    "SELECT id, text FROM delivery WHERE ask = ?1 AND target = ?2 AND why <> ''",
+                    params![key, LINE],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(failed)?;
+            let none = || Error::new("not_untold", format!("No session waits to be told of {id}"));
+            let (row, text) = found.ok_or_else(none)?;
+            begun(tx, row, &ask, text)
+        })
+    }
+
+    /// Whether `line` is still to be typed: its ask may have been answered
+    /// anew, taken over or ended since it was begun.
+    pub fn stands(&self, line: &Line) -> Result<bool, Error> {
+        let its = "SELECT EXISTS (SELECT 1 FROM delivery WHERE id = ?1)";
+        (self.db().query_row(its, [line.id], |row| row.get(0))).map_err(failed)
+    }
+
+    /// The user needs nobody told what did not arrive as `line` of the ask
+    /// `id`. Where that no longer waits nothing changes.
+    pub fn drop_untold(&self, desk: &str, id: &str, line: i64) -> Result<(), Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        self.write(|tx| {
+            let (key, _) = read(tx, *desk_id, desk, id)?;
+            let its =
+                "DELETE FROM delivery WHERE id = ?1 AND ask = ?2 AND target = ?3 AND why <> ''";
+            (tx.execute(its, params![line, key, LINE]).map(drop)).map_err(failed)
+        })?;
+        self.stored_changed();
+        Ok(())
+    }
+
+    /// The line has been typed, or has not for this `why`.
+    pub fn typed(&self, line: &Line, typed: &Result<(), String>) -> Result<(), Error> {
+        self.write(|tx| {
+            match typed {
+                Ok(()) => tx.execute("DELETE FROM delivery WHERE id = ?1", [line.id]),
+                Err(why) => tx.execute(
+                    "UPDATE delivery SET why = ?2 WHERE id = ?1",
+                    params![line.id, why],
+                ),
+            }
+            .map(drop)
+            .map_err(failed)
+        })?;
+        // No record of the ask: what the user answers in hears of it so.
+        self.stored_changed();
+        Ok(())
+    }
+
+    /// The answers of `desk` whose session was not told, the oldest first.
+    pub fn untold(&self, desk: &str) -> Result<Vec<Untold>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         let db = self.db();
         let mut found = db
             .prepare_cached(
-                "SELECT number, due, why, delivery.id, asked FROM delivery JOIN ask ON ask.id = delivery.ask \
-                 WHERE desk = ?1 AND target = ?2 ORDER BY delivery.id",
+                "SELECT number, why, delivery.id FROM delivery JOIN ask ON ask.id = delivery.ask \
+                 WHERE desk = ?1 AND target = ?2 AND why <> '' ORDER BY delivery.id",
             )
             .map_err(failed)?;
-        let rows = found.query_map(params![desk_id, SESSION], |row| {
-            let claim = claim(row.get(3)?, row.get(4)?);
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, claim))
+        let rows = found.query_map(params![desk_id, LINE], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         });
-        let kept: Vec<(i64, i64, String, String)> =
-            rows.and_then(Iterator::collect).map_err(failed)?;
-        let ask = |number: i64| read(&db, *desk_id, desk, &format!("{}{number}", desk.prefix));
-        let untold = |(number, due, why, claim)| {
+        let kept: Vec<(i64, String, i64)> = rows.and_then(Iterator::collect).map_err(failed)?;
+        let untold = |(number, why, line)| {
+            let (_, ask) = read(&db, *desk_id, desk, &format!("{}{number}", desk.prefix))?;
             Ok(Untold {
-                ask: ask(number)?.1,
-                telling: Telling::of(due, now),
+                id: ask.id,
+                line,
+                round: ask.now.round,
+                session: ask.now.posted.session.unwrap_or_default(),
                 why,
-                claim,
             })
         };
         kept.into_iter().map(untold).collect()
-    }
-
-    /// The ask `id` as it is now, when whoever asks is the one to tell its
-    /// session of the answer to `round`, and the claim to end that with
-    /// ([`Self::end_telling`]). Nobody else gets it for a while. One that the
-    /// session may have heard is given only `again`: with the claim it had when
-    /// the user said so, as his word counts for no later doubt.
-    /// An answer may have been put in place of the one they had read.
-    pub fn take_telling(
-        &self,
-        desk: &str,
-        id: &str,
-        round: i64,
-        again: Option<&str>,
-        now: i64,
-    ) -> Result<Option<(Ask, String)>, Error> {
-        let (desk_id, desk) = self.desk(desk)?;
-        self.write(|tx| {
-            let (key, ask) = read(tx, *desk_id, desk, id)?;
-            if ask.now.round != round {
-                return Ok(None);
-            }
-            let kept: Option<(i64, i64, i64)> = tx
-                .query_row(
-                    "SELECT id, asked, due FROM delivery WHERE ask = ?1 AND target = ?2",
-                    params![key, SESSION],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()
-                .map_err(failed)?;
-            let may = |(row, asked, due): &(i64, i64, i64)| match Telling::of(*due, now) {
-                Telling::Free => true,
-                Telling::Held => false,
-                Telling::Unsure => again == Some(claim(*row, *asked).as_str()),
-            };
-            let Some((row, ..)) = kept.filter(may) else {
-                return Ok(None);
-            };
-            let asked: i64 = tx
-                .query_row(
-                    "UPDATE delivery SET due = ?2, asked = asked + 1, why = '' WHERE id = ?1 \
-                     RETURNING asked",
-                    [row, now + HOLD],
-                    |row| row.get(0),
-                )
-                .map_err(failed)?;
-            Ok(Some((ask, claim(row, asked))))
-        })
-    }
-
-    /// Ends what was taken with `claim`; whether that still stood. One whose
-    /// hold ran out does, until somebody takes the telling anew or another
-    /// answer takes the place of the one it was for.
-    pub fn end_telling(
-        &self,
-        desk: &str,
-        id: &str,
-        claim: &str,
-        outcome: Outcome,
-        why: &str,
-    ) -> Result<bool, Error> {
-        let (desk_id, desk) = self.desk(desk)?;
-        self.write(|tx| {
-            let (key, _) = read(tx, *desk_id, desk, id)?;
-            let its = "WHERE ask = ?1 AND target = ?2 AND due <> 0 AND id || '.' || asked = ?3";
-            let done = match outcome {
-                Outcome::Told => tx.execute(
-                    &format!("DELETE FROM delivery {its}"),
-                    params![key, SESSION, claim],
-                ),
-                Outcome::NotSent => tx.execute(
-                    &format!("UPDATE delivery SET due = 0, why = '' {its}"),
-                    params![key, SESSION, claim],
-                ),
-                Outcome::Unsure => tx.execute(
-                    &format!("UPDATE delivery SET due = ?4, why = ?5 {its}"),
-                    params![key, SESSION, claim, UNSURE, why],
-                ),
-            };
-            Ok(done.map_err(failed)? > 0)
-        })
     }
 
     /// Makes what has not arrived due now and tried as if anew: of these
@@ -454,13 +493,13 @@ impl Store {
             if ids.is_empty() {
                 let its = "WHERE ask IN (SELECT id FROM ask WHERE desk = ?1) AND target <> ?2";
                 let its = format!("{change} {its}");
-                return tx.execute(&its, params![desk_id, SESSION]).map_err(failed);
+                return tx.execute(&its, params![desk_id, LINE]).map_err(failed);
             }
             let mut count = 0;
             for id in ids {
                 let (key, _) = read(tx, *desk_id, desk, id)?;
                 let its = format!("{change} WHERE ask = ?1 AND target <> ?2");
-                let done = tx.execute(&its, params![key, SESSION]);
+                let done = tx.execute(&its, params![key, LINE]);
                 count += done.map_err(failed)?;
             }
             Ok(count)

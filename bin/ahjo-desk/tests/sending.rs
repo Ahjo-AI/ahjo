@@ -265,70 +265,6 @@ fn a_drop_he_could_still_undo_goes_before_the_window_closes(cx: &mut gpui::TestA
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The window waits for the session to be told too, and stays to say it
-/// was not.
-#[gpui::test]
-fn the_window_closes_once_the_agent_is_told(cx: &mut gpui::TestAppContext) {
-    let dir = scratch("tell-close");
-    let asks = ["AH1", "AH2"].map(|id| {
-        let mut ask = picture_ask(id);
-        ask["session"] = "cc-lamps".into();
-        ask
-    });
-    let desk = FakeDesk::start(asks.to_vec());
-    let node = FakeNode::start(&["cc-lamps"], &[]);
-    let (app, cx) = open_told(&desk, &node, &dir, cx);
-    node.state.lock().unwrap().deaf = vec!["cc-lamps".into()];
-    app.update(cx, |a, cx| a.send(Verdict::LooksGood, cx));
-    assert!(!cx.simulate_close());
-    until(cx, "the failure", |cx| {
-        app.read_with(cx, |a, cx| {
-            let said = a.frame.read(cx).status_shown().map(|s| s.text.clone());
-            said.is_some_and(|said| said.contains("was not told"))
-        })
-    });
-    settle(cx);
-    assert_eq!(cx.windows().len(), 1);
-    node.state.lock().unwrap().deaf.clear();
-    app.update(cx, |a, cx| a.send(Verdict::LooksGood, cx));
-    assert!(!cx.simulate_close());
-    until(cx, "the window to close", |cx| cx.windows().is_empty());
-    assert_eq!(node.state.lock().unwrap().sent.len(), 1);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// He closes the window while his answer is on its way, and the session then
-/// asks something for hours: he hears that the desk has the answer, and that
-/// only the session is not told if he leaves now (ahjo-7wo3).
-#[gpui::test]
-fn what_he_leaves_without_is_said_as_it_is(cx: &mut gpui::TestAppContext) {
-    let dir = scratch("tell-close-waits");
-    let mut ask = picture_ask("AH1");
-    ask["session"] = "cc-lamps".into();
-    let desk = FakeDesk::start(vec![ask]);
-    let node = FakeNode::start(&["cc-lamps"], &[]);
-    node.state.lock().unwrap().asking = vec!["cc-lamps".into()];
-    let (app, cx) = open_told(&desk, &node, &dir, cx);
-    let said = |cx: &VisualTestContext| {
-        app.read_with(cx, |a, cx| {
-            let said = a.frame.read(cx).status_shown().map(|s| s.text.clone());
-            said.unwrap_or_default()
-        })
-    };
-    desk.hold(true);
-    app.update(cx, |a, cx| a.send(Verdict::LooksGood, cx));
-    assert!(!cx.simulate_close());
-    let words = said(cx);
-    assert!(words.starts_with("Finishing with your last"), "{words}");
-    desk.hold(false);
-    until(cx, "that the desk has it", |cx| {
-        said(cx).starts_with("The desk has your answers. Closing once")
-    });
-    assert_eq!(cx.windows().len(), 1);
-    assert!(cx.simulate_close(), "a second close leaves");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
 #[gpui::test]
 fn a_read_of_the_desk_cuts_no_throw_short(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![picture_ask("AH1")]);
@@ -441,11 +377,9 @@ fn the_last_failed_check_is_not_taken_for_the_one_he_started(cx: &mut gpui::Test
     let dir = scratch("done-held");
     let mut job = picture_ask("AH1");
     job["kind"] = "hands".into();
-    job["session"] = "cc-lamps".into();
     job["check"] = serde_json::json!({"ok": false, "summary": "no lamp in out/"});
     let desk = FakeDesk::start(vec![job]);
-    let node = FakeNode::start(&["cc-lamps"], &[]);
-    let (app, cx) = open_told(&desk, &node, &dir, cx);
+    let (app, cx) = open(&desk, &dir, cx);
     desk.hold(true);
     click(cx, "done");
     until(cx, "Done to be on its way", |_| !desk.came().is_empty());
@@ -480,10 +414,8 @@ fn the_last_failed_check_is_not_taken_for_the_one_he_started(cx: &mut gpui::Test
         let read = desk.read();
         app.update(cx, |a, cx| a.refresh_all(cx));
         until(cx, "the desk read again", |_| desk.read() > read);
-        until(cx, "the agent told", |_| !node.sent().is_empty());
     }
     settle(cx);
-    assert_eq!(node.sent().len(), 1);
     assert_eq!(failure(&app, cx), None);
     let _ = std::fs::remove_dir_all(dir);
 }

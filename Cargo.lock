@@ -507,6 +507,7 @@ dependencies = [
  "ahjo-desk-contract",
  "ahjo-desk-engine",
  "ahjo-node-kit",
+ "ahjo-terminals-contract",
  "anyhow",
  "axum",
  "base64 0.22.1",

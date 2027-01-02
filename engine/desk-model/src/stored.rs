@@ -43,10 +43,17 @@ pub struct StoredRefused {
     pub why: String,
 }
 
-/// Stored answers that one session is still to be told, to discuss them.
+/// An answer whose session was not told of it, which the user can have told.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Discussion {
-    pub id: i64,
-    /// The session's name.
+pub struct Untold {
+    /// The ask.
+    pub id: String,
+    /// The line that was not told: another answer has another.
+    pub line: i64,
+    /// The round that was answered.
+    pub round: i64,
+    /// The session that asked.
     pub session: String,
+    /// Why it was not, or may not have been.
+    pub why: String,
 }

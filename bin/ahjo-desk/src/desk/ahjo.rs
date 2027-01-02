@@ -19,7 +19,7 @@ use ahjo_desk_contract as wire;
 use ahjo_desk_contract::TypedCommand;
 use serde::{Deserialize, Serialize};
 
-use super::{DESK, Listed, Place, Stored, Unread, Untold, WorldGiven, json, same_place};
+use super::{DESK, Listed, Place, Running, Stored, Unread, WorldGiven, json, same_place};
 use crate::model::{self, Ask};
 
 /// The last changes seen of a desk.
@@ -182,17 +182,6 @@ impl<'a> At<'a> {
         })
     }
 
-    pub async fn tie(self, id: String, session: String) -> Result<Ask, Error> {
-        let taken = wire::AskTake {
-            desk: self.desk(),
-            ids: vec![id.clone()],
-            session,
-            tmux: None,
-        };
-        self.call(&taken).await?;
-        self.ask(id).await
-    }
-
     pub async fn answer(
         self,
         id: String,
@@ -277,62 +266,24 @@ impl<'a> At<'a> {
         Ok(self.now(self.call(&asked).await?))
     }
 
-    pub async fn ask(self, id: String) -> Result<Ask, Error> {
-        let desk = self.desk();
-        Ok(self.now(self.call(&wire::AskShow { desk, id }).await?))
-    }
-
-    /// The asks whose session is to be told of an answer, and the sessions to be told what he wants to discuss with them.
-    pub async fn untold(self) -> Result<(Vec<Untold>, Vec<wire::Discussion>), Error> {
+    pub async fn untold(self) -> Result<Vec<wire::Untold>, Error> {
         let asked = wire::UntoldList { desk: self.desk() };
-        let line = |it: wire::Untold| Untold {
-            id: it.id,
-            round: u32::try_from(it.round).unwrap_or_default(),
-            session: it.session,
-            tmux: it.tmux.map(tmux),
-            telling: it.telling,
-            why: it.why,
-            claim: it.claim,
-        };
-        let listed = self.call(&asked).await?;
-        let asks = listed.asks.into_iter().map(line).collect();
-        Ok((asks, listed.discussions))
+        Ok(self.call(&asked).await?.asks)
     }
 
-    /// The ask, when this app is the one to tell its session of the answer, and
-    /// the claim to end that with.
-    pub async fn take_telling(
-        self,
-        id: String,
-        round: u32,
-        again: Option<String>,
-    ) -> Result<Option<(Ask, String)>, Error> {
-        let asked = wire::UntoldTake {
-            desk: self.desk(),
-            id,
-            round: round.into(),
-            again,
-        };
-        let taken = self.call(&asked).await?;
-        Ok(taken.ask.map(|ask| (self.now(ask), taken.claim)))
+    pub async fn drop_untold(self, id: String, line: i64) -> Result<(), Error> {
+        let desk = self.desk();
+        (self.call(&wire::UntoldDrop { desk, id, line }).await).map(drop)
     }
 
-    /// Whether the claim still stood.
-    pub async fn end_telling(
-        self,
-        id: String,
-        claim: String,
-        outcome: wire::Outcome,
-        why: String,
-    ) -> Result<bool, Error> {
-        let asked = wire::UntoldEnd {
+    pub async fn tell(self, id: String, to: Running) -> Result<(), Error> {
+        let asked = wire::UntoldTell {
             desk: self.desk(),
             id,
-            claim,
-            outcome,
-            why,
+            session: to.name,
+            created: Some(to.created),
         };
-        self.call(&asked).await.map(|it| it.ended)
+        self.call(&asked).await.map(drop)
     }
 
     /// The changes last read.
@@ -449,28 +400,20 @@ pub async fn drop_stored(server: &str, asks: Vec<wire::StoredRef>) -> Result<(),
     call(server, &wire::StoredDrop { asks }).await.map(drop)
 }
 
-/// Shares the stored answers `asks` with `session`, which this app tells.
+/// Has the server tell the session `to` of the stored answers `asks`.
 pub async fn discuss(
     server: &str,
     asks: Vec<wire::StoredRef>,
-    session: &str,
-    note: &str,
-) -> Result<wire::StoredDiscussed, Error> {
+    to: Running,
+    note: String,
+) -> Result<(), Error> {
     let asked = wire::StoredDiscuss {
         asks,
-        session: session.to_owned(),
-        note: note.to_owned(),
-        tells: true,
+        session: to.name,
+        created: Some(to.created),
+        note,
     };
-    call(server, &asked).await
-}
-
-pub async fn take_discussion(server: &str, id: i64) -> Result<Option<String>, Error> {
-    Ok(call(server, &wire::DiscussionTake { id }).await?.text)
-}
-
-pub async fn drop_discussion(server: &str, id: i64) -> Result<(), Error> {
-    call(server, &wire::DiscussionDrop { id }).await.map(drop)
+    call(server, &asked).await.map(drop)
 }
 
 /// What he said, with the files that go with it.
@@ -933,18 +876,8 @@ mod tests {
         assert_eq!(read.via.as_deref(), Some("ChatGPT"));
     }
 
-    /// A server from before `again` forgets a telling as it gives it, and would
-    /// lose one that then fails: it has to refuse to (ahjo-5rhb).
     #[test]
-    fn an_older_server_refuses_to_give_a_telling() {
-        let asked = wire::UntoldTake {
-            desk: None,
-            id: "L1".into(),
-            round: 1,
-            again: None,
-        };
-        let sent = serde_json::to_value(&asked).unwrap();
-        assert!(sent.as_object().unwrap().contains_key("again"), "{sent}");
+    fn a_server_that_does_not_know_an_argument_is_older() {
         let said = "unknown arguments: again; accepted fields: desk, id, round";
         let e = of_older(Error::new("invalid_argument", said), "1.0.0");
         assert_eq!(e.code, super::super::OLDER);

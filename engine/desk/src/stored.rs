@@ -6,12 +6,12 @@
 use std::collections::BTreeSet;
 
 use ahjo_core::Error;
-use ahjo_desk_model::{Answer, Ask, Copied, Discussion, Mark, Stored, StoredRef, StoredRefused};
+use ahjo_desk_model::{Answer, Ask, Copied, Mark, Stored, StoredRef, StoredRefused};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::deliveries::queue_telling;
-use crate::draft::{TEXT, bad, check_session, text};
+use crate::deliveries::queue_line;
+use crate::draft::bad;
 use crate::feedback::{DraftAnswer, Seen, check_is_open};
 use crate::store::{Desk, Store, content, failed, now, read, send};
 
@@ -34,13 +34,13 @@ pub struct SentStored {
 /// Stored answers as one session is to be told them.
 #[derive(Debug)]
 pub struct Discussed {
-    pub session: String,
-    pub note: String,
     /// Each ask at the round that was answered, as if it had the answer.
     pub asks: Vec<Ask>,
+    rows: Vec<Row>,
 }
 
 /// A row of a stored answer.
+#[derive(Debug)]
 struct Row {
     id: i64,
     ask: i64,
@@ -142,8 +142,8 @@ impl Store {
     }
 
     /// Sends these stored answers, each to its own ask, as given in `via`.
-    /// One that cannot be sent stays stored, and the others go. A Desk app is
-    /// `to_tell` the sessions that asked, as it always is with a `via`.
+    /// One that cannot be sent stays stored, and the others go. The sessions
+    /// that asked are `to_tell`, as they always are with a `via`.
     pub fn send_stored(
         &self,
         asked: &[StoredRef],
@@ -178,7 +178,7 @@ impl Store {
                 let draft = held.draft(via.map(str::to_owned));
                 let ask = send(tx, *desk_id, desk, key, ask, draft, Some(held.marks))?;
                 if to_tell && via.is_none() {
-                    queue_telling(tx, key, &ask)?;
+                    queue_line(tx, key, &ask)?;
                 }
                 let bundle = match bundle {
                     Some(bundle) => bundle,
@@ -212,152 +212,39 @@ impl Store {
         Ok(())
     }
 
-    /// Shares copies of these stored answers with one session, which a Desk
-    /// app is to tell, or whoever asks when it `tells` the session itself:
-    /// only then is there something to tell here. They stay stored.
-    pub fn discuss(
-        &self,
-        asked: &[StoredRef],
-        session: &str,
-        note: &str,
-        tells: bool,
-    ) -> Result<(Discussion, Option<Discussed>), Error> {
-        check_session(Some(session), None)?;
-        text(note, "Note", TEXT)?;
+    /// These stored answers, to discuss with one session.
+    pub fn discussed(&self, asked: &[StoredRef]) -> Result<Discussed, Error> {
         if asked.is_empty() {
             return Err(bad("Choose at least one stored answer to discuss"));
         }
-        let (id, taken) = self.write(|tx| {
-            let bundle = new_bundle(tx, "discuss", note.trim(), Some(session))?;
-            for it in once(asked) {
-                let (desk_id, desk) = self.desk(&it.desk)?;
-                let (key, _) = read(tx, *desk_id, desk, &it.id)?;
-                match row_of(tx, key)? {
-                    Some(row) if row.id == it.change => share(tx, bundle, &row)?,
-                    Some(_) => {
-                        return Err(changed(format!(
-                            "The answer to {} was stored again elsewhere since you saw it",
-                            it.id
-                        )));
-                    }
-                    None => {
-                        return Err(changed(format!(
-                            "The answer to {} is no longer stored",
-                            it.id
-                        )));
-                    }
-                }
-            }
-            let taken = match tells {
-                true => self.take_up(tx, bundle)?,
-                false => None,
-            };
-            Ok((bundle, taken))
-        })?;
-        self.stored_changed();
-        let session = session.to_owned();
-        Ok((Discussion { id, session }, taken))
-    }
-
-    /// What sessions are still to be told of this desk's stored answers.
-    pub fn discussions(&self, desk: &str) -> Result<Vec<Discussion>, Error> {
-        let (desk_id, _) = self.desk(desk)?;
         let db = self.db();
-        let mut found = db
-            .prepare_cached(
-                "SELECT id, receiver FROM bundle WHERE purpose = 'discuss' AND sent_at IS NULL \
-                 AND id IN (SELECT bundle FROM bundle_round JOIN ask ON ask.id = ask \
-                 WHERE desk = ?1) ORDER BY id",
-            )
-            .map_err(failed)?;
-        let rows = found.query_map([desk_id], |row| {
-            Ok(Discussion {
-                id: row.get(0)?,
-                session: row.get(1)?,
-            })
-        });
-        rows.and_then(Iterator::collect).map_err(failed)
-    }
-
-    /// What to tell the session of a discussion, when whoever asks is the one
-    /// to tell it: the first who asks is, and nobody after. Each answer goes as
-    /// it is stored now, and one no longer stored is left out.
-    pub fn take_discussion(&self, id: i64) -> Result<Option<Discussed>, Error> {
-        let taken = self.write(|tx| self.take_up(tx, id))?;
-        self.stored_changed();
-        Ok(taken)
-    }
-
-    fn take_up(&self, tx: &Transaction, id: i64) -> Result<Option<Discussed>, Error> {
-        let its: Option<(String, String)> = tx
-            .query_row(
-                "UPDATE bundle SET sent_at = ?2 WHERE id = ?1 AND purpose = 'discuss' \
-                 AND sent_at IS NULL RETURNING receiver, note",
-                params![id, now()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(failed)?;
-        let Some((session, note)) = its else {
-            return Ok(None);
-        };
-        // Stored again since, its new words are what is shared.
-        tx.execute(
-            "UPDATE bundle_round SET (round, content) = \
-             (SELECT round, content FROM answer WHERE answer.ask = bundle_round.ask) \
-             WHERE bundle = ?1",
-            [id],
-        )
-        .map_err(failed)?;
-        let mut found = tx
-            .prepare(
-                "SELECT desk, number, bundle, ask, round, '', content FROM bundle_round \
-                 JOIN ask ON ask.id = ask WHERE bundle = ?1 ORDER BY bundle_round.rowid",
-            )
-            .map_err(failed)?;
-        let rows = found.query_map([id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                as_row(row, 2)?,
-            ))
-        });
-        let rows: Vec<(i64, i64, Row)> = rows.and_then(Iterator::collect).map_err(failed)?;
-        let mut asks = Vec::new();
-        for (desk, number, row) in rows {
-            let Some((desk_id, desk)) = self.desk_of(desk) else {
-                continue;
+        let (mut asks, mut rows) = (Vec::new(), Vec::new());
+        for it in once(asked) {
+            let (desk_id, desk) = self.desk(&it.desk)?;
+            let (key, ask) = read(&db, *desk_id, desk, &it.id)?;
+            let Some(row) = row_of(&db, key)? else {
+                let why = format!("The answer to {} is no longer stored", it.id);
+                return Err(changed(why));
             };
-            let id = format!("{}{number}", desk.prefix);
-            let (_, ask) = read(tx, desk_id, desk, &id)?;
-            asks.extend(as_answered(ask, &row, row.held(&id)?));
+            if row.id != it.change {
+                return Err(changed(format!(
+                    "The answer to {} was stored again elsewhere since you saw it",
+                    it.id
+                )));
+            }
+            asks.extend(as_answered(ask, &row, row.held(&it.id)?));
+            rows.push(row);
         }
-        Ok(Some(Discussed {
-            session,
-            note,
-            asks,
-        }))
+        Ok(Discussed { asks, rows })
     }
 
-    /// Its session could not be told: nothing was shared.
-    pub fn drop_discussion(&self, id: i64) -> Result<(), Error> {
+    /// Keeps that `session` was told of them, with this `note`. They stay
+    /// stored.
+    pub fn discussed_with(&self, it: &Discussed, session: &str, note: &str) -> Result<(), Error> {
         self.write(|tx| {
-            let its = "(SELECT id FROM bundle WHERE id = ?1 AND purpose = 'discuss')";
-            tx.execute(
-                &format!("DELETE FROM bundle_round WHERE bundle IN {its}"),
-                [id],
-            )
-            .and_then(|_| {
-                tx.execute(
-                    "DELETE FROM bundle WHERE id = ?1 AND purpose = 'discuss'",
-                    [id],
-                )
-            })
-            .map(drop)
-            .map_err(failed)
-        })?;
-        self.stored_changed();
-        Ok(())
+            let bundle = new_bundle(tx, "discuss", note, Some(session))?;
+            it.rows.iter().try_for_each(|row| share(tx, bundle, row))
+        })
     }
 }
 
@@ -372,29 +259,10 @@ pub(crate) fn check_seen(tx: &Transaction, ask: i64, id: &str, seen: Seen) -> Re
     }
 }
 
-/// Drops the stored answer to an ask, also from what a session is still to be
-/// told; whether there was one.
+/// Drops the stored answer to an ask; whether there was one.
 pub(crate) fn forget(tx: &Transaction, ask: i64) -> Result<bool, Error> {
     let gone = tx.execute("DELETE FROM answer WHERE ask = ?1", [ask]);
-    let gone = gone.map_err(failed)? > 0;
-    let untold = "purpose = 'discuss' AND sent_at IS NULL";
-    tx.execute(
-        &format!(
-            "DELETE FROM bundle_round WHERE ask = ?1 AND bundle IN \
-             (SELECT id FROM bundle WHERE {untold})"
-        ),
-        [ask],
-    )
-    .and_then(|_| {
-        tx.execute(
-            &format!(
-                "DELETE FROM bundle WHERE {untold} AND id NOT IN (SELECT bundle FROM bundle_round)"
-            ),
-            [],
-        )
-    })
-    .map_err(failed)?;
-    Ok(gone)
+    Ok(gone.map_err(failed)? > 0)
 }
 
 /// The files that came with stored answers and with those that were shared,
@@ -505,10 +373,9 @@ fn new_bundle(
     receiver: Option<&str>,
 ) -> Result<i64, Error> {
     let at = now();
-    let sent_at = receiver.is_none().then_some(&at);
     tx.execute(
-        "INSERT INTO bundle (purpose, note, receiver, at, sent_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![purpose, note, receiver, at, sent_at],
+        "INSERT INTO bundle (purpose, note, receiver, at, sent_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![purpose, note, receiver, at],
     )
     .map_err(failed)?;
     Ok(tx.last_insert_rowid())

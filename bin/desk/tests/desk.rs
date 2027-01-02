@@ -1318,7 +1318,7 @@ fn an_agent_reads_its_inbox_replies_and_takes_over() {
     let (out, _, code) = in_session("lamps-lead-2", &["take", "Q1", "Q2"]);
     let tied = |id| {
         format!(
-            "{id} is tied to tmux session lamps-lead-2: the Desk app tells it when Robin answers.\n"
+            "{id} is tied to tmux session lamps-lead-2: the Desk tells it when Robin answers.\n"
         )
     };
     assert_eq!((out, code), (tied("Q1") + &tied("Q2"), 0));

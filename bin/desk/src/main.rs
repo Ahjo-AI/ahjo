@@ -484,7 +484,7 @@ async fn ask(args: Args) -> Result<(), Failed> {
             None => "by name only".into(),
         };
         words.push_str(&format!(
-            "\nTied to tmux session {session} ({how}): the Desk app tells it when {} answers.",
+            "\nTied to tmux session {session} ({how}): the Desk tells it when {} answers.",
             server.user
         ));
     }
@@ -994,9 +994,25 @@ async fn take(args: Args) -> Result<(), Failed> {
         tmux,
     };
     let taken = server.call(&request).await?;
-    let told = format!("the Desk app tells it when {} answers.", server.user);
+    let user = &server.user;
+    let told = |ask: &AskLine| match ask.status {
+        Status::Answered if taken.told_twice.contains(&ask.id) => format!(
+            "{user} has answered, and the Desk tells it now. The other session may hear it too."
+        ),
+        Status::Answered if taken.told.contains(&ask.id) => {
+            format!("{user} has answered, and the Desk tells it now.")
+        }
+        Status::Answered => format!("{user} has answered: desk show {} says what.", ask.id),
+        _ => format!("the Desk tells it when {user} answers."),
+    };
     let words: Vec<String> = (taken.asks.iter())
-        .map(|ask| format!("{} is tied to tmux session {session}: {told}", ask.id))
+        .map(|ask| {
+            format!(
+                "{} is tied to tmux session {session}: {}",
+                ask.id,
+                told(ask)
+            )
+        })
         .collect();
     print(&args, &taken.asks, words.join("\n"))
 }

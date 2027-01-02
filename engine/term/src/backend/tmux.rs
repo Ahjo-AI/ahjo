@@ -285,7 +285,7 @@ impl Backend for Socket {
             ];
             let undo = ["if-shell", "-F", "-t", session, &is_that, &undo];
             if self.finish(&args, &undo).await?.trim() == "another-session" {
-                bail!("{}", super::NOT_THAT_SESSION);
+                bail!(super::NoSession(super::NOT_THAT_SESSION.into()));
             }
             Ok(())
         })

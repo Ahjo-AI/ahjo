@@ -40,16 +40,6 @@ pub struct State {
     pub read: usize,
     /// What a media id serves instead of the plain picture.
     pub files: std::collections::HashMap<String, Vec<u8>>,
-    /// The asks whose session an app is to tell, and how far that is.
-    tellings: std::collections::BTreeMap<String, Telling>,
-}
-
-#[derive(Default)]
-struct Telling {
-    /// `free`, or what became of the last try.
-    is: String,
-    why: String,
-    tries: usize,
 }
 
 /// A server and its desks, by key.
@@ -331,57 +321,14 @@ fn call(command: &str, mut asked: Value, host: &Host) -> Result<Value, Refused> 
             return Ok(json!({"change": 1, "stored": 0, "started": "once", "page": ""}));
         }
         "ask_show" => {}
-        "untold_list" => {
-            let s = desk.lock().unwrap();
-            let is_answered = |ask: &&Value| ask["status"] != "open";
-            let line = |ask: &Value| {
-                let telling = s.tellings.get(ask["id"].as_str()?)?;
-                Some(json!({
-                    "id": ask["id"], "round": ask["round"], "session": ask["session"],
-                    "tmux": whole(ask)["tmux"], "telling": telling.is, "why": telling.why,
-                    "claim": format!("try {}", telling.tries),
-                }))
-            };
-            let asks: Vec<Value> = s.asks.iter().filter(is_answered).filter_map(line).collect();
-            return Ok(json!({"asks": asks}));
-        }
-        "untold_take" => {
-            let mut s = desk.lock().unwrap();
-            let ask = s.asks.iter().find(|ask| ask["id"] == *id).map(whole);
-            let its = s.tellings.get_mut(&id).filter(|its| {
-                let again = asked["again"] == format!("try {}", its.tries);
-                its.is == "free" || (its.is == "unsure" && again)
-            });
-            let Some(its) = its else {
-                return Ok(json!({}));
-            };
-            its.is = "held".into();
-            its.tries += 1;
-            return Ok(json!({"ask": ask, "claim": format!("try {}", its.tries)}));
-        }
-        "untold_end" => {
-            let mut s = desk.lock().unwrap();
-            let Some(its) = s.tellings.get_mut(&id) else {
-                return Ok(json!({"ended": false}));
-            };
-            match asked["outcome"].as_str() {
-                Some("told") => drop(s.tellings.remove(&id)),
-                Some("unsure") => {
-                    its.is = "unsure".into();
-                    its.why = asked["why"].as_str().unwrap_or_default().into();
-                }
-                _ => its.is = "free".into(),
-            }
-            return Ok(json!({"ended": true}));
-        }
-        "ask_answer" | "ask_done" | "ask_end" | "ask_take" => {
-            let ids = asked["ids"][0].as_str().unwrap_or(&id).to_owned();
+        "untold_list" => return Ok(json!({"asks": []})),
+        "ask_answer" | "ask_done" | "ask_end" => {
             let said = asked.as_object_mut().unwrap();
-            for name in ["desk", "id", "ids"] {
+            for name in ["desk", "id"] {
                 said.remove(name);
             }
-            comes(&desk, format!("{command} {ids}"), asked.clone())?;
-            return write(&mut desk.lock().unwrap(), command, &ids, &asked);
+            comes(&desk, format!("{command} {id}"), asked.clone())?;
+            return write(&mut desk.lock().unwrap(), command, &id, &asked);
         }
         _ => return Err(("unknown_command", "the stand-in has no such command")),
     }
@@ -394,13 +341,6 @@ fn call(command: &str, mut asked: Value, host: &Host) -> Result<Value, Refused> 
 fn write(s: &mut State, command: &str, id: &str, said: &Value) -> Result<Value, Refused> {
     let ask = s.asks.iter_mut().find(|ask| ask["id"] == id);
     let ask = ask.ok_or(("unknown_ask", "Unknown ask"))?;
-    if said["to_tell"] == true && ask["session"].as_str().is_some_and(|it| !it.is_empty()) {
-        let free = Telling {
-            is: "free".into(),
-            ..Default::default()
-        };
-        s.tellings.insert(id.to_owned(), free);
-    }
     match command {
         "ask_answer" => {
             if said["marks"].is_array() {
@@ -414,22 +354,17 @@ fn write(s: &mut State, command: &str, id: &str, said: &Value) -> Result<Value, 
         // Its check starts; a test says how it comes out.
         "ask_done" => ask["check"] = json!({"running": true}),
         // Dropped, unanswered, his words kept (desk-whq).
-        "ask_end" => {
+        _ => {
             ask["status"] = json!("dropped");
             ask["dropped"] = json!({
                 "at": "2026-12-14T10:00:00+00:00",
                 "comment": said["comment"].as_str().unwrap_or(""),
             });
         }
-        // The desk keeps the tie by name (desk-enl).
-        _ => ask["session"] = said["session"].clone(),
     }
     let revision = ask["revision"].as_u64().unwrap_or(1) + 1;
     ask["revision"] = json!(revision);
-    match command {
-        "ask_take" => Ok(json!({"asks": []})),
-        _ => Ok(whole(ask)),
-    }
+    Ok(whole(ask))
 }
 
 /// Gives what `it` lacks its value of `empty`.
@@ -623,8 +558,8 @@ pub fn open_quiet<'a>(
     open_with(desks, None, dir, false, cx)
 }
 
-/// The Desk on `desk`, telling sessions through `node`, as it does when
-/// he answers.
+/// The Desk on `desk`, with the sessions of `node`, which its desk tells
+/// when he answers.
 pub fn open_told<'a>(
     desk: &FakeDesk,
     node: &FakeNode,
@@ -634,7 +569,7 @@ pub fn open_told<'a>(
     open_with(&[("Test", desk)], Some(node), dir, true, cx)
 }
 
-/// The Desk on `desks`, telling sessions through `node` if there is one.
+/// The Desk on `desks`, with the sessions of `node` if there is one.
 pub fn open_with<'a>(
     desks: &[(&str, &FakeDesk)],
     node: Option<&FakeNode>,
@@ -664,7 +599,6 @@ pub fn open_at<'a>(
     config.tell_session = node.is_some();
     // Named as on landmass, whose words the tests read (ahjo-lo6p.2).
     config.user = "WisQi".into();
-    config.desk_command = "desk".into();
     if let Some(node) = node {
         config.node = node.url.clone();
     }
@@ -737,67 +671,12 @@ pub fn wheel(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, lines: f
 /// What the fake node was asked to do.
 #[derive(Default)]
 pub struct NodeState {
-    /// The sessions running: a send to another fails as the node's does.
+    /// The sessions running.
     pub live: Vec<String>,
-    /// Its projects: path, name and prefix.
-    pub projects: Vec<(String, String, String)>,
-    /// Sessions where he has something half written: no Enter goes in with a
-    /// text, as the node has it.
-    pub drafted: Vec<String>,
-    /// The sends that pressed no Enter, and those that were only that.
-    pub pasted: Vec<String>,
-    pub entered: Vec<String>,
-    /// Sessions listed whose sends fail all the same.
-    pub deaf: Vec<String>,
-    /// How often its sessions were listed, and whether a list is kept waiting.
+    /// How often they were listed.
     pub lists: usize,
-    pub holds_lists: bool,
-    /// How many of the next lists fail.
-    pub fails_lists: usize,
-    /// Its projects cannot be read.
-    pub fails_projects: bool,
-    /// It cannot list one of its tmux servers, alice's.
-    pub is_partial: bool,
-    /// The sessions on alice's server: they stay in the list, and take
-    /// nothing, while that cannot be listed.
-    pub on_alice: Vec<String>,
-    /// Sessions that ask the user something: a send to one is refused.
-    pub asking: Vec<String>,
-    /// How many sends were refused for that.
-    pub refused: usize,
-    /// Its list has not seen yet that they ask.
-    pub hides_asking: bool,
-    /// Sessions whose agent has quit: what is sent to one its shell runs.
+    /// Sessions whose agent has quit.
     pub shells: Vec<String>,
-    /// Its list has not seen yet that they have quit.
-    pub hides_shells: bool,
-    /// Agents that quit once a note is typed, before its Enter, and when one
-    /// did: the list sees it a second later.
-    pub quits_at_enter: Vec<String>,
-    pub quit_at: Option<std::time::Instant>,
-    /// Its tmux server was started anew: other sessions have the ids now.
-    pub is_anew: bool,
-    /// It is older than `agent_only`, and refuses a send that has it.
-    pub is_old: bool,
-    /// It has not read yet what its sessions run, as just after its start.
-    pub is_unread: bool,
-    /// It takes a send and its answer is lost.
-    pub loses_answers: bool,
-    /// How many of the next sends it takes and loses the answers of.
-    pub loses_next: usize,
-    /// It answers no send until this is over, and how many wait.
-    pub holds_sends: bool,
-    pub sending: usize,
-    /// How many of the next launches fail.
-    pub fails_launches: usize,
-    /// The keys of the sends it took: a repeat of one it does not type again.
-    pub keys: Vec<Value>,
-    /// Every send: the session's name and the text.
-    pub sent: Vec<(String, String)>,
-    /// Every launch's arguments.
-    pub launched: Vec<Value>,
-    /// The launcher's agents, in its order.
-    pub harnesses: Vec<String>,
     /// Projects paused or retired in the register: path and status. The
     /// list names them only when asked for the retired too, as the
     /// node's does for a retired one.
@@ -819,16 +698,11 @@ pub struct FakeNode {
 }
 
 impl FakeNode {
-    pub fn start(live: &[&str], projects: &[(&str, &str, &str)]) -> Self {
+    pub fn start(live: &[&str]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let url = format!("http://{}", listener.local_addr().expect("its address"));
         let state = Arc::new(Mutex::new(NodeState {
             live: live.iter().map(|s| s.to_string()).collect(),
-            projects: projects
-                .iter()
-                .map(|(p, n, x)| (p.to_string(), n.to_string(), x.to_string()))
-                .collect(),
-            harnesses: vec!["claude-code".into(), "codex".into()],
             ..Default::default()
         }));
         let shared = state.clone();
@@ -842,15 +716,6 @@ impl FakeNode {
                     };
                     let call: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                     let reply = node_call(&call["params"], &state);
-                    let is_send = call["params"]["name"] == "session_send";
-                    if is_send {
-                        let mut state = state.lock().unwrap();
-                        let is_next = state.loses_next > 0;
-                        state.loses_next -= usize::from(is_next);
-                        if is_next || state.loses_answers {
-                            return;
-                        }
-                    }
                     let bytes = json!({"jsonrpc": "2.0", "id": 1, "result": reply}).to_string();
                     let _ = write!(
                         stream,
@@ -861,14 +726,6 @@ impl FakeNode {
             }
         });
         Self { url, state }
-    }
-
-    pub fn sent(&self) -> Vec<(String, String)> {
-        self.state.lock().unwrap().sent.clone()
-    }
-
-    pub fn launched(&self) -> Vec<Value> {
-        self.state.lock().unwrap().launched.clone()
     }
 }
 
@@ -894,19 +751,6 @@ fn read_body(stream: &std::net::TcpStream) -> Option<Vec<u8>> {
 
 /// A tool's result as the node's MCP gives it.
 fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
-    if params["name"] == "session_list" {
-        state.lock().unwrap().lists += 1;
-        while state.lock().unwrap().holds_lists {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-    if params["name"] == "session_send" {
-        state.lock().unwrap().sending += 1;
-        while state.lock().unwrap().holds_sends {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        state.lock().unwrap().sending -= 1;
-    }
     let mut s = state.lock().unwrap();
     let args = &params["arguments"];
     let done = |value: Value| json!({"content": [{"type": "text", "text": value.to_string()}], "isError": false, "structuredContent": value});
@@ -915,96 +759,18 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
         json!({"content": [{"type": "text", "text": text}], "isError": true})
     };
     match params["name"].as_str().unwrap_or("") {
-        "session_send" => {
-            // By its id or its name, as the node takes it.
-            let asked = args["session"].as_str().unwrap_or("");
-            let by_id = asked
-                .strip_prefix('$')
-                .and_then(|n| n.parse::<usize>().ok());
-            let named = by_id.and_then(|n| s.live.get(n).cloned());
-            let session = named.unwrap_or_else(|| asked.to_string());
-            if !s.live.contains(&session) {
-                return failed("session_failed", format!("no session named {session}"));
-            }
-            if s.is_old && args.get("agent_only").is_some() {
-                let words = "unknown arguments: agent_only; accepted fields: session, text, pane, enter, issue";
-                return failed("invalid_argument", words.into());
-            }
-            if args["agent_only"] == true && s.shells.contains(&session) {
-                return failed("no_agent", "no agent runs in the pane now".into());
-            }
-            if s.quits_at_enter.contains(&session) {
-                s.quit_at = Some(std::time::Instant::now());
-                return failed("not_submitted", "the text is in the pane, unsent".into());
-            }
-            if s.asking.contains(&session) {
-                s.refused += 1;
-                return failed("pane_input_blocked", "the pane asks something".into());
-            }
-            if s.is_partial && s.on_alice.contains(&session) {
-                return failed("session_failed", "alice's server does not answer".into());
-            }
-            if s.deaf.contains(&session) {
-                return failed("session_failed", format!("{session} did not take the text"));
-            }
-            let (words, enters) = (args["text"].as_str().unwrap_or(""), args["enter"] != false);
-            if enters && words.is_empty() {
-                assert_eq!(params["_meta"]["ahjo/by-user"], true, "only his own press");
-                s.entered.push(session);
-                return done(json!({"sent": true}));
-            }
-            if enters && s.drafted.contains(&session) {
-                let why = "nothing was sent: the user has a half-written message in the composer";
-                return failed("pane_input_blocked", why.into());
-            }
-            if !enters {
-                s.pasted.push(session.clone());
-            }
-            let key = &args["idempotency_key"];
-            if s.keys.contains(key) {
-                return done(json!({"sent": true}));
-            }
-            s.keys.extend((!key.is_null()).then(|| key.clone()));
-            s.sent
-                .push((session, args["text"].as_str().unwrap_or("").to_string()));
-            done(json!({"sent": true}))
-        }
-        "session_list" if s.fails_lists > 0 => {
-            s.fails_lists -= 1;
-            failed("failed", "no list now".into())
-        }
         "session_list" => {
+            s.lists += 1;
             let listed = |(i, name): (usize, &String)| {
-                let is_seen = s.asking.contains(name) && !s.hides_asking;
-                let has_quit =
-                    (s.quit_at).is_some_and(|at| at.elapsed() > std::time::Duration::from_secs(1));
-                let is_shell = s.is_unread
-                    || (s.shells.contains(name) && !s.hides_shells)
-                    || (s.quits_at_enter.contains(name) && has_quit);
-                let mut session = json!({"id": format!("${i}"), "name": name,
-                    "created": if s.is_anew { 8 } else { 7 },
-                    "harness": if is_shell { "none" } else { "claude-code" },
-                    "state": if is_seen { "needs-input" } else { "idle" }});
-                if s.is_unread {
-                    session["created"] = Value::Null;
-                }
-                if s.on_alice.contains(name) {
-                    session["user"] = json!("alice");
-                }
-                session
+                let is_shell = s.shells.contains(name);
+                json!({"id": format!("${i}"), "name": name, "created": 7, "state": "idle",
+                    "harness": if is_shell { "none" } else { "claude-code" }})
             };
             let sessions: Vec<Value> = s.live.iter().enumerate().map(listed).collect();
-            let unlisted = match s.is_partial {
-                true => vec![json!({"user": "alice", "why": "no answer"})],
-                false => vec![],
-            };
-            done(json!({"node": "test", "sessions": sessions, "unlisted": unlisted}))
+            done(json!({"node": "test", "sessions": sessions, "unlisted": []}))
         }
-        "project_list" if s.fails_projects => failed("failed", "no projects now".into()),
         "project_list" => {
-            let mut projects: Vec<Value> = (s.projects.iter())
-                .map(|(p, n, x)| json!({"path": p, "name": n, "prefix": x, "git": true}))
-                .collect();
+            let mut projects: Vec<Value> = vec![];
             for (path, status) in &s.statuses {
                 if status != "retired" || args["retired"] == true {
                     projects
@@ -1012,24 +778,6 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
                 }
             }
             done(json!({ "projects": projects }))
-        }
-        "launcher_list" => done(
-            json!({"harnesses": s.harnesses.iter().map(|h| json!({"id": h, "command": h, "flags": ""})).collect::<Vec<_>>()}),
-        ),
-        "session_launch" if s.fails_launches > 0 => {
-            s.fails_launches -= 1;
-            failed("session_failed", "tmux started nothing".into())
-        }
-        "session_launch" => {
-            // A repeat of the same key gets the first launch, as the node's does.
-            let key = &args["idempotency_key"];
-            if let Some(first) = s.launched.iter().position(|l| &l["idempotency_key"] == key) {
-                return done(json!({"name": format!("fresh-{first}")}));
-            }
-            let name = format!("fresh-{}", s.launched.len());
-            s.launched.push(args.clone());
-            s.live.push(name.clone());
-            done(json!({"node": "test", "session": name, "name": name, "folder": args["folder"]}))
         }
         "issue_end_work" => {
             let check = args["check"] == true;

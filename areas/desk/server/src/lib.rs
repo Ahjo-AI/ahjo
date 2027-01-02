@@ -81,6 +81,7 @@ mod paintings;
 mod pictures;
 mod settings;
 mod stored;
+mod telling;
 mod wire;
 mod work;
 
@@ -97,11 +98,11 @@ use ahjo_desk_contract::{
     DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged,
     DeskFind, DeskFound, DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed,
     InboxMarkSeen, InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite,
-    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, UntoldEnd, UntoldEnded, UntoldList,
-    UntoldListed, UntoldTake, UntoldTaken, Verdict, WorkShow,
+    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, UntoldDrop, UntoldDropped,
+    UntoldList, UntoldListed, Verdict, WorkShow,
 };
 pub use ahjo_desk_engine::{Backed, Lack, hash};
-use ahjo_desk_engine::{DraftAnswer, Store};
+use ahjo_desk_engine::{DraftAnswer, Retold, Store};
 use ahjo_node_kit::{AgentTools, Area, BoxFuture, Built, Command, Effect, Listing, Setup};
 use axum::Router;
 use axum::http::StatusCode;
@@ -232,6 +233,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     tasks.spawn(deliveries.clone().keep_delivering(Target::Bead));
     tasks.spawn(deliveries.clone().keep_delivering(Target::Brain));
     tasks.spawn(deliveries.clone().keep_saying_answered());
+    tasks.spawn(telling::keep_telling(store.clone()));
     Built::now(Desk {
         store,
         media,
@@ -343,40 +345,32 @@ impl Area for Desk {
                 }
             }),
             self.command(Effect::Writes, |store, desk, asked: AskTake| {
-                let asks = store.take(desk, &asked.ids, &asked.session, asked.tmux)?;
+                let taken = store.take(desk, &asked.ids, &asked.session, asked.tmux)?;
+                let those = |is: fn(&Retold) -> bool| {
+                    let its = taken.iter().filter(|(_, retold)| is(retold));
+                    its.map(|(ask, _)| ask.id.clone()).collect()
+                };
                 Ok(AsksTaken {
-                    asks: asks.iter().map(Ask::line).collect(),
+                    told: those(|it| *it != Retold::No),
+                    told_twice: those(|it| *it == Retold::Both),
+                    asks: taken.iter().map(|(ask, _)| ask.line()).collect(),
                 })
             }),
             self.command(Effect::Reads, |store, desk, _: UntoldList| {
-                let untold = store.untold(desk, deliver::now())?;
-                let asks = untold.into_iter().map(wire::untold).collect();
-                let discussions = store.discussions(desk)?;
-                Ok(UntoldListed { asks, discussions })
+                let asks = store.untold(desk)?;
+                Ok(UntoldListed { asks })
             }),
-            self.command(Effect::Writes, |store, desk, asked: UntoldTake| {
-                let (id, now) = (&asked.id, deliver::now());
-                let again = asked.again.as_deref();
-                let taken = store.take_telling(desk, id, asked.round, again, now)?;
-                let (ask, claim) = taken.unzip();
-                Ok(UntoldTaken {
-                    ask,
-                    claim: claim.unwrap_or_default(),
-                })
-            }),
-            self.command(Effect::Writes, |store, desk, asked: UntoldEnd| {
-                let outcome = wire::outcome(asked.outcome);
-                let ended =
-                    store.end_telling(desk, &asked.id, &asked.claim, outcome, &asked.why)?;
-                Ok(UntoldEnded { ended })
-            }),
+            self.tell_untold(),
+            self.command(Effect::Writes, |store, desk, asked: UntoldDrop| {
+                store.drop_untold(desk, &asked.id, asked.line)?;
+                Ok(UntoldDropped {})
+            })
+            .for_apps(),
             self.store_answer(),
             self.stored(),
             self.send_stored(),
             self.drop_stored(),
             self.discuss(),
-            self.take_discussion(),
-            self.drop_discussion(),
             self.command(Effect::Reads, |store, desk, asked: InboxList| {
                 let (asks, upto) = store.inbox(desk, &asked.reader)?;
                 Ok(InboxListed {

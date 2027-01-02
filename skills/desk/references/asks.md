@@ -69,18 +69,18 @@ in `--json`). The desk keeps its own copy of each. Only pictures display inline.
 An ask posted from a tmux session records that session's name (`session`;
 `--session NAME` or `DESK_SESSION` names another) and, from inside tmux, where
 it lives (`tmux`: socket, session id, creation time, pane). `desk ask` prints
-the session it tied the ask to. When the user sends an answer from the native Desk
-app, it types a one-line note into that session through Ahjo Swarm, so you
-need not poll; `desk wait` works as before. The desk keeps the
-name the session was asked under; the app finds the session by `tmux` (by
+the session it tied the ask to. Once the user's answer is saved, the Desk types
+a one-line note into that session through Ahjo Swarm, if its agent still runs, so you
+need not poll; `desk wait` works as before. It types the note once: if that fails the
+user is told, so read the desk when you come back to work. The desk keeps the
+name the session was asked under and finds the session by `tmux` (by
 name when the ask has none), so a renamed session still hears, and another that a restarted tmux server gave its
 id to does not.
 
 A session that takes over asks from one that is gone (after a restart, or
 when an ended session's ask is answered) runs `desk take Q184 Q185`: each ask
 is tied to the session `take` runs in, so the note on the user's answer comes there.
-`--session NAME` ties them to another session by name. The Desk app does the
-same when it starts a fresh session for an answer.
+`--session NAME` ties them to another session by name.
 
 `desk reply` records the tmux session it runs in (`session` on the comment) and
 names the reply after it, else `agent`; `--author NAME` gives another name, shown

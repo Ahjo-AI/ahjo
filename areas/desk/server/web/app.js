@@ -16,14 +16,31 @@ const ORDER = {grill: 0, decide: 1, look: 2, do: 3, hands: 4, completion: 5};
 // asks: the list, a short line each; ask: the open one, whole; files: what goes with each answer.
 const state = {asks: [], change: 0, ask: null, files: new Map(), id: null, round: 1, archive: false, work: false, selected: null, marks: [], dirty: false, saving: null, pending: null, changing: false, stale: false, base: '[]',
   // stored: the answers kept on the desk and not sent, by ask; ticked: those chosen among them; clean: the open ask as nothing was written on it here.
-  untold: new Map(), stored: new Map(), storedChange: -1, ticked: new Set(), clean: '',
+  untold: null, stored: new Map(), storedChange: -1, ticked: new Set(), clean: '',
   // from: the stored answer the open one was begun on, by its change; closing, dropping: the notices closed and the stored answers dropped here that the desk has not heard of; posting: how many of those are on their way.
   from: 0, closing: new Set(), dropping: new Map(), posting: 0};
 let noticeTimer, viewer = null;
 
-function notify(message, persistent = false) {
+// The line that was not told and that the notice is about now, or 'any' when it says how many are left.
+let untoldSaid = null;
+// What can be done about it stands below as buttons, with one to close it. Each has the notice until it says
+// something else, in the same width: a second click never falls on what is behind or on another button.
+function notify(message, persistent = false, offers = null) {
   const n = $('#notice');
   n.textContent = message;
+  untoldSaid = null;
+  n.classList.toggle('offers', !!offers);
+  if (offers?.length) {
+    const row = document.createElement('div');
+    for (const [label, run] of [...offers, ['Not now', () => n.hidden = true]]) {
+      const button = document.createElement('button');
+      button.className = 'link';
+      button.textContent = label;
+      button.onclick = run;
+      row.append(button);
+    }
+    n.append(row);
+  }
   n.hidden = false;
   clearTimeout(noticeTimer);
   if (!persistent) noticeTimer = setTimeout(() => n.hidden = true, 3500);
@@ -142,33 +159,71 @@ function renderInbox() {
 
 // ---- Stored answers: kept on the desk, and nobody told until they are sent or discussed ----
 async function readUntold() {
-  const {asks} = await call('untold_list');
+  const {asks} = await call('untold_list'), before = state.untold;
   state.untold = new Map(asks.map(it => [it.id, it]));
+  // The last is said, with how many more there are: one notice takes the place of another.
+  const it = asks.findLast(it => before?.get(it.id)?.round !== it.round);
+  if (it) sayUntold(it);
+  else if (untoldSaid && !asks.some(it => untoldSaid === 'any' || it.line === untoldSaid)) $('#notice').hidden = true;
   renderUntold();
 }
-// An answer whose session has not heard says so. The page cannot see what runs, so it offers the sessions
-// that asked here; a Desk app tells the one chosen.
-let untoldShown = '';
+function sayUntold(it) {
+  const more = state.untold.size - 1;
+  notify(`Your answer to ${it.id} is saved, but ${it.session} was not told: ${it.why}${more > 0 ? `. ${more} more under Answered` : ''}`, true, [
+    ['Send to a session…', () => { $('#notice').hidden = true; tab('archive'); openAsk(it.id); }],
+    ['No need to send', () => dropUntold(it)],
+  ]);
+  untoldSaid = it.line;
+}
+// What became of one that was dealt with. The next shows only when asked for: a second click would deal with it
+// unread.
+function sayDealtWith(done) {
+  const left = state.untold.size;
+  if (!left) return notify(done, false, []);
+  notify(`${done} ${left === 1 ? '1 more was' : `${left} more were`} not told.`, true, [
+    ['Show next', () => { const next = [...state.untold.values()].at(-1); if (next) sayUntold(next); }],
+  ]);
+  untoldSaid = 'any';
+}
+async function dropUntold(it) {
+  // What is said of it stays until this is answered.
+  untoldSaid = null;
+  try { await call('untold_drop', {id: it.id, line: it.line}); } catch (e) { return notify(`It still waits: ${e.message}`, true); }
+  await readUntold();
+  sayDealtWith(`Your answer to ${it.id} stays saved and is not sent.`);
+}
+// An answer whose session was not told says so, and offers the sessions that asked here: the page cannot see
+// what runs.
+let untoldShown = '', isTelling = false;
 async function renderUntold(drawn = false) {
-  const a = current(), box = $('#untold'), it = a && a.status !== 'open' && state.untold.get(a.id);
+  const a = current(), box = $('#untold'), it = a && a.status !== 'open' && state.untold?.get(a.id);
   if (!a || !box) return;
   const is = it && it.round === (a.round || 1) ? it : null, shown = JSON.stringify([a.id, is]);
-  if (!drawn && shown === untoldShown) return;
+  if (!drawn && (isTelling || shown === untoldShown)) return;
   untoldShown = shown;
-  box.innerHTML = is ? `<div class="stored-on"><b>${esc(is.session)} ${is.telling === 'unsure' ? 'may not have been told of your answer' : 'has not been told of your answer yet'}</b><p>${is.telling === 'unsure' ? 'The Desk app asks you there whether to tell it again.' : 'The Desk app tells it once it runs, or the session you choose here.'}</p></div>` : '';
-  if (!is || is.telling) return;
+  box.innerHTML = is ? `<div class="stored-on"><b>${esc(is.session)} was not told of your answer</b><p>${esc(is.why)}</p><button class="link">No need to send</button></div>` : '';
+  if (!is) return;
+  const nobody = () => { $('.link', box).onclick = () => dropUntold(is); };
+  nobody();
   let askers;
   try { ({askers} = await call('stored_list', {askers: true})); } catch { return; }
   if (untoldShown !== shown || $('#untold') !== box || !askers?.length) return;
-  box.innerHTML = box.innerHTML.replace(/<\/div>$/, `<form><select aria-label="Session">${askers.map(name => `<option${name === is.session ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select><button class="primary">Tell it</button></form></div>`);
-  $('form', box).onsubmit = e => { e.preventDefault(); tellSession(a.id, $('select', box).value); };
+  box.innerHTML = box.innerHTML.replace('<button class="link">', `<form><select aria-label="Session">${askers.map(name => `<option${name === is.session ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select><button class="primary">Send to it</button></form><button class="link">`);
+  nobody();
+  $('form', box).onsubmit = e => { e.preventDefault(); tellSession(a.id, $('select', box).value, $('button', box)); };
 }
-async function tellSession(id, session) {
+async function tellSession(id, session, button) {
+  isTelling = true;
+  let told = '';
+  if (button) { button.disabled = true; button.textContent = 'Sending…'; }
   try {
-    await call('ask_take', {ids: [id], session});
-    notify(`The Desk app tells ${session}, now or when it is next opened.`);
-    await readUntold();
-  } catch (e) { notify('Not passed on: ' + e.message, true); }
+    await call('untold_tell', {id, session});
+    told = `${session} was told.`;
+  } catch (e) { notify(`${session} was not told: ${e.message}`, true); }
+  if (button) { button.disabled = false; button.textContent = 'Send to it'; }
+  isTelling = false;
+  await readUntold();
+  if (told) sayDealtWith(told);
 }
 async function readStored() {
   const {stored, change} = await call('stored_list');
@@ -287,7 +342,7 @@ function keepMine(a) {
   renderStoredOn(a);
 }
 function closeDiscuss() { $('#discuss').hidden = true; }
-// The page cannot see what runs, so it offers the sessions that asked here; a Desk app tells the one chosen.
+// The page cannot see what runs, so it offers the sessions that asked here; the desk tells the one chosen.
 async function openDiscuss() {
   const form = $('#discuss');
   if (!form.hidden) return closeDiscuss();
@@ -301,13 +356,20 @@ async function openDiscuss() {
     const session = $('select', form).value, note = $('input', form).value.trim(), asks = chosen();
     if (!asks.length) return;
     state.sharing = true;
+    const button = $('button', form);
+    button.disabled = true;
+    button.textContent = 'Telling…';
     try {
       await onStored('stored_discuss', {asks, session, note});
       closeDiscuss();
       state.ticked.clear();
       renderStored();
-      notify(`The Desk app tells ${session}, now or when it is next opened. Your answers stay stored.`);
-    } catch (e) { notify('Not shared: ' + e.message, true); } finally { state.sharing = false; }
+      notify(`${session} told. Your answers stay stored.`);
+    } catch (e) { notify(`${session} was not told: ${e.message}`, true); } finally {
+      state.sharing = false;
+      button.disabled = false;
+      button.textContent = 'Discuss';
+    }
   };
   $('select', form).focus();
 }
@@ -369,10 +431,9 @@ function answerLine(a) {
   return v;
 }
 
-// Where an answer was given when it was not in the app or here, such as on ChatGPT.
-// What an answer sent from here says it was given in: a Desk app then tells
-// the session that asked.
+// What an answer sent from here says it was given in.
 const HERE = 'the browser page';
+// Where an answer was given when it was not in the app, such as on ChatGPT.
 const givenOn = answer => answer?.via ? ` (on ${answer.via})` : '';
 
 // ---- Drafts ----
@@ -1032,9 +1093,7 @@ async function answer(verdict, isStored = false) {
   state.sending = false;
   dropDrafts(id, round);
   state.files.delete(key);
-  notify(isStored ? 'Stored.' : a.session
-    ? 'Saved. The Desk app tells the session that asked, now or when it is next opened.'
-    : 'Saved. The agent sees it when it next looks at the desk.');
+  notify(isStored ? 'Stored.' : 'Saved.');
   const at = order.indexOf(id);
   const isStill = isShown(key);
   if (isStill) state.id = null;

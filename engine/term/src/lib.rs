@@ -12,7 +12,7 @@ mod sessions;
 mod utf8;
 pub mod waiting;
 
-pub use backend::NOT_THAT_SESSION;
+pub use backend::{NOT_THAT_SESSION, NoSession};
 pub use engine::{Engine, SCREEN_WAIT};
 pub use owned::{Generation, SessionRef, SessionSpec};
 pub use screen::{Cell, Color, Cursor, Screen};

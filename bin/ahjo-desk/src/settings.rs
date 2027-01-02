@@ -210,16 +210,15 @@ impl DeskApp {
             .child(row(
                 t,
                 "Tell its session when I send",
-                "The agent that asked hears at once, in its session, that you answered and how to read it: it need not keep looking. Asks posted before this was there do not say their session.",
+                "The agent that asked hears at once, in its session, that you answered and how to read it. An answer on the browser page or in a chat is always told.",
                 kit::toggle(t, "tell-session", on).on_click(
                     cx.listener(|app, _: &ClickEvent, _, cx| app.toggle_tell(cx)),
                 ),
             ))
-            .when(on, |d| {
-                d.child(row(
-                    t,
+            .child(row(
+                t,
                     "Through the node",
-                    "The Ahjo Swarm node that reaches the sessions. Left empty, the one Ahjo Swarm uses.",
+                    "The Ahjo Swarm node whose sessions Close work ends and Discuss lists. Left empty, the one Ahjo Swarm uses.",
                     div()
                         .flex()
                         .flex_col()
@@ -244,15 +243,6 @@ impl DeskApp {
                             div().text_size(px(META)).text_color(c).child(w)
                         })),
                 ))
-                .child(row(
-                    t,
-                    "Start fresh sessions with",
-                    "When an answer's session is gone and none works on its project, the Desk offers to start one running this agent of the node's launcher, by its id (claude-code, codex), with its configured model and effort. Left empty, the launcher's first.",
-                    div()
-                        .w(px(tokens::SETTINGS_FIELD))
-                        .child(self.agent_field.clone()),
-                ))
-            })
     }
 
     /// What each desk server is connected to, working or not, each turned

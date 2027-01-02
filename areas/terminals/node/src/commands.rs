@@ -11,7 +11,8 @@ use std::time::UNIX_EPOCH;
 use ahjo_core::{Error, NodeId, TypedCommand};
 use ahjo_node_kit::{Command, Effect};
 use ahjo_terminals_contract::{
-    COMMAND_FAILED, MAX_SEND, NO_AGENT, NOT_SUBMITTED, PANE_INPUT_BLOCKED, commands::*,
+    COMMAND_FAILED, MAX_SEND, NO_AGENT, NO_PANE, NO_SESSION, NOT_SUBMITTED, PANE_INPUT_BLOCKED,
+    commands::*,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, stream};
@@ -64,6 +65,18 @@ where
     })
 }
 
+/// The error of naming a pane that the session of this name does not have.
+#[derive(Debug)]
+struct NoPane(String);
+
+impl std::fmt::Display for NoPane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "session {} has no such pane", self.0)
+    }
+}
+
+impl std::error::Error for NoPane {}
+
 fn failed(error: anyhow::Error) -> Error {
     let code = if error.is::<ahjo_term::engine::PaneInputBlocked>()
         || error.is::<ahjo_term::engine::Asked>()
@@ -74,6 +87,10 @@ fn failed(error: anyhow::Error) -> Error {
         NOT_SUBMITTED
     } else if error.is::<ahjo_term::engine::HarnessGone>() {
         NO_AGENT
+    } else if error.is::<ahjo_term::NoSession>() {
+        NO_SESSION
+    } else if error.is::<NoPane>() {
+        NO_PANE
     } else {
         COMMAND_FAILED
     };
@@ -695,13 +712,22 @@ fn part(lines: &[&str], end: Place, count: usize, most: usize) -> (Place, String
 
 async fn send_text(ctx: Arc<Ctx>, args: SessionSend) -> Result<SessionSent> {
     let (session, pane) = target(&ctx, &args.session, args.pane).await?;
+    if let Some(created) = args.created {
+        let (server, id) = ctx.hub.session(&session.id)?;
+        crate::launch::check_made(server.backend(), id, created).await?;
+    }
     let enter = args.enter.unwrap_or(true);
     let agent_only = args.agent_only.unwrap_or(false);
     // Text left unsubmitted is a draft for whoever finishes it, unnamed.
     let to_agent = enter && agent::runs_agent(&ctx, pane).await?;
     let text = agent::said(args.text, args.issue.as_deref(), to_agent)?;
     if to_agent {
-        agent::draft_gone(&ctx, pane).await?;
+        // Not a press in an app, which says neither: the app waits seconds
+        // for its answer, and would say of a later one that it failed.
+        let waits = args.wait_for_draft.unwrap_or(false) || ahjo_node_kit::from::sender().is_some();
+        if waits {
+            agent::draft_gone(&ctx, pane).await?;
+        }
     }
     // Enter alone sends what the user has half written: only their own press may.
     if to_agent && text.is_empty() && !ahjo_node_kit::from::by_user() {
@@ -797,7 +823,7 @@ async fn keys(ctx: Arc<Ctx>, args: SessionSendKeys) -> Result<SessionSent> {
 fn made(session: &SessionInfo, said: Option<i64>) -> Result<Option<i64>> {
     let listed = session.facts.as_ref().and_then(|facts| facts.created);
     if listed.is_some() && said.is_some() && said != listed {
-        bail!("{}", ahjo_term::NOT_THAT_SESSION);
+        bail!(ahjo_term::NoSession(ahjo_term::NOT_THAT_SESSION.into()));
     }
     Ok(listed.or(said))
 }
@@ -980,7 +1006,7 @@ pub(crate) async fn target(
     let pane = match pane {
         None => ctx.hub.active_pane(&session.id).await?,
         Some(pane) if session.panes.iter().any(|entry| entry.id == pane) => pane,
-        Some(_) => bail!("session {wanted} has no such pane"),
+        Some(_) => bail!(NoPane(wanted.to_owned())),
     };
     Ok((session, pane))
 }
@@ -988,7 +1014,7 @@ pub(crate) async fn target(
 /// The session `wanted` names, by id or else by unique name.
 pub(crate) fn find(ctx: &Ctx, wanted: &str) -> Result<SessionInfo> {
     let none = || format!("no session named {wanted}; ahjo session list shows them");
-    known(ctx, wanted)?.with_context(none)
+    known(ctx, wanted)?.ok_or_else(|| ahjo_term::NoSession(none()).into())
 }
 
 /// The session `wanted` names; none when there is none. Refused when that is

@@ -247,7 +247,9 @@ impl RelaysPage {
                 pane: None,
                 enter: None,
                 agent_only: Some(true),
+                wait_for_draft: None,
                 issue: None,
+                created: None,
             },
             cx,
         );

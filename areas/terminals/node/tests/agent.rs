@@ -1442,10 +1442,12 @@ async fn a_send_leaves_the_users_draft_and_goes_in_once_it_is_sent() {
     })
     .await;
 
-    // Ahjo's own notice, as from Desk, is refused at once, to be sent again.
+    // A press in an app, which names nobody, is refused at once, also what is
+    // for an agent alone: the app does not wait for its answer so long.
     for agent_only in [false, true] {
         let note = json!({ "session": "busy", "text": "An answer.", "agent_only": agent_only });
-        let refused = h.node.call("session_send", note).await.unwrap_err();
+        let sent = tokio::time::timeout(Duration::from_secs(5), h.node.call("session_send", note));
+        let refused = sent.await.expect("an answer at once").unwrap_err();
         assert_eq!(refused.code, "pane_input_blocked", "{refused:?}");
         assert!(
             refused
@@ -1495,6 +1497,38 @@ async fn a_send_leaves_the_users_draft_and_goes_in_once_it_is_sent() {
     eventually("the user's message", || {
         let said = std::fs::read_to_string(dir.join("claude.said")).ok()?;
         said.ends_with("\"and this\"\n").then_some(())
+    })
+    .await;
+
+    // What asks to wait, as the Desk's server does, waits too.
+    let listed = h.call("session_list", json!({})).await.unwrap();
+    let sessions = listed["sessions"].as_array().unwrap();
+    let busy = sessions.iter().find(|it| it["name"] == "busy").unwrap();
+    let created = busy["created"].as_i64().unwrap();
+    let answer = |created: i64| {
+        let note = json!({ "session": "busy", "text": "Oak.", "agent_only": true,
+            "wait_for_draft": true, "created": created });
+        h.node.call("session_send", note)
+    };
+    let other = answer(created - 1).await.unwrap_err();
+    assert_eq!(other.code, "no_session", "{other:?}");
+    let gone = json!({ "session": "nobody", "text": "Oak." });
+    let gone = h.node.call("session_send", gone).await.unwrap_err();
+    assert_eq!(gone.code, "no_session", "{gone:?}");
+    let gone = json!({ "session": "busy", "text": "Oak.", "pane": 999 });
+    let gone = h.node.call("session_send", gone).await.unwrap_err();
+    assert_eq!(gone.code, "no_pane", "{gone:?}");
+    h.tmux.run(&["send-keys", "-t", "=busy:", "-l", "one more"]);
+    eventually("the draft", || screen().contains("one more").then_some(())).await;
+    let user = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        h.tmux.run(&["send-keys", "-t", "=busy:", "Enter"]);
+    };
+    let (sent, ()) = tokio::join!(answer(created), user);
+    assert_eq!(sent.unwrap()["sent"], true);
+    eventually("both", || {
+        let said = std::fs::read_to_string(dir.join("claude.said")).ok()?;
+        said.ends_with("\"one more\"\n\"Oak.\"\n").then_some(())
     })
     .await;
     h.node.stop().await;

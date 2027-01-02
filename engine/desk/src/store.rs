@@ -18,7 +18,7 @@ use ahjo_desk_model::{
     Posted, Round, Status, Tmux,
 };
 
-use crate::deliveries::{queue, queue_telling};
+use crate::deliveries::{Retold, end_lines, queue, queue_line, queue_line_again};
 use crate::draft::{Around, TEXT, bad, check_session, text};
 use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over, check_is_open};
 use crate::stored;
@@ -158,6 +158,7 @@ impl Store {
             known.insert(desk.key.clone(), (id, desk));
         }
         end_checks(&tx)?;
+        end_lines(&tx)?;
         tx.commit().map_err(failed)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now = now.map_err(failed)?;
@@ -234,8 +235,8 @@ impl Store {
         self.answer_to_tell(desk, id, seen, draft, marks, false)
     }
 
-    /// [`Self::answer`], which a Desk app is `to_tell` the session that asked,
-    /// as it always is with a `via`: neither is recorded without the other.
+    /// [`Self::answer`], and the session that asked is `to_tell` of it, as it
+    /// always is with a `via`: neither is recorded without the other.
     pub fn answer_to_tell(
         &self,
         desk: &str,
@@ -255,7 +256,7 @@ impl Store {
             seen.check(&ask)?;
             let ask = send(tx, *desk_id, desk, key, ask, draft, marks)?;
             if to_tell {
-                queue_telling(tx, key, &ask)?;
+                queue_line(tx, key, &ask)?;
             }
             if is_the_users {
                 stored::check_seen(tx, key, id, seen)?;
@@ -381,7 +382,7 @@ impl Store {
                 let (_, ask) = read(tx, *desk_id, desk, id)?;
                 queue(tx, desk, key, &ask, "answered")?;
                 if to_tell {
-                    queue_telling(tx, key, &ask)?;
+                    queue_line(tx, key, &ask)?;
                 }
             }
             Ok(read(tx, *desk_id, desk, id)?.1)
@@ -389,14 +390,15 @@ impl Store {
     }
 
     /// Ties asks to another session, where their answers are then told: all
-    /// of them, or none when one cannot be.
+    /// of them, or none when one cannot be. Each with whether its answer is
+    /// told there now.
     pub fn take(
         &self,
         desk: &str,
         ids: &[String],
         session: &str,
         tmux: Option<Tmux>,
-    ) -> Result<Vec<Ask>, Error> {
+    ) -> Result<Vec<(Ask, Retold)>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         check_session(Some(session), tmux.as_ref())?;
         let taken = content(&Taken {
@@ -408,7 +410,9 @@ impl Store {
                 let (key, ask) = read(tx, *desk_id, desk, id)?;
                 check_is_not_over(&ask)?;
                 record(tx, *desk_id, key, ask.now.round, "taken", &taken)?;
-                Ok(read(tx, *desk_id, desk, id)?.1)
+                let (_, ask) = read(tx, *desk_id, desk, id)?;
+                let retold = queue_line_again(tx, key, &ask)?;
+                Ok((ask, retold))
             };
             ids.iter().map(take).collect()
         })

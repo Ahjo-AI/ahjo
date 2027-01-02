@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -16,9 +16,11 @@ use gpui::{Entity, VisualTestContext};
 
 use crate::support::{FakeNode, open_at};
 
-/// A desk server on a thread of its own, stopped when dropped.
+/// A desk server on a thread of its own, stopped when dropped. The `ahjo` it
+/// tells sessions with is the test's own.
 pub struct Server {
     pub url: String,
+    dir: PathBuf,
     stop: Option<(
         tokio::sync::oneshot::Sender<()>,
         std::thread::JoinHandle<()>,
@@ -32,6 +34,7 @@ impl Server {
         let file = dir.join("home.toml");
         let text = format!("[server]\ndata = \"data\"\nlisten = \"{at}\"\n{desks}");
         std::fs::write(&file, text).unwrap();
+        has_swarm(dir);
         let instance = Instance::load(DESK, &file).unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (says, said) = mpsc::channel();
@@ -50,6 +53,7 @@ impl Server {
         std::fs::write(dir.join("at"), &at).unwrap();
         Server {
             url: format!("http://{at}"),
+            dir: dir.to_owned(),
             stop: Some((stop, thread)),
         }
     }
@@ -109,6 +113,56 @@ impl Server {
     pub fn ask(&self, desk: &str, id: &str) -> ahjo_desk_contract::Ask {
         let (desk, id) = (Some(desk.into()), id.into());
         self.call(&AskShow { desk, id })
+    }
+}
+
+impl Server {
+    /// What it had typed: the session and the line, each time it tried.
+    pub fn told(&self) -> Vec<(String, String)> {
+        let said = std::fs::read_to_string(self.dir.join("told")).unwrap_or_default();
+        let lines = said.split_terminator('\u{1e}');
+        let owned = |(to, text): (&str, &str)| (to.to_owned(), text.to_owned());
+        lines
+            .map(|line| owned(line.split_once('\u{1f}').expect("both")))
+            .collect()
+    }
+
+    /// From now on no session takes its words, for this reason; or each does.
+    pub fn refuses(&self, why: Option<&str>) {
+        let at = self.dir.join("refuses");
+        match why {
+            Some(why) => std::fs::write(at, why).unwrap(),
+            None => std::fs::remove_file(at).unwrap(),
+        }
+    }
+}
+
+/// Makes this process's home one in `dir` where a node has run, with an
+/// `ahjo` that keeps what it is to type.
+fn has_swarm(dir: &Path) {
+    let (home, bin) = (dir.join("user"), dir.join("bin"));
+    ahjo_testkit::home(&home);
+    std::fs::create_dir_all(home.join(".config/ahjo")).unwrap();
+    std::fs::write(home.join(".config/ahjo/node"), "test").unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncd '{}'\nprintf '%s\\037%s\\036' \"$3\" \"$4\" >> told\n\
+         [ -e refuses ] || exit 0\n\
+         printf '{{\"error\":{{\"code\":\"session_failed\",\"message\":\"%s\"}}}}' \"$(cat refuses)\"\nexit 1\n",
+        dir.display()
+    );
+    let ahjo = bin.join("ahjo");
+    if !ahjo.exists() {
+        std::fs::write(&ahjo, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ahjo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
+        // SAFETY: the test has started nothing yet that reads it.
+        unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
     }
 }
 

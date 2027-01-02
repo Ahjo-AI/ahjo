@@ -68,7 +68,7 @@ fn failed(app: &Entity<DeskApp>, cx: &mut VisualTestContext) -> bool {
 #[gpui::test]
 fn close_work_keeps_his_words_and_ends_the_sessions_shown(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![notice("AH7", "finished")]);
-    let node = FakeNode::start(&["hut-lead"], &[]);
+    let node = FakeNode::start(&["hut-lead"]);
     work(
         &node,
         &[("hut-lead", ""), ("hut-art", "its agent is working")],
@@ -90,7 +90,6 @@ fn close_work_keeps_his_words_and_ends_the_sessions_shown(cx: &mut gpui::TestApp
     until(cx, "the sessions to be ended", |_| ended(&node) == 1);
     assert_eq!(answers(&desk)[0]["verdict"], "close work");
     assert_eq!(answers(&desk)[0]["comment"], "Good hut.");
-    assert!(node.sent().is_empty(), "closed work wakes nobody");
     let calls = node.state.lock().unwrap().end_calls.clone();
     assert!(calls.iter().all(|(issue, _)| issue == "ahjo-test"));
     until(cx, "what ended to be said", |cx| {
@@ -106,7 +105,7 @@ fn close_work_keeps_his_words_and_ends_the_sessions_shown(cx: &mut gpui::TestApp
 #[gpui::test]
 fn enter_closes_a_notice_where_it_sends(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![notice("AH7", "finished")]);
-    let node = FakeNode::start(&[], &[]);
+    let node = FakeNode::start(&[]);
     let dir = scratch("notice-enter");
     let (app, cx) = open_told(&desk, &node, &dir, cx);
     read(&app, cx);
@@ -123,7 +122,7 @@ fn enter_closes_a_notice_where_it_sends(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn undo_keeps_the_notice_open_and_ends_nothing(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![notice("AH7", "finished")]);
-    let node = FakeNode::start(&["hut-lead"], &[]);
+    let node = FakeNode::start(&["hut-lead"]);
     work(&node, &[("hut-lead", "")]);
     let dir = scratch("notice-undo");
     let (app, cx) = open_told(&desk, &node, &dir, cx);
@@ -141,7 +140,7 @@ fn undo_keeps_the_notice_open_and_ends_nothing(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_session_he_was_not_shown_is_ended_only_when_he_says(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![notice("AH7", "failed")]);
-    let node = FakeNode::start(&["hut-lead"], &[]);
+    let node = FakeNode::start(&["hut-lead"]);
     work(&node, &[("hut-lead", "")]);
     let dir = scratch("notice-unseen");
     let (app, cx) = open_told(&desk, &node, &dir, cx);
@@ -163,7 +162,7 @@ fn a_session_he_was_not_shown_is_ended_only_when_he_says(cx: &mut gpui::TestAppC
 #[gpui::test]
 fn a_node_that_cannot_read_ends_nothing_and_the_notice_stays_closed(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![notice("AH7", "blocked")]);
-    let node = FakeNode::start(&["hut-lead"], &[]);
+    let node = FakeNode::start(&["hut-lead"]);
     work(&node, &[("hut-lead", "")]);
     node.state.lock().unwrap().end_fails = Some("the relay runs could not be read".into());
     let dir = scratch("notice-unread");
@@ -195,7 +194,7 @@ fn a_node_that_cannot_read_ends_nothing_and_the_notice_stays_closed(cx: &mut gpu
 #[gpui::test]
 fn send_back_tells_the_lead_and_ends_nothing(cx: &mut gpui::TestAppContext) {
     let desk = FakeDesk::start(vec![notice("AH7", "finished")]);
-    let node = FakeNode::start(&["hut-lead"], &[]);
+    let node = FakeNode::start(&["hut-lead"]);
     work(&node, &[("hut-lead", "")]);
     let dir = scratch("notice-back");
     let (app, cx) = open_told(&desk, &node, &dir, cx);
@@ -204,7 +203,7 @@ fn send_back_tells_the_lead_and_ends_nothing(cx: &mut gpui::TestAppContext) {
     assert!(answers(&desk).is_empty(), "it needs a reason");
     cx.simulate_input("The door still leaks.");
     click(cx, "send-back");
-    until(cx, "the lead to be told", |_| !node.sent().is_empty());
+    until(cx, "it to go", |_| !answers(&desk).is_empty());
     assert!(!failed(&app, cx), "the refusal is answered: it goes");
     assert_eq!(
         answers(&desk),
@@ -212,9 +211,6 @@ fn send_back_tells_the_lead_and_ends_nothing(cx: &mut gpui::TestAppContext) {
             json!({"round": 1, "verdict": "send back", "comment": "The door still leaks.", "to_tell": true})
         ]
     );
-    let (session, note) = node.sent()[0].clone();
-    assert_eq!(session, "hut-lead");
-    assert!(note.contains("sent it back"), "{note}");
     assert_eq!(ended(&node), 0);
     let _ = std::fs::remove_dir_all(dir);
 }

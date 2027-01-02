@@ -30,6 +30,9 @@ sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["process", "rt", "sync", "time"] }
 
+[dev-dependencies]
+ahjo-terminals-contract = { path = "../../terminals/contract" }
+
 # Runs the page's own script in its tests.
 [target.'cfg(unix)'.dev-dependencies]
 rquickjs = "0.15"

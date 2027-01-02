@@ -36,6 +36,18 @@ impl Drop for Stream {
 pub const NOT_THAT_SESSION: &str =
     "that session is gone: its server started again and gave its id to another";
 
+/// The error of naming a session where there is none, or no longer that one.
+#[derive(Debug)]
+pub struct NoSession(pub String);
+
+impl std::fmt::Display for NoSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoSession {}
+
 /// One server of sessions, such as one tmux socket or holder.
 pub trait Backend: Send + Sync + 'static {
     /// Shell command for a tmux pane to wait for its engine; absent on other backends.
@@ -70,7 +82,7 @@ pub trait Backend: Send + Sync + 'static {
                 let format = "#{session_created}";
                 let args = ["display-message", "-p", "-t", session, format];
                 if self.command(&args).await?.trim() != created.to_string() {
-                    bail!("{NOT_THAT_SESSION}");
+                    bail!(NoSession(NOT_THAT_SESSION.into()));
                 }
             }
             self.command(&["kill-session", "-t", session]).await?;

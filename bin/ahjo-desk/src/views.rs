@@ -33,6 +33,10 @@ use gpui::{
 };
 use std::rc::Rc;
 
+/// What opens the list of sessions, for an answer whose own was not told.
+pub(crate) const TELL_A_SESSION: &str = "Send to a session…";
+pub(crate) const TELL_NOBODY: &str = "No need to send";
+
 impl Render for DeskApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.take_aim(window, cx);
@@ -742,7 +746,7 @@ impl DeskApp {
         }
         if answered_list {
             meta.extend(ask.taken_off().map(str::to_lowercase));
-            meta.extend(self.untold(k.0, ask).map(|_| "agent not told yet".into()));
+            meta.extend(self.untold(k.0, ask).map(|_| "agent not told".into()));
         }
         meta.push(when);
         let thumb = thumb.filter(|_| width >= tokens::LIST_THUMBS);
@@ -1369,8 +1373,8 @@ impl DeskApp {
     }
 
     /// Where the words go on an ask already answered: that it was sent, and
-    /// when; or that he dropped it. While its session has not heard, that too, and
-    /// a press to have it told.
+    /// when; or that he dropped it. When its session was not told, that too, and
+    /// a press to send it by hand.
     fn sent_note(&self, t: &Theme, ask: &Ask, cx: &mut Context<Self>) -> AnyElement {
         let sent = |a: &model::Answer| match &a.via {
             Some(via) => format!("Sent on {via} {}", age(&a.at)),
@@ -1383,30 +1387,32 @@ impl DeskApp {
             (None, None) => "Read only".into(),
         };
         let key = self.current.clone();
-        let telling = key.as_ref().and_then(|key| self.untold(key.0, ask));
-        let untold = telling.zip(key).map(|(telling, key)| {
-            let by = crate::panel::asker(ask);
-            let (words, act) = match telling {
-                crate::desk::Telling::Unsure => {
-                    (format!("{by} may not have been told"), "Tell again…")
-                }
-                _ => (format!("{by} has not been told yet"), "Tell a session…"),
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(GAP_SMALL))
-                .debug_selector(|| "untold".into())
-                .child(div().flex_1().min_w_0().child(words))
-                .when(telling != crate::desk::Telling::Held, |d| {
-                    d.child(
-                        button(t, "tell-now", act, Kind::Quiet)
-                            .debug_selector(|| "tell-now".into())
-                            .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
-                                app.tell_now(key.clone(), cx)
-                            })),
-                    )
-                })
+        let untold = key.and_then(|key| {
+            let its = self.untold(key.0, ask)?;
+            // Being told now, as he pressed.
+            if its.why.is_empty() {
+                return None;
+            }
+            let words = format!("{} was not told: {}", its.session, its.why);
+            let (nobody, line) = (key.clone(), its.line);
+            let open = popup::to_page(
+                cx.entity().downgrade(),
+                move |app: &mut Self, spot, w, cx| app.open_tell(key.clone(), spot, w, cx),
+            );
+            let act = button(t, "tell-now", TELL_A_SESSION, Kind::Quiet)
+                .debug_selector(|| "tell-now".into())
+                .on_popup_click(open);
+            let none = button(t, "tell-nobody", TELL_NOBODY, Kind::Quiet)
+                .debug_selector(|| "tell-nobody".into())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.tell_nobody(nobody.clone(), line, cx);
+                }));
+            Some(
+                div()
+                    .debug_selector(|| "untold".into())
+                    .child(words)
+                    .child(div().flex().gap(px(GAP_SMALL)).child(act).child(none)),
+            )
         });
         div()
             .flex_none()

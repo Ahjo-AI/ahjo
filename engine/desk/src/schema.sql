@@ -53,15 +53,11 @@ CREATE TABLE reader (
 ) STRICT;
 
 -- What is still to be passed on of an ask: to its Bead ('bead'), with what
--- that is told, to the brain ('brain'), or to the session that asked
--- ('session'), which a Desk app tells, not the server. Not a record: it goes
--- once it has arrived. due: when to try it, in milliseconds since 1970;
--- without, it is parked. asked: how often somebody asked for another try.
--- Of a 'session' one, due says who may tell it: 0, any app, as the session has
--- not heard; a time to come, the app that holds it until then; one that is
--- past (1 when its app said so), nobody without the user's word, as the session
--- may have heard. asked counts how often it was taken, and with id is the claim
--- of the app that took it last.
+-- that is told, to the brain ('brain'), or to the session that asked ('line'),
+-- with the line typed there. Not a record: it goes once it has arrived.
+-- due: when to try it, in milliseconds since 1970; without, it is parked.
+-- asked: how often somebody asked for another try. A 'line' is typed once:
+-- without due somebody has begun to, and why says that it did not arrive.
 CREATE TABLE delivery (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ask INTEGER NOT NULL REFERENCES ask (id),

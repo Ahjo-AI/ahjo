@@ -28,7 +28,7 @@ pub use draft::{Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion, DraftRe
 pub use found::AskFound;
 pub use mark::{Mark, MarkKind, Stamp};
 pub use option::{label, letter, recommended};
-pub use stored::{Discussion, Stored, StoredRef, StoredRefused};
+pub use stored::{Stored, StoredRef, StoredRefused, Untold};
 pub use text::ReadBy;
 
 /// Who asked, where neither a name nor a session says so.

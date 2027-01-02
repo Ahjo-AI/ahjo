@@ -4,9 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use ahjo_desk_model::{
-    Ask, Copied, Discussion, GrillAnswer, Mark, Stored, StoredRef, StoredRefused, Verdict,
-};
+use ahjo_desk_model::{Ask, Copied, GrillAnswer, Mark, Stored, StoredRef, StoredRefused, Verdict};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -69,7 +67,7 @@ pub struct StoredSend {
     /// As an answer's `via`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
-    /// A Desk app is to tell each session that asked, once it has taken the telling with `untold_take`. So it is with a `via` anyway.
+    /// Tell each session that asked, as an answer's `to_tell`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub to_tell: bool,
 }
@@ -97,7 +95,7 @@ pub struct StoredDrop {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct StoredDropped {}
 
-/// Share copies of stored answers with one session, as thinking and not as decisions. Unless the caller tells it, a Desk app does, once it has taken the telling with discussion_take. The answers stay stored.
+/// Tell one session of stored answers, as thinking and not as decisions. Refused, with why, when it was not told. The answers stay stored.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StoredDiscuss {
@@ -105,41 +103,9 @@ pub struct StoredDiscuss {
     pub asks: Vec<StoredRef>,
     /// The session's name.
     pub session: String,
+    /// When the session was created, as Ahjo Swarm lists it: another one of its name is not told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
-    /// The caller tells the session itself, and gets what to tell it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub tells: bool,
 }
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct StoredDiscussed {
-    pub discussion: Discussion,
-    /// The whole message for the session, for a caller that tells it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-}
-
-/// Take it on to tell a session of a discussion. Only the first who asks is to tell it: whoever gets no text tells nobody.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DiscussionTake {
-    pub id: i64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct DiscussionTaken {
-    /// The whole message for the session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-}
-
-/// Forget a discussion whose session could not be told.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DiscussionDrop {
-    pub id: i64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct DiscussionDropped {}

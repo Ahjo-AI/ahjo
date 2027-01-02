@@ -6,8 +6,7 @@ mod home;
 use std::path::Path;
 
 use ahjo_desk_contract::{
-    Ask, AskAnswer, AskDone, AskMark, AskTake, AskWait, DeskList, DesksListed, UntoldList, Verdict,
-    World,
+    Ask, AskAnswer, AskDone, AskMark, AskTake, AskWait, DeskList, DesksListed, Verdict, World,
 };
 use home::Home;
 use serde_json::json;
@@ -349,6 +348,7 @@ fn a_job_that_fails_its_check_stays_open_with_the_reasons_and_passes_later() {
 #[test]
 fn a_done_is_to_be_told_once_its_check_passes() {
     let home = with_jobs();
+    home.swarm();
     let _server = home.serve();
     let real = home.dir.path().canonicalize().unwrap();
     let job = real.join("work/fit the hood");
@@ -376,14 +376,15 @@ fn a_done_is_to_be_told_once_its_check_passes() {
             seconds: None,
             checked: true,
         };
-        let is_ok = home.call(&wait).unwrap().now.check.unwrap().ok;
-        let untold = home.call(&UntoldList { desk: None }).unwrap().asks;
-        let whom: Vec<String> = untold.into_iter().map(|it| it.session).collect();
-        (is_ok, whom)
+        home.call(&wait).unwrap().now.check.unwrap().ok
     };
-    assert_eq!(done(), (false, vec![]), "nothing is answered");
+    assert!(!done());
     touch(&job, "out/ok");
-    assert_eq!(done(), (true, vec!["hood-fitter".to_owned()]));
+    assert!(done());
+    home.until("it told", || !home.typed().is_empty());
+    let told = home.typed();
+    assert_eq!(told.len(), 1, "nothing was answered at first: {told:?}");
+    assert!(told[0].starts_with("session send hood-fitter"), "{told:?}");
 }
 
 #[cfg(unix)]

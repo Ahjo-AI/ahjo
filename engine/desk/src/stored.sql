@@ -12,8 +12,7 @@ CREATE TABLE answer (
 ) STRICT;
 
 -- Stored answers shared together: sent to the agents that asked, and then
--- without a receiver, or discussed with one session. sent_at: when; none
--- while a Desk app is still to tell that session.
+-- without a receiver, or discussed with one session, once that was told.
 CREATE TABLE bundle (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     purpose TEXT NOT NULL CHECK (purpose IN ('send', 'discuss')),

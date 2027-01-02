@@ -19,7 +19,7 @@ fn a_paused_projects_desk_is_off_until_turned_on_and_a_proxied_one_is_not_runnin
     let retired = main.beside("Archive", "/p/archive", vec![]);
     let down = FakeDesk::start(vec![]);
     down.goes_down();
-    let node = FakeNode::start(&[], &[]);
+    let node = FakeNode::start(&[]);
     node.state.lock().unwrap().statuses = vec![
         ("/p/quest/".into(), "paused".into()),
         ("/p/archive".into(), "retired".into()),

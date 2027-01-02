@@ -279,7 +279,7 @@ async fn a_chat_finds_reads_and_answers_an_ask() {
     assert_eq!(recorded["recorded"], said, "{recorded}");
     assert_eq!(recorded["title"], "Which gate?");
     assert_eq!(recorded["desk"], "Lamps");
-    // Nothing types into the session that waits, and the chat says so.
+    // The ask names no session, and the chat says so.
     let told = recorded["told"].as_str().unwrap();
     assert!(told.starts_with("Not told"), "{told}");
     assert_eq!(submit(&answer, "k1").await.unwrap(), recorded);

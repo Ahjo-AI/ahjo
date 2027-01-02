@@ -3,14 +3,14 @@
 
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
-    ATTACHED_PATH, DiscussionDrop, DiscussionDropped, DiscussionTake, DiscussionTaken, ReadBy,
-    SentAnswer, StoredDiscuss, StoredDiscussed, StoredDrop, StoredDropped, StoredList,
-    StoredListed, StoredSave, StoredSend, StoredSent,
+    ATTACHED_PATH, ReadBy, SentAnswer, SessionTold, StoredDiscuss, StoredDrop, StoredDropped,
+    StoredList, StoredListed, StoredSave, StoredSend, StoredSent,
 };
 use ahjo_desk_engine::{Discussed, DraftAnswer, Seen, Store};
 use ahjo_node_kit::{Command, Effect};
 use schemars::JsonSchema;
 
+use crate::telling::{not_told, tell};
 use crate::{Desk, blocking, media, status, wire};
 
 /// How many of the sessions that asked are offered to discuss with.
@@ -92,28 +92,22 @@ impl Desk {
 
     pub(crate) fn discuss(&self) -> Command {
         let (user, url) = (self.settings.user.clone(), self.url.clone());
-        self.of_all(Effect::Writes, move |store, asked: StoredDiscuss| {
-            let (discussion, taken) =
-                store.discuss(&asked.asks, &asked.session, &asked.note, asked.tells)?;
-            let text = taken.map(|it| message(&it, &user, &url));
-            Ok(StoredDiscussed { discussion, text })
+        let store = self.store.clone();
+        Command::for_request(Effect::Writes, move |asked: StoredDiscuss| {
+            let (store, user, url) = (store.clone(), user.clone(), url.clone());
+            async move {
+                let (stored, asks) = (store.clone(), asked.asks);
+                let shared = blocking(move || stored.discussed(&asks)).await?;
+                let (session, note) = (asked.session, asked.note.trim().to_owned());
+                let text = message(&shared, &note, &user, &url);
+                let told = tell(&session, asked.created, &text).await;
+                told.map_err(not_told)?;
+                blocking(move || store.discussed_with(&shared, &session, &note)).await?;
+                Ok::<_, Error>(SessionTold {})
+            }
         })
-    }
-
-    pub(crate) fn take_discussion(&self) -> Command {
-        let (user, url) = (self.settings.user.clone(), self.url.clone());
-        self.of_all(Effect::Writes, move |store, asked: DiscussionTake| {
-            let taken = store.take_discussion(asked.id)?;
-            let text = taken.map(|it| message(&it, &user, &url));
-            Ok(DiscussionTaken { text })
-        })
-    }
-
-    pub(crate) fn drop_discussion(&self) -> Command {
-        self.of_all(Effect::Writes, |store, asked: DiscussionDrop| {
-            store.drop_discussion(asked.id)?;
-            Ok(DiscussionDropped {})
-        })
+        .with_error_status(status)
+        .for_apps()
     }
 }
 
@@ -135,7 +129,7 @@ fn askers(store: &Store, desk: &str) -> Result<Vec<String>, Error> {
 
 /// What the session is told: whose thinking it is and what it is not, then
 /// each ask in words with the answer stored for it.
-fn message(it: &Discussed, user: &str, url: &str) -> String {
+fn message(it: &Discussed, note: &str, user: &str, url: &str) -> String {
     let ids: Vec<&str> = it.asks.iter().map(|ask| ask.id.as_str()).collect();
     let mut parts = vec![format!(
         "[from Ahjo Desk · {user}'s thinking on {}]\n\
@@ -145,8 +139,8 @@ fn message(it: &Discussed, user: &str, url: &str) -> String {
              session that asked. Reply to {user} here.",
         ids.join(", ")
     )];
-    if !it.note.is_empty() {
-        parts.push(format!("{user}'s note: {}", it.note));
+    if !note.is_empty() {
+        parts.push(format!("{user}'s note: {note}"));
     }
     for ask in &it.asks {
         let mut text = ask.text(&ask.now, ReadBy::CommandLine);

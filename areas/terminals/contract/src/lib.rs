@@ -55,6 +55,11 @@ pub const NOT_SUBMITTED: &str = "not_submitted";
 /// A send for an agent alone found none in the pane; nothing was sent.
 pub const NO_AGENT: &str = "no_agent";
 
+/// No session has the name or id that was given, or not the one created then.
+pub const NO_SESSION: &str = "no_session";
+/// The session has no such pane.
+pub const NO_PANE: &str = "no_pane";
+
 /// A flag catalogue request named an unconfigured harness.
 pub const UNKNOWN_HARNESS: &str = "unknown_harness";
 /// A configured harness binary could not be found.

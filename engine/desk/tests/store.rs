@@ -3,9 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ahjo_desk_engine::{
-    About, Desk, DraftAnswer, DraftComment, End, Outcome, Seen, Store, Telling, page,
-};
+use ahjo_desk_engine::{About, Desk, DraftAnswer, DraftComment, End, Retold, Seen, Store, page};
 use ahjo_desk_model::{
     Ask, Draft, DraftChoice, DraftDoc, DraftQuestion, GrillAnswer, ReadBy, Status, Target, Verdict,
 };
@@ -304,9 +302,8 @@ fn asks_are_taken_all_or_none_and_the_next_round_keeps_who_took_them() {
         .take("lamps", &["L1".into(), "L2".into()], lead, None)
         .unwrap();
     assert!(
-        taken
-            .iter()
-            .all(|ask| ask.now.posted.session.as_deref() == Some(lead))
+        taken.iter().all(|(ask, retold)| *retold == Retold::No
+            && ask.now.posted.session.as_deref() == Some(lead))
     );
     let next = store.post("lamps", draft("Again"), Some("L1")).unwrap();
     assert_eq!(next.now.posted.session.as_deref(), Some(lead));
@@ -591,161 +588,93 @@ fn others_comments_are_no_part_of_the_answer() {
     }
 }
 
-/// An answer given in a chat or on the browser page waits for one Desk app
-/// to tell the session that asked; one a Desk app sends, or an agent records
-/// in a terminal, is told by whoever did (ahjo-gno1).
+/// The session that asked is told of an answer once, as it then stands; not by
+/// whoever delivers to Beads and the brain, and not by two at once.
 #[test]
-fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
+fn a_line_is_taken_once_with_the_answer_as_it_stands() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
-    let asked = |session: Option<&str>| Draft {
-        session: session.map(str::to_owned),
-        ..draft("Which wood?")
+    let ask = |title: &str| {
+        let session = Some("lamp-maker".to_owned());
+        let asked = Draft {
+            session,
+            ..draft(title)
+        };
+        store.post("lamps", asked, None).unwrap()
     };
-    let on = |via: Option<&str>| DraftAnswer {
-        via: via.map(str::to_owned),
-        ..pick("Oak")
+    let (one, other) = (ask("Which wood?"), ask("Which wick?"));
+    let sends = |ask: &Ask, option, to_tell| {
+        let seen = saw(ask);
+        (store.answer_to_tell("lamps", &ask.id, seen, pick(option), None, to_tell)).unwrap();
     };
-    let cases = [
-        (Some("lamp-maker"), Some("the browser page"), true),
-        (Some("lamp-maker"), Some("ChatGPT"), true),
-        (Some("lamp-maker"), None, false),
-        (
-            Some("lamp-maker"),
-            Some(ahjo_desk_model::COMMAND_LINE),
-            false,
-        ),
-        (None, Some("ChatGPT"), false),
-    ];
-    let mut waits = Vec::new();
-    for (session, via, is_told) in cases {
-        let ask = store.post("lamps", asked(session), None).unwrap();
-        (store.answer("lamps", &ask.id, saw(&ask), on(via), None)).unwrap();
-        waits.extend(is_told.then_some(ask.id));
-    }
-    let untold = |store: &Store| -> Vec<String> {
-        let asks = store.untold("lamps", 1_000).unwrap();
-        asks.into_iter().map(|it| it.ask.id).collect()
-    };
-    assert_eq!(untold(&store), waits);
-    // It is no delivery of the server's, or given up as one: each ask has as
-    // many of those, whoever is to tell its session.
-    let theirs = store.undelivered(None).unwrap();
-    let of = |id: &str| theirs.iter().filter(|it| it.id == id).count();
-    for id in ["L1", "L2", "L3", "L4", "L5"] {
-        assert_eq!(of(id), of("L3"), "{id}: {theirs:?}");
-    }
-    store.give_up("lamps", &waits).unwrap();
-    drop(store);
-
-    let store = open(dir.path());
-    assert_eq!(untold(&store), waits, "kept");
-    let take = |round| {
-        store
-            .take_telling("lamps", "L1", round, None, 1_000)
-            .unwrap()
-    };
-    assert!(take(2).is_none(), "no such round");
-    // Another answer took the first one's place before it was told.
-    let first = store.ask("lamps", "L1").unwrap();
-    let other = DraftAnswer {
-        comment: "Ash after all".into(),
-        ..on(Some("ChatGPT"))
-    };
+    sends(&one, "Oak", false);
+    assert!(store.next_line().unwrap().is_none(), "nobody is to be told");
+    sends(&one, "Oak", true);
+    sends(&one, "Ash", true);
+    sends(&other, "Oak", true);
+    let db = rusqlite::Connection::open(dir.path().join("desk.sqlite")).unwrap();
+    let rest = "SELECT count(*) FROM delivery WHERE target <> 'line'";
+    let rest: i64 = db.query_row(rest, [], |row| row.get(0)).unwrap();
+    let listed = store.undelivered(None).unwrap();
+    assert_eq!(
+        listed.len() as i64,
+        rest,
+        "no delivery that is given up as one"
+    );
     store
-        .answer("lamps", "L1", saw(&first), other, None)
+        .give_up("lamps", std::slice::from_ref(&other.id))
         .unwrap();
-    let (taken, claim) = take(1).expect("to be told");
-    assert_eq!(taken.now.answer.unwrap().comment, "Ash after all");
-    assert!(take(1).is_none(), "once");
-    let end = store.end_telling("lamps", "L1", &claim, Outcome::Told, "");
-    assert!(end.unwrap());
-    // The agent has asked again: it has read the answer.
-    let mut next = asked(Some("lamp-maker"));
-    next.bead = None;
-    store.post("lamps", next, Some("L2")).unwrap();
-    assert!(untold(&store).is_empty());
+
+    let line = store.next_line().unwrap().unwrap();
+    assert_eq!(line.session, "lamp-maker");
+    assert!(line.text.contains("Ash"), "{}", line.text);
+    let next = store.next_line().unwrap().unwrap();
+    assert!(next.text.contains(&other.id), "{}", next.text);
+    assert!(store.next_line().unwrap().is_none(), "each once");
+    store.typed(&line, &Ok(())).unwrap();
+    store.typed(&next, &Err("it is gone".into())).unwrap();
+    let untold = store.untold("lamps").unwrap();
+    assert_eq!((untold.len(), &*untold[0].why), (1, "it is gone"));
+    // An answer in place of that one is told anew.
+    sends(&other, "Ash", true);
+    assert_eq!(store.untold("lamps").unwrap(), []);
+    assert!(store.next_line().unwrap().unwrap().text.contains("Ash"));
 }
 
-/// An app that ends while it tells a session leaves the telling to the user,
-/// as the session may have heard; one that knows it has not leaves it to any
-/// app (ahjo-5rhb).
+/// Desk apps told the sessions before the server did. What they left is not
+/// known to have arrived: the user sees it and has it told, and nothing does
+/// by itself.
 #[test]
-fn a_telling_is_kept_until_its_app_says_what_came_of_it() {
+fn what_an_older_desk_left_to_be_told_waits_for_the_user() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
-    let asked = Draft {
-        session: Some("lamp-maker".into()),
-        ..draft("Which wood?")
-    };
-    let ask = store.post("lamps", asked, None).unwrap();
-    let send = |store: &Store, option: &str, to_tell| {
-        let seen = saw(&store.ask("lamps", "L1").unwrap());
-        let answer = pick(option);
-        (store.answer_to_tell("lamps", &ask.id, seen, answer, None, to_tell)).unwrap();
-    };
-    let is = |store: &Store, now| {
-        let kept = store.untold("lamps", now).unwrap();
-        kept.first().map(|it| (it.telling, it.why.clone()))
-    };
-    let take = |store: &Store, again: Option<&str>, now| {
-        let taken = store.take_telling("lamps", "L1", 1, again, now);
-        taken.unwrap().map(|(_, claim)| claim)
-    };
-    let end = |store: &Store, claim: &str, outcome, why| {
-        store
-            .end_telling("lamps", "L1", claim, outcome, why)
-            .unwrap()
-    };
-    let known = |telling| Some((telling, String::new()));
-    let (start, over) = (1_000, 10_000_000);
-
-    send(&store, "Oak", false);
-    assert_eq!(is(&store, start), None, "its app tells nobody");
-    send(&store, "Oak", true);
-    assert_eq!(is(&store, start), known(Telling::Free));
-
-    let first = take(&store, None, start).expect("free");
-    assert_eq!(take(&store, None, start), None, "another app has it");
-    assert_eq!(
-        take(&store, Some(&first), start),
-        None,
-        "nor again meanwhile"
-    );
-    assert_eq!(is(&store, start), known(Telling::Held));
-    assert!(end(&store, &first, Outcome::NotSent, ""));
-    assert_eq!(is(&store, start), known(Telling::Free));
-
-    // The app ended, and the server started anew.
-    let second = take(&store, None, start).expect("free again");
+    for title in ["Which wood?", "Which wick?"] {
+        let session = Some("lamp-maker".to_owned());
+        let asked = Draft {
+            session,
+            ..draft(title)
+        };
+        let ask = store.post("lamps", asked, None).unwrap();
+        (store.answer("lamps", &ask.id, saw(&ask), pick("Oak"), None)).unwrap();
+    }
     drop(store);
+    let db = rusqlite::Connection::open(dir.path().join("desk.sqlite")).unwrap();
+    db.execute_batch(
+        "INSERT INTO delivery (ask, target, change, due) VALUES (1, 'session', 1, 0); \
+         INSERT INTO delivery (ask, target, change, due) VALUES (2, 'session', 1, 1);",
+    )
+    .unwrap();
     let store = open(dir.path());
-    assert_eq!(is(&store, start), known(Telling::Held));
-    assert_eq!(is(&store, over), known(Telling::Unsure));
-    assert_eq!(take(&store, None, over), None, "nobody by itself");
-    assert!(!end(&store, &first, Outcome::Told, ""), "an old claim");
-
-    // The user said so.
-    assert_eq!(take(&store, Some(&first), over), None, "of an older doubt");
-    let third = take(&store, Some(&second), over).expect("again");
-    assert!(!end(&store, &second, Outcome::NotSent, ""));
-    assert_eq!(is(&store, over), known(Telling::Held));
-    assert!(end(&store, &third, Outcome::Unsure, "no Enter"));
-    let unsure = Some((Telling::Unsure, "no Enter".to_owned()));
-    assert_eq!(is(&store, over), unsure);
-    // His word for the second is spent: what the third did, he has not heard.
-    assert_eq!(take(&store, Some(&second), over), None);
-    assert_eq!(store.untold("lamps", over).unwrap()[0].claim, third);
-
-    // The word of the last one who took it counts late too, but not for an
-    // answer that took the place of the one it told.
-    send(&store, "Ash", true);
-    assert!(!end(&store, &third, Outcome::Told, ""));
-    assert_eq!(is(&store, over), known(Telling::Free));
-    let last = take(&store, None, start).unwrap();
-    assert_eq!(is(&store, over), known(Telling::Unsure));
-    assert!(end(&store, &last, Outcome::Told, ""));
-    assert_eq!(is(&store, over), None);
+    assert!(store.next_line().unwrap().is_none());
+    let untold = store.untold("lamps").unwrap();
+    assert_eq!((&*untold[0].id, &*untold[1].id), ("L1", "L2"));
+    assert!(!untold[0].why.contains("may have"), "{untold:?}");
+    assert!(untold[1].why.contains("may have been told"), "{untold:?}");
+    let line = store.untold_line("lamps", "L1").unwrap();
+    assert!(
+        line.text.contains("L1") && line.text.contains("Oak"),
+        "{line:?}"
+    );
 }
 
 /// The user's desks were made before answers could be stored.

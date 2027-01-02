@@ -270,12 +270,8 @@ async fn next_look(ctx: &Ctx, changed: &mut tokio::sync::watch::Receiver<u64>) {
 }
 
 /// Waits, at most [`DRAFT_WAIT`], while the user has something half written
-/// in the pane's composer, so that most sends of an agent need no second try.
-/// Anyone else is told at once: Desk says so to the user and tries again.
+/// in the pane's composer, so that most sends of a program need no second try.
 pub(crate) async fn draft_gone(ctx: &Ctx, pane: PaneId) -> Result<()> {
-    if ahjo_node_kit::from::sender().is_none() {
-        return Ok(());
-    }
     let _follow = ctx.hub.subscribe(pane);
     let _ = visible(ctx, pane).await;
     let mut changed = ctx.hub.watch();
@@ -1211,7 +1207,9 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
         }
         _ => {
             let text = said(text, args.issue.as_deref(), runs_agent(&ctx, pane).await?)?;
-            draft_gone(&ctx, pane).await?;
+            if ahjo_node_kit::from::sender().is_some() {
+                draft_gone(&ctx, pane).await?;
+            }
             ctx.hub.deliver(pane, text, true).await?.await?;
             false
         }

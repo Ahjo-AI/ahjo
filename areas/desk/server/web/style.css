@@ -96,7 +96,7 @@ main{overflow:auto;min-height:0;position:relative}
 .stored-on b{display:block}
 #untold form{display:flex;flex-wrap:wrap;gap:8px;padding-top:8px}
 #untold select{font:inherit;font-size:16px;height:42px;min-width:0;flex:1 1 130px;padding:0 10px;background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:var(--radius)}
-#untold button{background:var(--go);color:var(--go-ink);border:var(--go-border);height:42px;padding:0 14px;border-radius:var(--radius);font-weight:700;font-size:16px}
+#untold .primary{background:var(--go);color:var(--go-ink);border:var(--go-border);height:42px;padding:0 14px;border-radius:var(--radius);font-weight:700;font-size:16px}
 .stored-on .link{display:inline-block;margin-right:18px}
 @media(max-width:899px){#stored-pane{max-height:none}}
 
@@ -245,6 +245,8 @@ main{overflow:auto;min-height:0;position:relative}
 .toast{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:30;background:var(--toast);color:var(--toast-ink);border:var(--card-border);padding:11px 18px;border-radius:var(--radius);font-size:16px;box-shadow:0 6px 24px #0007;max-width:90vw}
 /* Over the answer's buttons, not on them. */
 #undo{bottom:160px}
+#notice.offers{width:min(600px,90vw)}
+#notice .link{display:inline-block;margin:6px 18px -6px 0;padding:6px 0;color:inherit;text-decoration:underline}
 #undo .link{display:inline-block;margin:-11px -18px -11px 0;padding:11px 18px;color:inherit;text-decoration:underline}
 .empty{max-width:440px;margin:20vh auto;text-align:center;color:var(--muted);padding:0 20px}
 .empty h2{font-family:var(--display);text-transform:var(--display-case);letter-spacing:var(--display-track);color:var(--title);font-weight:700;font-size:26px;margin:0 0 6px}

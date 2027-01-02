@@ -1,29 +1,63 @@
-// Until the session has heard, and never on a later round; the one chosen is where a Desk app tells it.
-let untold = [{id: 'L1', round: 1, session: 'lamp-maker'}];
-const log = [];
+// A session that was not told is said once, with why, and never on a later round; the one chosen is told.
+let untold = [];
+const log = [], said = [];
+let offers = [];
+notify = (words, failed, ways = []) => { said.push([words, !!failed]); offers = ways; };
 call = async (command, asked) => {
   log.push([command, asked]);
   if (command === 'untold_list') return {asks: untold};
+  if (command === 'untold_drop') untold = untold.filter(it => it.line !== asked.line);
   if (command === 'stored_list') return {askers: ['lamp-maker', 'shade-maker']};
-  if (command === 'ask_take') untold = [];
+  if (command === 'untold_tell') {
+    if (asked.session === 'lamp-maker') throw new Error('no agent runs there');
+    untold = [];
+  }
   return {};
 };
 const shown = () => nodes['#untold'].innerHTML;
-const box = nodes['#untold'] = node();
+nodes['#untold'] = node();
 state.id = 'L1';
 state.ask = {id: 'L1', round: 1, status: 'answered'};
 await readUntold();
-await turns();
-assert.match(shown(), /lamp-maker has not been told of your answer yet/);
-assert.match(shown(), /<option>shade-maker/);
-untold = [{...untold[0], telling: 'unsure'}];
+untold = [{id: 'L1', round: 1, session: 'lamp-maker', why: 'it is gone'}];
 await readUntold();
-assert.match(shown(), /may not have been told/);
-assert.ok(!shown().includes('<form'), 'only the app tells that one again');
+await readUntold();
+await turns();
+assert.same(said, [['Your answer to L1 is saved, but lamp-maker was not told: it is gone', true]], 'said once');
+assert.match(shown(), /lamp-maker was not told of your answer/);
+assert.match(shown(), /it is gone/);
+assert.match(shown(), /<option>shade-maker/);
 state.ask = {...state.ask, round: 2};
 await readUntold();
 assert.equal(shown(), '');
 state.ask = {...state.ask, round: 1};
+await tellSession('L1', 'lamp-maker');
+await turns();
+assert.match(said.at(-1)[0], /lamp-maker was not told: no agent runs there/);
+assert.match(shown(), /<option>shade-maker/, 'it can be sent again');
 await tellSession('L1', 'shade-maker');
-assert.same(log.find(([name]) => name === 'ask_take')[1], {ids: ['L1'], session: 'shade-maker'});
+assert.same(log.findLast(([name]) => name === 'untold_tell')[1], {id: 'L1', session: 'shade-maker'});
 assert.equal(shown(), '', 'told, it says nothing');
+untold = ['L1', 'L2', 'L3'].map(id => ({id, round: 1, session: 'lamp-maker', why: 'it is gone'}));
+untold.forEach((it, at) => it.line = at + 1);
+state.untold = null;
+await readUntold();
+assert.match(said.at(-1)[0], /^Your answer to L3 .*it is gone\. 2 more under Answered$/, 'also those there at the start');
+// Presses what stands at a place among the offers, if anything does.
+const press = async at => { offers[at]?.[1](); await turns(); };
+await press(1);
+assert.equal(said.at(-1)[0], 'Your answer to L3 stays saved and is not sent. 2 more were not told.');
+await press(1);
+assert.equal(untold.length, 2, 'a second click at the same place drops no other');
+assert.same(log.findLast(([name]) => name === 'untold_drop')[1], {id: 'L3', line: 3});
+await press(0);
+assert.match(said.at(-1)[0], /^Your answer to L2 .*1 more under Answered$/, 'the next shows when asked for');
+await press(1);
+assert.match(said.at(-1)[0], /^Your answer to L2 stays .* 1 more was not told\.$/);
+await press(0);
+assert.match(said.at(-1)[0], /^Your answer to L1 .*it is gone$/);
+await tellSession('L1', 'lamp-maker');
+assert.equal(untold.length, 1, 'refused, it waits');
+await dropUntold(untold[0]);
+assert.equal(untold.length, 0);
+assert.equal(said.at(-1)[0], 'Your answer to L1 stays saved and is not sent.');

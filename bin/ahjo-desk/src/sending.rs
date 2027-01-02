@@ -103,11 +103,7 @@ enum Now {
 enum Stage {
     Undo(Instant),
     Sending,
-    Sent {
-        since: Instant,
-        /// The session that was told.
-        told: Option<String>,
-    },
+    Sent { since: Instant },
 }
 
 /// The last answer of this sitting, as the foot of the list shows it.
@@ -141,11 +137,9 @@ pub struct Outgoing {
     /// Why the desk did not take an answer, until he sends it again.
     refused: HashMap<DraftKey, String>,
     latest: Option<Latest>,
-    /// What follows answers the desks have, under way: their sessions told,
-    /// a closed work's sessions ended.
+    /// What follows answers the desks have, under way: a
+    /// session told by hand, a closed work's sessions ended.
     following: usize,
-    /// Those of them that are a note to a session.
-    notes: usize,
     /// He is leaving, once what is on its way is done.
     leaving: Option<Leaving>,
 }
@@ -162,27 +156,19 @@ pub(crate) enum Leave {
 struct Leaving {
     how: Leave,
     window: AnyWindowHandle,
-    /// What says so, and when it was said.
-    words: &'static str,
+    /// When it was said that he is.
     said: SystemTime,
 }
 
 impl Leave {
-    /// What he hears when he leaves and something of his is not finished: the
-    /// desk has all of it, and `only_notes` to sessions wait, or not.
-    fn words(self, only_notes: bool) -> &'static str {
-        match (self, only_notes) {
-            (Leave::Close, false) => {
+    /// What he hears when he leaves and something of his is not finished.
+    fn words(self) -> &'static str {
+        match self {
+            Leave::Close => {
                 "Finishing with your last answers, then closing. Close again to leave without them."
             }
-            (Leave::Restart, false) => {
+            Leave::Restart => {
                 "Finishing with your last answers, then restarting. Restart again to leave without them."
-            }
-            (Leave::Close, true) => {
-                "The desk has your answers. Closing once their sessions are told. Close again to leave now, and they are not told."
-            }
-            (Leave::Restart, true) => {
-                "The desk has your answers. Restarting once their sessions are told. Restart again to leave now, and they are not told."
             }
         }
     }
@@ -202,12 +188,6 @@ impl Outgoing {
             || !self.posting.is_empty()
             || !self.line.is_empty()
             || self.following > 0
-    }
-
-    /// The desks have all of his, and notes to sessions are still to go.
-    fn has_only_notes(&self) -> bool {
-        let is_sent = self.undoable.is_empty() && self.posting.is_empty() && self.line.is_empty();
-        is_sent && self.notes > 0 && self.following == self.notes
     }
 
     /// His last answer can still be taken back.
@@ -577,12 +557,10 @@ impl DeskApp {
             return true;
         }
         self.stays(cx);
-        let words = how.words(self.has_only_notes());
-        let said = Status::lasting(words);
+        let said = Status::lasting(how.words());
         self.outgoing.leaving = Some(Leaving {
             how,
             window: window.window_handle(),
-            words,
             said: said.at,
         });
         self.frame.update(cx, |f, cx| f.report(said, cx));
@@ -598,20 +576,14 @@ impl DeskApp {
         self.outgoing.leaving.is_some()
     }
 
-    /// Something he did here is not finished: an answer, a check of his
-    /// work, or an answer handed to another session.
+    /// Something he did here is not finished: an answer, or a check of his work.
     fn is_busy(&self) -> bool {
-        self.outgoing.is_busy() || self.is_checked() || !self.handing.is_empty()
+        self.outgoing.is_busy() || self.is_checked()
     }
 
     /// A check of his work runs. A desk he turned off says no more of its own.
     fn is_checked(&self) -> bool {
         (self.checking.keys()).any(|key| self.desks[key.0].shown)
-    }
-
-    /// All that is not finished are notes to sessions: the desk has the rest.
-    fn has_only_notes(&self) -> bool {
-        self.outgoing.has_only_notes() && !self.is_checked() && self.handing.is_empty()
     }
 
     /// He does not leave after all: something wants him here.
@@ -627,7 +599,7 @@ impl DeskApp {
     /// Leaves as he asked, now that nothing of his is to be done.
     pub(crate) fn leave_when_done(&mut self, cx: &mut Context<Self>) {
         if self.is_busy() {
-            return self.say_leaving(cx);
+            return;
         }
         let Some(leaving) = self.outgoing.leaving.take() else {
             return;
@@ -643,35 +615,6 @@ impl DeskApp {
                     Leave::Restart => updates.update(cx, |u, cx| u.restart(window, cx)),
                 });
         });
-    }
-
-    /// Says what he leaves without now, when that has changed since he heard.
-    fn say_leaving(&mut self, cx: &mut Context<Self>) {
-        let only_notes = self.has_only_notes();
-        let Some(leaving) = &mut self.outgoing.leaving else {
-            return;
-        };
-        let words = leaving.how.words(only_notes);
-        // What was said after it stands.
-        let shown = self.frame.read(cx).status_shown().map(|said| said.at);
-        if words == leaving.words || shown != Some(leaving.said) {
-            return;
-        }
-        let said = Status::lasting(words);
-        (leaving.words, leaving.said) = (words, said.at);
-        self.frame.update(cx, |f, cx| f.report(said, cx));
-    }
-
-    /// A note to a session begins.
-    pub(crate) fn note_begins(&mut self) {
-        self.outgoing.notes += 1;
-        self.follows();
-    }
-
-    /// It ended, as [`Self::followed`].
-    pub(crate) fn note_ended(&mut self, well: bool, cx: &mut Context<Self>) {
-        self.outgoing.notes -= 1;
-        self.followed(well, cx);
     }
 
     /// Something that follows an answer begins.
@@ -726,14 +669,10 @@ impl DeskApp {
         self.take_now(key.0, now);
         self.has_arrived(draft, cx);
         match way {
-            // A dropped ask wakes nobody: no note to its session.
             Way::Dropped => self.drop_stored(key, cx),
             Way::Closed(shown) => self.end_work(key.clone(), shown, cx),
             Way::Sent | Way::Elsewhere | Way::Stored | Way::Unstored => {
                 self.desks[key.0].stored.retain(|it| it.id != key.1);
-                if let Some(ask) = self.ask(key).cloned() {
-                    self.tell(key.0, &ask, cx);
-                }
             }
         }
     }
@@ -812,7 +751,7 @@ impl DeskApp {
             && latest.answers.iter().all(|(_, has_arrived)| *has_arrived)
         {
             let since = cx.background_executor().now();
-            latest.stage = Stage::Sent { since, told: None };
+            latest.stage = Stage::Sent { since };
             // With the list away it is said for a moment.
             cx.spawn(async move |this, cx| {
                 let moment = Duration::from_millis(tokens::TOAST_MS);
@@ -859,29 +798,6 @@ impl DeskApp {
             self.open(Some(key.clone()), cx);
         }
         self.begin(gesture, opens, Card::Stays);
-    }
-
-    /// The session `session` was told of his answer to `ask` on desk `d`.
-    pub(crate) fn told(&mut self, d: usize, ask: &Ask, session: String, cx: &mut Context<Self>) {
-        let at: DraftKey = (self.desks[d].place.url.clone(), ask.id.clone(), ask.round());
-        match &mut self.outgoing.latest {
-            Some(Latest {
-                answers,
-                stage: Stage::Sent { told, .. },
-                ..
-            }) if answers.iter().any(|it| it.0 == at) => {
-                *told = Some(session);
-                cx.notify();
-            }
-            // A job whose check passed says so in a moment's word.
-            _ => {
-                let said = self.frame.read(cx).toast.as_ref().map(|t| t.text.clone());
-                let of_it = format!("Done · {} · ", ask.title);
-                if let Some(words) = said.filter(|words| words.starts_with(&of_it)) {
-                    self.toast(format!("{words} · {session} told"), cx);
-                }
-            }
-        }
     }
 
     /// Why the desk did not take his answer to `ask` on desk `d`.
@@ -1009,12 +925,6 @@ impl DeskApp {
         now: Instant,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let told = match &latest.stage {
-            Stage::Sent {
-                told: Some(name), ..
-            } => Some(format!(" · {name} told")),
-            _ => None,
-        };
         div()
             .flex()
             .items_center()
@@ -1027,7 +937,7 @@ impl DeskApp {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(format!("{}{}", latest.way_now(), told.unwrap_or_default())),
+                    .child(latest.way_now()),
             )
             .children(self.undo_button(t, latest, now, cx))
             .into_any_element()

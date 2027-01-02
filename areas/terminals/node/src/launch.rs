@@ -575,7 +575,7 @@ pub async fn delete(backend: &dyn Backend, session: &str, created: Option<i64>) 
 pub async fn check_made(backend: &dyn Backend, session: &str, created: i64) -> Result<()> {
     let args = ["display-message", "-p", "-t", session, "#{session_created}"];
     if run(backend, &args).await?.trim() != created.to_string() {
-        bail!("{}", ahjo_term::NOT_THAT_SESSION);
+        bail!(ahjo_term::NoSession(ahjo_term::NOT_THAT_SESSION.into()));
     }
     Ok(())
 }

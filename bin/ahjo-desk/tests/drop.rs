@@ -1,6 +1,6 @@
 //! Drop (ahjo-q1zg): an ask no longer worth answering leaves his list
-//! without waking its agent. It waits out an undo, goes to the desk's drop
-//! with his words, and no note reaches the asking session.
+//! and goes to the desk's drop with his words, once it has waited out an
+//! undo.
 
 mod support;
 
@@ -8,14 +8,10 @@ use serde_json::json;
 use support::*;
 
 #[gpui::test]
-fn a_dropped_ask_leaves_the_list_and_tells_no_session(cx: &mut gpui::TestAppContext) {
-    let mut ask = picture_ask("AH7");
-    ask["session"] = json!("the-asker");
-    let desk = FakeDesk::start(vec![ask, picture_ask("AH8")]);
-    // The asking session lives, so an answer would tell it.
-    let node = FakeNode::start(&["the-asker"], &[]);
+fn a_dropped_ask_leaves_the_list(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![picture_ask("AH7"), picture_ask("AH8")]);
     let dir = scratch("drop");
-    let (app, cx) = open_told(&desk, &node, &dir, cx);
+    let (app, cx) = open(&desk, &dir, cx);
     app.update(cx, |a, cx| a.open(Some((0, "AH7".into())), cx));
     cx.run_until_parked();
     cx.simulate_input("An experiment I am burying.");
@@ -44,11 +40,6 @@ fn a_dropped_ask_leaves_the_list_and_tells_no_session(cx: &mut gpui::TestAppCont
     });
     cx.executor().advance_clock(undo);
     cx.run_until_parked();
-    assert!(
-        node.sent().is_empty(),
-        "no session is told: {:?}",
-        node.sent()
-    );
     app.read_with(cx, |a, _| {
         assert!(!a.queue().contains(&(0, "AH7".into())), "off his list");
         // AH124: what he dropped stays findable with what he decided,

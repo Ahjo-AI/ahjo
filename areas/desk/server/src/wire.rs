@@ -2,7 +2,7 @@
 
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract as wire;
-use ahjo_desk_engine::{DraftAnswer, DraftComment, End, Outcome, Seen, Telling, Untold};
+use ahjo_desk_engine::{DraftAnswer, DraftComment, End, Seen};
 use schemars::JsonSchema;
 
 /// A command that names its desk.
@@ -36,9 +36,8 @@ on_desk!(
     AttachmentList,
     StoredSave,
     StoredList,
+    UntoldDrop,
     UntoldList,
-    UntoldTake,
-    UntoldEnd,
     InboxList,
     InboxMarkSeen
 );
@@ -92,33 +91,5 @@ pub(crate) fn end(how: wire::End, comment: String) -> End {
         wire::End::Close => End::Close,
         wire::End::Withdraw => End::Withdraw,
         wire::End::Drop => End::Drop(comment),
-    }
-}
-
-pub(crate) fn untold(it: Untold) -> wire::Untold {
-    let now = it.ask.now;
-    wire::Untold {
-        id: it.ask.id,
-        round: now.round,
-        session: now.posted.session.unwrap_or_default(),
-        tmux: now.posted.tmux,
-        telling: match it.telling {
-            Telling::Free => wire::Telling::Free,
-            Telling::Held => wire::Telling::Held,
-            Telling::Unsure => wire::Telling::Unsure,
-        },
-        why: it.why,
-        claim: match it.telling {
-            Telling::Unsure => it.claim,
-            Telling::Free | Telling::Held => String::new(),
-        },
-    }
-}
-
-pub(crate) fn outcome(it: wire::Outcome) -> Outcome {
-    match it {
-        wire::Outcome::Told => Outcome::Told,
-        wire::Outcome::NotSent => Outcome::NotSent,
-        wire::Outcome::Unsure => Outcome::Unsure,
     }
 }

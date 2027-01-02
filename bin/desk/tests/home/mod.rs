@@ -60,7 +60,10 @@ impl Home {
             .env("APPDATA", self.dir.path().join(".config"))
             .env("USER", "robin");
         let own = self.dir.path().join("bin");
-        if own.join("bd").is_file() {
+        if ["bd", "ahjo"]
+            .iter()
+            .any(|own_program| own.join(own_program).is_file())
+        {
             command.env("PATH", format!("{}:/usr/bin:/bin", own.display()));
         }
         // Windows opens no socket without it.
@@ -95,6 +98,35 @@ impl Home {
             .status()
             .unwrap();
         assert!(wrote.success());
+    }
+
+    /// An Ahjo Swarm, whose `ahjo` adds what it is asked to the file `told`, a
+    /// line each time. It fails as [`fails`](Self::fails) says, and
+    /// hangs while there is a file `ahjo-hangs`.
+    #[cfg(unix)]
+    pub fn swarm(&self) {
+        self.file(".config/ahjo/node", "test");
+        self.program(
+            "ahjo",
+            r#"cd "$HOME"; echo "$*" >> told
+while [ -e ahjo-hangs ]; do sleep 0.1; done
+[ -e ahjo-fails ] || exit 0
+cat ahjo-fails; exit 1"#,
+        );
+    }
+
+    /// From now on a session's node refuses each line, with this error.
+    #[cfg(unix)]
+    pub fn fails(&self, code: &str, message: &str) {
+        let error = serde_json::json!({ "error": { "code": code, "message": message } });
+        self.file("ahjo-fails", error.to_string());
+    }
+
+    /// The lines of the file `told`.
+    pub fn typed(&self) -> Vec<String> {
+        let told = std::fs::read_to_string(self.dir.path().join("told"));
+        let lines = told.unwrap_or_default();
+        lines.lines().map(str::to_owned).collect()
     }
 
     /// A `bd` whose store, wherever it runs, holds `beads`. It keeps each

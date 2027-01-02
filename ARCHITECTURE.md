@@ -83,14 +83,15 @@ These boundaries hold across them:
   instruction. An original is deleted for good only by the user's own command
   (AH257), which no chat, agent or timer is offered. This is being built
   (ahjo-q9n4.17).
-- **The Desk app talks to Ahjo Desk's server**, and to a node only for
-  the sessions its asks are about. It tells the session an answer is for,
-  and when the session or its agent is gone it offers the live session that
-  works on the ask's project, or starts one there (ahjo-vr6w). Close work on
-  a Completion notice has the node end the sessions started for its issue
-  that the user was shown (AH161). The desk owns its store: Desk keeps marks
-  in the desk's one format and moves an ask's tie to a session through the
-  desk, never writing the store.
+- **Ahjo Desk's server tells the session an answer is for.** It saves the
+  answer first and then types one line there, once, by running `ahjo session
+  send` as anyone could: it knows nothing else of Ahjo Swarm, and where that
+  does not run nobody is told. What fails waits for the user, who can have it
+  sent to a session of their choice. The Desk app talks to that server, and
+  to a node only to list its sessions and for Close work (ahjo-s8on4.4).
+  Close work on a Completion notice has the node end the sessions started for
+  its issue that the user was shown (AH161). The desk owns its store: the app
+  keeps marks in the desk's one format and never writes the store itself.
 - **Sessions survive the node.** tmux holds terminal sessions on Linux and
   WSL, and the session holder (`engine/holder`) holds them on Windows.
   Installing, upgrading or restarting Ahjo never stops a session.

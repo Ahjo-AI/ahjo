@@ -6,9 +6,8 @@ mod home;
 use std::time::{Duration, Instant};
 
 use ahjo_desk_contract::{
-    ATTACHED_PATH, AskShow, Copied, DeskWait, DiscussionDrop, DiscussionTake, Outcome, Status,
-    Stored, StoredDiscuss, StoredDrop, StoredList, StoredListed, StoredRef, StoredSave, StoredSend,
-    Telling, TypedCommand, UntoldEnd, UntoldList, UntoldTake, Verdict,
+    ATTACHED_PATH, AskShow, Copied, DeskWait, Status, Stored, StoredDiscuss, StoredDrop,
+    StoredList, StoredListed, StoredRef, StoredSave, StoredSend, TypedCommand, UntoldTell, Verdict,
 };
 use home::{Home, http};
 
@@ -185,10 +184,6 @@ fn several_stored_answers_go_each_once_and_one_refused_stays() {
     let told = read(&home, "beads/lamps-1/comments");
     assert_eq!(told.matches("secretly").count(), 2, "{told}");
     assert!(!told.contains("L2 Robin"), "{told}");
-    // Their session is to be told as of any answer given in the browser.
-    let untold = home.call(&UntoldList { desk: None }).unwrap();
-    let untold: Vec<String> = untold.asks.into_iter().map(|it| it.id).collect();
-    assert_eq!(untold, ["L1", "L3"]);
 }
 
 #[test]
@@ -225,8 +220,9 @@ fn an_open_app_hears_of_a_stored_answer_and_an_agent_that_waits_does_not() {
 }
 
 #[test]
-fn thinking_goes_to_one_session_once_and_stays_stored() {
+fn thinking_goes_to_one_session_and_stays_stored() {
     let home = lamps();
+    home.swarm();
     let _server = home.serve();
     ask(&home);
     ask(&home);
@@ -237,181 +233,58 @@ fn thinking_goes_to_one_session_once_and_stays_stored() {
     with_file.attachments = vec![plan.clone()];
     home.call(&with_file).unwrap();
     home.call(&answer("L2", "Ash")).unwrap();
-    let start = |asks: Vec<StoredRef>, tells: bool| {
+    let discuss = |asks: Vec<StoredRef>| {
         home.call(&StoredDiscuss {
             asks,
             session: "carpenter".into(),
+            created: Some(7),
             note: "Do these fit?".into(),
-            tells,
         })
     };
-    let discuss = |asks| start(asks, false).map(|it| it.discussion);
     let shown = named(&listed(&home).stored);
-    let made = discuss(shown.clone()).unwrap();
-    let take = |id: i64| home.call(&DiscussionTake { id }).unwrap().text;
-    let untold = home.call(&UntoldList { desk: None }).unwrap();
-    assert_eq!(
-        (untold.asks.len(), untold.discussions),
-        (0, vec![made.clone()])
-    );
-    let text = take(made.id).unwrap();
+    discuss(shown.clone()).unwrap();
+    let text = read(&home, "told");
     for part in [
-        "[from Ahjo Desk · Robin's thinking on L1, L2]\n",
+        "session send carpenter [from Ahjo Desk · Robin's thinking on L1, L2]\n",
         "not decisions",
         "Start nothing",
         "Robin's note: Do these fit?",
         "Robin: picked Oak",
         "Robin: picked Ash",
         "my plan.txt: http://",
+        "--created 7",
     ] {
         assert!(text.contains(part), "{part} is not in {text}");
     }
-    assert_eq!(take(made.id), None, "one app tells it");
     let left = listed(&home).stored;
     assert_eq!(named(&left), shown, "they stay stored");
     for id in ["L1", "L2"] {
         let desk = None;
-        let ask = home
-            .call(&AskShow {
-                desk,
-                id: id.into(),
-            })
-            .unwrap();
+        let id = id.into();
+        let ask = home.call(&AskShow { desk, id }).unwrap();
         assert_eq!((ask.now.status, ask.now.answer), (Status::Open, None));
     }
     assert_eq!(read(&home, "beads/lamps-1/comments"), "");
 
-    // An app that tells the session itself is given the text at once, alone.
-    let told = start(shown.clone(), true).unwrap();
-    assert_eq!(told.text, Some(text));
-    assert_eq!(take(told.discussion.id), None);
-
-    // One that could not be told is no longer to be.
-    let lost = discuss(shown.clone()).unwrap();
-    home.call(&DiscussionDrop { id: lost.id }).unwrap();
-    assert_eq!(take(lost.id), None);
+    home.fails("no_agent", "no coding agent runs there");
+    let refused = discuss(shown.clone()).unwrap_err();
+    assert_eq!(
+        (&*refused.code, &*refused.message),
+        ("not_told", "no agent runs in the pane it shows")
+    );
     // Of an answer changed since, nothing is shared.
+    let told = read(&home, "told");
     let again = StoredSave {
         stored: shown[1].change,
         ..answer("L2", "Oak")
     };
     home.call(&again).unwrap();
     assert_eq!(discuss(shown.clone()).unwrap_err().code, "stored_changed");
+    assert_eq!(read(&home, "told"), told);
     // Nor is what was not seen dropped.
     home.call(&StoredDrop { asks: shown }).unwrap();
     let left = listed(&home).stored;
     assert_eq!((left.len(), &*left[0].answer.options[0]), (1, "Oak"));
-}
-
-/// What happens to an answer between the asking and the telling is told as it
-/// then is, or not at all.
-#[test]
-fn a_discussion_that_waited_is_told_as_the_answers_then_stand() {
-    let home = lamps();
-    let _server = home.serve();
-    for id in ["L1", "L2", "L3"] {
-        ask(&home);
-        home.call(&answer(id, "Oak")).unwrap();
-    }
-    let shown = named(&listed(&home).stored);
-    let discuss = |asks: &[StoredRef]| {
-        let asked = StoredDiscuss {
-            asks: asks.to_vec(),
-            session: "carpenter".into(),
-            note: String::new(),
-            tells: false,
-        };
-        home.call(&asked).unwrap().discussion.id
-    };
-    let take = |id: i64| home.call(&DiscussionTake { id }).unwrap().text;
-    let waits = |home: &Home| home.call(&UntoldList { desk: None }).unwrap().discussions;
-    let (all, one) = (discuss(&shown), discuss(&shown[..1]));
-    // L1 is dropped, L2 stored anew and L3 sent.
-    let drop = StoredDrop {
-        asks: shown[..1].to_vec(),
-    };
-    home.call(&drop).unwrap();
-    let again = StoredSave {
-        stored: shown[1].change,
-        ..answer("L2", "Ash")
-    };
-    home.call(&again).unwrap();
-    let send = StoredSend {
-        asks: shown[2..].to_vec(),
-        via: None,
-        to_tell: false,
-    };
-    home.call(&send).unwrap();
-    assert_eq!(waits(&home).len(), 1, "nothing is left of the other");
-    assert_eq!(take(one), None);
-    let text = take(all).unwrap();
-    assert!(text.contains("thinking on L2]"), "{text}");
-    assert!(text.contains("Robin: picked Ash"), "{text}");
-    // Nor does an answer stored later take up a discussion that is over.
-    let last = named(&listed(&home).stored);
-    let gone = discuss(&last);
-    home.call(&StoredDrop { asks: last }).unwrap();
-    home.call(&answer("L2", "Oak")).unwrap();
-    assert_eq!((waits(&home).len(), take(gone)), (0, None));
-}
-
-/// A Desk app that sends may never hear that it did: the desk keeps who is
-/// still to be told.
-#[test]
-fn a_telling_waits_on_the_desk_for_the_app_that_takes_it() {
-    let home = lamps();
-    let _server = home.serve();
-    ask(&home);
-    home.call(&answer("L1", "Oak")).unwrap();
-    let send = StoredSend {
-        asks: named(&listed(&home).stored),
-        via: None,
-        to_tell: true,
-    };
-    assert_eq!(
-        home.call(&send).unwrap().sent[0]
-            .ask
-            .now
-            .answer
-            .as_ref()
-            .unwrap()
-            .via,
-        None
-    );
-    let again = home.call(&send).unwrap();
-    assert_eq!((again.sent.len(), again.refused.len()), (0, 0));
-    let take = || {
-        let asked = UntoldTake {
-            desk: None,
-            id: "L1".into(),
-            round: 1,
-            again: None,
-        };
-        let taken = home.call(&asked).unwrap();
-        taken.ask.map(|_| taken.claim)
-    };
-    let end = |claim: &str, outcome| {
-        let asked = UntoldEnd {
-            desk: None,
-            id: "L1".into(),
-            claim: claim.into(),
-            outcome,
-            why: String::new(),
-        };
-        home.call(&asked).unwrap().ended
-    };
-    let kept = || {
-        let untold = home.call(&UntoldList { desk: None }).unwrap().asks;
-        untold.first().map(|it| it.telling)
-    };
-    assert_eq!(kept(), Some(Telling::Free));
-    let first = take().unwrap();
-    assert_eq!((take(), kept()), (None, Some(Telling::Held)));
-    assert!(end(&first, Outcome::NotSent));
-    let second = take().expect("nothing of it was sent");
-    assert!(!end(&first, Outcome::Told), "not its to end any more");
-    assert!(end(&second, Outcome::Told));
-    assert_eq!((take(), kept()), (None, None));
 }
 
 /// An agent may have the whole of `/mcp`: what the user stored is not there.
@@ -439,8 +312,7 @@ fn no_mcp_door_lists_or_runs_what_is_stored() {
         StoredSend::NAME,
         StoredDrop::NAME,
         StoredDiscuss::NAME,
-        DiscussionTake::NAME,
-        DiscussionDrop::NAME,
+        UntoldTell::NAME,
     ] {
         assert!(!listed.contains(&format!("\"{name}\"")), "{name}");
         let ran = post(

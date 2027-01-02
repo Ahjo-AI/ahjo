@@ -12,16 +12,12 @@ use crate::model::{Answer, Ask};
 use ahjo_app_kit::Error;
 use ahjo_app_kit::connection::{ConnectionEdit, ConnectionListed};
 use ahjo_app_kit::link::http;
-use ahjo_app_kit::link::server::{MAYBE_SENT, Product, is_away};
 pub use ahjo_app_kit::link::server::{OLDER, off, runtime};
+use ahjo_app_kit::link::server::{Product, is_away};
 use ahjo_app_kit::profile::{App, Profile};
 use ahjo_app_kit::settings_file::SettingsFile;
-use ahjo_desk_contract::{Discussion, StoredRef, TypedCommand};
-pub use ahjo_desk_contract::{Outcome, Telling};
-use ahjo_terminals_contract::commands::SessionSend;
-pub use ahjo_terminals_contract::{
-    HALF_WRITTEN, NO_AGENT, NOT_SUBMITTED, PANE_INPUT_BLOCKED as TAKES_NOTHING,
-};
+use ahjo_desk_contract::StoredRef;
+pub use ahjo_desk_contract::Untold;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -75,8 +71,7 @@ pub struct Config {
     /// Enter sends; Shift+Enter starts a new line. Otherwise Enter starts
     /// a new line and Ctrl+Enter sends.
     pub enter_sends: bool,
-    /// Tell the asking agent's session when an answer is sent, through
-    /// Ahjo Swarm's node.
+    /// Have the desk tell the asking agent's session when an answer is sent.
     pub tell_session: bool,
     /// The list of asks put away, for the answer's and the picture's room.
     pub fold_list: bool,
@@ -102,10 +97,6 @@ pub struct Config {
     /// talks to.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub node: String,
-    /// The launcher's agent a fresh session for an answer runs, by its id
-    /// (`claude-code`, `codex`); empty, the launcher's first.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub agent: String,
     /// The desks he turned on or off, by their address. One not named here
     /// is shown unless its project is paused or retired in the register.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -114,10 +105,6 @@ pub struct Config {
     /// (`connections`).
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub told: std::collections::BTreeSet<String>,
-    /// The answers whose offer to be told again, or to another session, he
-    /// closed, as `aside_line` names them, while their desk keeps the telling.
-    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub aside: std::collections::BTreeSet<String>,
     /// The window's title, read at the start; empty, the profile's own
     /// ([`title`]).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -128,16 +115,10 @@ pub struct Config {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub icon: String,
     /// The name his words go by on the desks (`WisQi`): the author the
-    /// desk server writes on a comment he sends, and the name a session
-    /// hears his answers under. Empty, a session hears of "the user", and
-    /// no comment is taken for his.
+    /// desk server writes on a comment he sends. Empty, no comment is taken
+    /// for his.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub user: String,
-    /// The command a session reads and takes an ask with (`desk`), as
-    /// `<command> show <id>` and `<command> take <id>`. Empty, what Desk
-    /// types into a session names no command.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub desk_command: String,
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -157,14 +138,11 @@ impl Default for Config {
             answer_h: None,
             stored_h: None,
             node: String::new(),
-            agent: String::new(),
             shown: Default::default(),
             told: Default::default(),
-            aside: Default::default(),
             title: String::new(),
             icon: String::new(),
             user: String::new(),
-            desk_command: String::new(),
             rest: Default::default(),
         }
     }
@@ -229,24 +207,10 @@ impl Config {
             .to_string()
     }
 
-    /// Who answered, as a session hears it: his name on the desks, else
-    /// "the user".
-    pub fn who(&self) -> &str {
-        match self.user.trim() {
-            "" => "the user",
-            user => user,
-        }
-    }
-
     /// Whether `author` is his name on the desks.
     pub fn is_his(&self, author: &str) -> bool {
         let user = self.user.trim();
         !user.is_empty() && author == user
-    }
-
-    /// The command a session reads an ask with, if one is set.
-    fn command(&self) -> Option<&str> {
-        Some(self.desk_command.trim()).filter(|c| !c.is_empty())
     }
 }
 
@@ -631,148 +595,7 @@ async fn call_with(
     }
 }
 
-/// Types `note` into session `session` through the node at `node` and
-/// presses Enter (the node's `session_send`), only while an agent runs there:
-/// it is refused with [`NO_AGENT`] otherwise. One it was given `once` already
-/// with the same words, and took, it does not type again, as long as it
-/// remembers: not after its restart.
-pub async fn tell(
-    node: String,
-    session: String,
-    note: String,
-    once: Option<String>,
-) -> Result<(), Error> {
-    send(&node, session, note, true, once).await
-}
-
-/// How a note goes to a session where he has something half written. Only his
-/// own press chooses one, and the node takes the Enter only as his.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Beside {
-    /// Behind his words, and all of it is sent.
-    Sent,
-    /// Behind his words, for him to send.
-    Pasted,
-}
-
-/// Puts `note` behind what he has half written in the session `to`, and sends
-/// both if he chose that.
-pub async fn tell_beside(
-    node: String,
-    to: Running,
-    note: String,
-    beside: Beside,
-) -> Result<(), Error> {
-    // He may press long after the offer came, and a tmux server started anew
-    // gives its ids out again.
-    let live = live(node.clone()).await?;
-    let is_it = |it: &Running| it.id == to.id && it.created == to.created;
-    if !live.sessions.iter().any(is_it) {
-        if live.is_partial {
-            let words = "the node cannot say now whether it runs";
-            return Err(Error::new(UNLISTED, words));
-        }
-        return Err(Error::new("not_running", "it does not run now"));
-    }
-    send(&node, to.id.clone(), format!("\n\n{note}"), false, None).await?;
-    if beside == Beside::Pasted {
-        return Ok(());
-    }
-    // An agent can miss an Enter that comes right behind a paste.
-    tokio::time::sleep(Duration::from_millis(crate::tokens::PASTE_SETTLES_MS)).await;
-    let enter = serde_json::json!({
-        "name": SessionSend::NAME,
-        "arguments": sending(to.id, String::new(), true),
-        "_meta": { ahjo_app_kit::view::BY_USER: true },
-    });
-    let entered = call_with(&node, SessionSend::NAME, enter, SEND_WITHIN).await;
-    // The note is in there by now, whatever kept the Enter out.
-    entered
-        .map(drop)
-        .map_err(|_| Error::new(NOT_SUBMITTED, "it is in the message box, not sent"))
-}
-
-/// Whether `e` says that he has something half written there.
-pub fn is_half_written(e: &Error) -> bool {
-    e.code == TAKES_NOTHING && e.message.contains(HALF_WRITTEN)
-}
-
-/// How long the node has to take a note.
-const SEND_WITHIN: Duration = Duration::from_secs(10);
-
-/// `text` for the agent in `session`, and nothing for a shell.
-fn sending(session: String, text: String, enter: bool) -> SessionSend {
-    SessionSend {
-        session,
-        text,
-        pane: None,
-        enter: Some(enter),
-        agent_only: Some(true),
-        issue: None,
-    }
-}
-
-async fn send(
-    node: &str,
-    session: String,
-    text: String,
-    enter: bool,
-    once: Option<String>,
-) -> Result<(), Error> {
-    let mut arguments = serde_json::json!(sending(session, text, enter));
-    if let Some(once) = once {
-        arguments["idempotency_key"] = once.into();
-    }
-    match call(node, SessionSend::NAME, arguments, SEND_WITHIN).await {
-        // It refuses what it does not know, and nothing is sent.
-        Err(e) if e.code == "invalid_argument" && e.message.contains("agent_only") => {
-            let words = "the node is older than this Desk and cannot keep a note out of a shell: \
-                         upgrade Ahjo there";
-            Err(Error::new(OLDER, words))
-        }
-        sent => sent.map(drop),
-    }
-}
-
-/// Whether `e` says that the node was away or is too old, and that it typed
-/// nothing.
-pub fn is_unsent(e: &Error) -> bool {
-    e.code == OLDER || (is_away(e) && !may_have_arrived(e))
-}
-
-/// Whether a note that failed with `e` may be in its session all the same.
-pub fn may_have_arrived(e: &Error) -> bool {
-    [MAYBE_SENT, NOT_SUBMITTED].contains(&e.code.as_str())
-}
-
-/// The code of an app that did not find the session to send to.
-pub const UNLISTED: &str = "unlisted";
-
-/// What came of a note that failed with `e`: only what surely typed nothing is
-/// tried again without his word.
-pub fn outcome(e: &Error) -> Outcome {
-    match is_unsent(e) || [TAKES_NOTHING, NO_AGENT, UNLISTED].contains(&e.code.as_str()) {
-        true => Outcome::NotSent,
-        false => Outcome::Unsure,
-    }
-}
-
-/// What names the `note` on his answer to `ask` for `session`, so that the node
-/// types it there once. `created`: when that began, as a tmux server started
-/// anew gives its ids out again.
-pub fn once(ask: &Ask, session: &str, created: i64, note: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    // One text to a name: with another, the node would refuse it.
-    let mut words = std::hash::DefaultHasher::new();
-    note.hash(&mut words);
-    let at = ask.answer.as_ref().map_or("", |answer| &answer.at);
-    let (id, round, words) = (&ask.id, ask.round, words.finish());
-    let named = format!("desk note {id} r{round} {at} {words:x} to {created} {session}");
-    named.chars().take(200).collect()
-}
-
-/// A session running on a node: its id there, which it is sent to by, and its
-/// name.
+/// A session on the node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Running {
     pub id: String,
@@ -789,29 +612,9 @@ pub struct Running {
 #[derive(Debug, Default)]
 pub struct Live {
     pub sessions: Vec<Running>,
-    /// A tmux server there could not be listed, or the node, just started, has
-    /// not read yet what a session runs: one that is not among these may run
-    /// all the same. What the node last knew of that server's sessions is left
-    /// out, as nothing reaches them now.
-    pub is_partial: bool,
 }
 
 impl Live {
-    /// The session an ask came from, when it certainly runs here. Of one that
-    /// says which it was, its name proves nothing: another may bear it now.
-    pub fn asker(&self, session: &str, tmux: Option<&crate::model::Tmux>) -> Option<&Running> {
-        // On another Unix user's tmux server the node's id is `$3@alice`,
-        // and the session itself knows `$3`.
-        let own = |it: &Running| it.id.split('@').next().unwrap_or_default().to_owned();
-        let is_it = |it: &&Running| match tmux {
-            Some(tmux) => own(it) == tmux.id && it.created == tmux.created,
-            None => it.name == session,
-        };
-        let mut found = self.sessions.iter().filter(is_it);
-        let first = found.next()?;
-        found.next().is_none().then_some(first)
-    }
-
     /// The names of the sessions that run an agent.
     pub fn agents(&self) -> Vec<String> {
         let agents = self.sessions.iter().filter(|it| it.runs_agent);
@@ -847,44 +650,11 @@ pub async fn live(node: String) -> Result<Live, Error> {
     let sessions = listed["sessions"].as_array();
     let sessions: Vec<&serde_json::Value> = sessions.into_iter().flatten().collect();
     Ok(Live {
-        is_partial: !unlisted.is_empty() || sessions.iter().any(|s| is_unread(s)),
         sessions: (sessions.into_iter())
             .filter(|s| !is_away(s) && !is_unread(s))
             .filter_map(running)
             .collect(),
     })
-}
-
-/// A project on the node: its folder, its name and the prefix of its
-/// issues' ids, as its Beads store says.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Project {
-    pub path: String,
-    pub name: String,
-    pub prefix: String,
-}
-
-/// The node's projects whose stores name their issues' prefix.
-pub async fn projects(node: String) -> Result<Vec<Project>, Error> {
-    let listed = call(
-        &node,
-        "project_list",
-        serde_json::json!({}),
-        Duration::from_secs(30),
-    )
-    .await?;
-    Ok(listed["projects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| {
-            Some(Project {
-                path: p["path"].as_str()?.to_owned(),
-                name: p["name"].as_str()?.to_owned(),
-                prefix: p["prefix"].as_str()?.to_owned(),
-            })
-        })
-        .collect())
 }
 
 /// Each project on the node at `node` that is paused or retired in the
@@ -908,130 +678,6 @@ pub async fn statuses(node: String) -> Result<Vec<(String, String)>, Error> {
         .collect())
 }
 
-/// The project `issue` belongs to: the one whose prefix its id starts
-/// with (`ctx` for `ctx-rhn`), the longest where two would.
-pub fn project_of<'a>(issue: &str, projects: &'a [Project]) -> Option<&'a Project> {
-    projects
-        .iter()
-        .filter(|p| !p.prefix.is_empty())
-        .filter(|p| {
-            issue
-                .strip_prefix(&p.prefix)
-                .is_some_and(|rest| rest.starts_with('-'))
-        })
-        .max_by_key(|p| p.prefix.len())
-}
-
-/// The live session that works on the asks of the project with `prefix`,
-/// other than `gone`: the one tied to its most lately changed ask. One
-/// session per project, so that is where its answers go.
-pub fn owner(asks: &[Ask], prefix: &str, gone: &str, live: &[String]) -> Option<String> {
-    let of_project = |bead: &str| {
-        bead.strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with('-'))
-    };
-    asks.iter()
-        .filter(|a| of_project(&a.bead) && !a.session.is_empty() && a.session != gone)
-        .filter(|a| live.contains(&a.session))
-        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-        .map(|a| a.session.clone())
-}
-
-/// The node's launcher's agents, by id, in its order: a launch that names
-/// none starts the first.
-pub async fn harnesses(node: String) -> Result<Vec<String>, Error> {
-    let listed = call(
-        &node,
-        "launcher_list",
-        serde_json::json!({}),
-        Duration::from_secs(10),
-    )
-    .await?;
-    Ok(listed["harnesses"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|h| h["id"].as_str().map(str::to_owned))
-        .collect())
-}
-
-/// The agent a fresh session runs: the one Settings name, else the
-/// launcher's first. A named one the launcher lacks is refused, never
-/// swapped for another.
-pub fn agent_for(set: &str, harnesses: &[String]) -> Result<String, String> {
-    let set = set.trim();
-    if set.is_empty() {
-        return harnesses
-            .first()
-            .cloned()
-            .ok_or_else(|| "the node's launcher has no agent to start".into());
-    }
-    if harnesses.iter().any(|h| h == set) {
-        Ok(set.to_owned())
-    } else {
-        Err(format!(
-            "the agent Settings name, {set}, is not in the node's launcher ({})",
-            harnesses.join(", ")
-        ))
-    }
-}
-
-/// A harness's id as words: `claude-code` is Claude Code.
-pub fn agent_name(id: &str) -> String {
-    id.split(['-', '_'])
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut c = w.chars();
-            c.next()
-                .map(|f| f.to_uppercase().chain(c).collect::<String>())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The line that starts what Desk types into a session, so it reads as
-/// coming from Ahjo Desk and not as Perttu's own words (/srv/AGENTS.md,
-/// Messages between agents).
-pub fn from_line(config: &Config, ask: &Ask) -> String {
-    let bead = if ask.bead.trim().is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", ask.bead.trim())
-    };
-    format!(
-        "[from Ahjo Desk · {}'s answer to {}{bead}]",
-        config.who(),
-        ask.id
-    )
-}
-
-/// Starts a coding agent in `folder` on the node at `node` with `brief`,
-/// owning `issue`, and answers with its session's name. `key` makes a
-/// second press start nothing more: the node answers it with the first.
-pub async fn launch(
-    node: String,
-    folder: String,
-    harness: String,
-    brief: String,
-    issue: String,
-    key: String,
-) -> Result<String, Error> {
-    let mut arguments =
-        serde_json::json!({"folder": folder, "brief": brief, "idempotency_key": key});
-    arguments["harness"] = harness.into();
-    if !issue.trim().is_empty() {
-        arguments["issue"] = issue.into();
-    }
-    let launched = call(&node, "session_launch", arguments, Duration::from_secs(120)).await?;
-    launched["name"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| NODE.unreadable("launch", "it named no session"))
-}
-
-/// A session started for an issue, or for one under it, as Close work
-/// leaves it: ended (or, only checked, one that would be), or staying.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkSession {
     pub session: String,
@@ -1100,129 +746,6 @@ pub async fn node_health(node: String) -> Result<String, Error> {
     }
 }
 
-/// The note an agent's session gets when he answers its ask.
-pub fn note(config: &Config, ask: &Ask) -> String {
-    let mut words = format!(
-        "{} Desk: {} answered {}{} ({}).",
-        from_line(config, ask),
-        config.who(),
-        ask.id,
-        given_in(ask),
-        said(ask)
-    );
-    if let Some(command) = config.command() {
-        words.push_str(&format!(" Read it with: {command} show {}", ask.id));
-    }
-    words
-}
-
-/// What a session that takes over an answered ask is told: by a note,
-/// when it already works on the ask's project, else as its brief. Its
-/// session `gone` is no more, so this one owns the ask now.
-pub fn handover(config: &Config, ask: &Ask, gone: &str) -> String {
-    let mut words = format!(
-        "{}\nDesk: {} answered {} \"{}\"{} ({}). The session that asked it, {gone}, is gone, so the ask is yours now.",
-        from_line(config, ask),
-        config.who(),
-        ask.id,
-        ask.title,
-        given_in(ask),
-        said(ask)
-    );
-    let comment = ask.answer.as_ref().map(|a| a.comment.trim()).unwrap_or("");
-    if !comment.is_empty() {
-        words.push_str(&format!("\n\nThe answer: {comment}"));
-    }
-    words.push_str(&match config.command() {
-        Some(command) => format!(
-            "\n\nRead the ask and the whole answer with `{command} show {id}`, run `{command} take {id}` here so the desk ties it to this session, then carry on with the work it was for.",
-            id = ask.id
-        ),
-        None => "\n\nRead the ask and the whole answer on the desk, then carry on with the work it was for.".into(),
-    });
-    words
-}
-
-/// The hand-over for a session that is already running: on one line, as
-/// every note, so a line break never submits part of it.
-pub fn handover_note(config: &Config, ask: &Ask, gone: &str) -> String {
-    handover(config, ask, gone)
-        .split('\n')
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Where he gave his answer, when that was not here.
-fn given_in(ask: &Ask) -> String {
-    let via = ask.answer.as_ref().and_then(|a| a.via.as_deref());
-    via.map_or_else(String::new, |via| {
-        format!(
-            " on {}",
-            via.split_whitespace().collect::<Vec<_>>().join(" ")
-        )
-    })
-}
-
-/// His answer in a few words, with how many marks he made on the media and
-/// how many files came with it: his words may be only there.
-fn said(ask: &Ask) -> String {
-    let on_media = ask.marks.iter().filter(|mark| !mark.on_text());
-    let marks = ahjo_desk_contract::marks_counted(on_media.map(|mark| mark.kind == "pin"));
-    let files = ask.answer.as_ref().and_then(files_with);
-    let is_wordless = |a: &Answer| a.verdict == "marks" && a.comment.trim().is_empty();
-    if ask.answer.as_ref().is_some_and(is_wordless) {
-        // Those on a document's words are read there.
-        let only = marks
-            .as_ref()
-            .map_or("marks only".into(), |marks| format!("marks only ({marks})"));
-        match (ask.marks.is_empty(), &files) {
-            (false, Some(files)) => return format!("{only}, {files}"),
-            (false, None) => return only,
-            (true, Some(files)) => return files.clone(),
-            (true, None) => {}
-        }
-    }
-    let files = files.map_or_else(String::new, |files| format!(", {files}"));
-    let marks = marks.map_or_else(String::new, |marks| format!(" + {marks}"));
-    ask.answer
-        .as_ref()
-        .map(|a| match a.verdict.as_str() {
-            "pick" => format!("picked {}", a.options.join(", ")),
-            "accept" => "looks good".into(),
-            "acknowledge" => "done; the check passed".into(),
-            "send back" => "sent it back".into(),
-            "elsewhere" => "answered elsewhere".into(),
-            "grill" => format!(
-                "answered {} of {} questions",
-                a.answers.len(),
-                ask.questions.len()
-            ),
-            _ => "answered in words".into(),
-        })
-        .unwrap_or_else(|| "answered".into())
-        + &marks
-        + &files
-}
-
-/// `with 2 files`, or `with 1 picture` when no file has a name of its own.
-fn files_with(answer: &Answer) -> Option<String> {
-    let all = &answer.attachments;
-    let word = match all.iter().any(|file| file.name.is_some()) {
-        true => "file",
-        false => "picture",
-    };
-    match all.len() {
-        0 => None,
-        1 => Some(format!("with 1 {word}")),
-        count => Some(format!("with {count} {word}s")),
-    }
-}
-
-// ---- A desk ----
-
-/// The desk `base` names; a server's own address names none.
 fn at(base: &str) -> Result<At<'_>, Error> {
     let what = || Error::new("not_a_desk", format!("{base} names no desk"));
     At::of(base).ok_or_else(what)
@@ -1281,12 +804,6 @@ pub async fn attach(
     name: Option<String>,
 ) -> Result<crate::model::Attached, Error> {
     at(&base)?.attach(bytes, name).await
-}
-
-/// Ties an ask to `session`: the one its agent works in now. Answers with
-/// the ask as it now is.
-pub async fn tie(base: String, id: String, session: String) -> Result<Ask, Error> {
-    at(&base)?.tie(id, session).await
 }
 
 /// The desk's code for an answer that would take the place of a stored one he
@@ -1396,136 +913,33 @@ pub async fn drop_stored(asked: Vec<Shown>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Tells the session `to` on `node` of the stored answers `asked` as his
-/// thinking, in one message, `beside` his half-written words if he chose that.
-/// They stay stored, and one that could not be told is forgotten.
-pub async fn discuss(
-    node: String,
-    to: Running,
-    asked: Vec<Shown>,
-    note: String,
-    beside: Option<Beside>,
-) -> Result<(), Error> {
-    let (mut begun, mut texts) = (vec![], vec![]);
-    let mut told = Ok(());
-    for (server, asks) in by_server(&asked) {
-        match ahjo::discuss(&server, asks, &to.name, &note).await {
-            Ok(it) => {
-                begun.push((server, it.discussion.id));
-                texts.extend(it.text);
-            }
-            Err(e) => {
-                told = Err(e);
-                break;
-            }
-        }
-    }
-    if told.is_ok() {
-        let text = texts.join("\n\n");
-        told = match beside {
-            None => tell(node, to.id, text, None).await,
-            Some(beside) => tell_beside(node, to, text, beside).await,
-        };
-    }
-    if told.as_ref().is_err_and(|e| !may_have_arrived(e)) {
-        for (server, id) in begun {
-            // It says only what was shared, which nothing waits for.
-            if let Err(e) = ahjo::drop_discussion(&server, id).await {
-                log::warn!("a discussion that was not told stays recorded: {e}");
-            }
-        }
-    }
-    told
+/// Has the desk tell the session `to` of the stored answers `asked` as his
+/// thinking, in one message. They stay stored.
+pub async fn discuss(asked: Vec<Shown>, to: Running, note: String) -> Result<(), Error> {
+    let mut all = by_server(&asked).into_iter();
+    let (Some((server, asks)), None) = (all.next(), all.next()) else {
+        let why = "one session can discuss only the answers of one Desk server at a time";
+        return Err(Error::new("two_servers", why));
+    };
+    ahjo::discuss(&server, asks, to, note).await
 }
 
-/// What to tell the session of a discussion begun on the browser page, when
-/// this app is the one to tell it.
-pub async fn take_discussion(base: String, id: i64) -> Result<Option<String>, Error> {
-    ahjo::take_discussion(at(&base)?.server, id).await
-}
+/// The desk's code for a session that was not told, or may not have been.
+pub const NOT_TOLD: &str = "not_told";
 
-/// Its session could not be told: nothing was shared.
-pub async fn drop_discussion(base: String, id: i64) -> Result<(), Error> {
-    ahjo::drop_discussion(at(&base)?.server, id).await
-}
-
-/// An ask whose session is still to be told of an answer.
-#[derive(Clone, Debug)]
-pub struct Untold {
-    pub id: String,
-    pub round: u32,
-    pub session: String,
-    pub tmux: Option<crate::model::Tmux>,
-    pub telling: Telling,
-    /// Why an unsure one is, when the app that told it said.
-    pub why: String,
-    /// What names the doubt of an unsure one, for his word to tell it again.
-    pub claim: String,
-}
-
-/// How the settings name an answer to an ask of the desk at `base`.
-pub fn aside_line(base: &str, id: &str, round: u32) -> String {
-    format!("{base} {id} r{round}")
-}
-
-/// The ask as the desk at `base` has it now.
-pub async fn ask(base: String, id: String) -> Result<Ask, Error> {
-    at(&base)?.ask(id).await
-}
-
-/// The asks of the desk at `base` whose session is still to be told of his
-/// answer, and the sessions to be told what he wants to discuss with them,
-/// begun on the browser page.
-pub async fn untold(base: String) -> Result<(Vec<Untold>, Vec<Discussion>), Error> {
+/// His answers on the desk at `base` whose sessions were not told.
+pub async fn untold(base: String) -> Result<Vec<Untold>, Error> {
     at(&base)?.untold().await
 }
 
-/// A telling that this app took on: nobody else tells it for some minutes, and
-/// it is to be [ended](Self::end) by then.
-#[derive(Clone, Debug)]
-pub struct Taken {
-    /// The ask as it is now.
-    pub ask: Ask,
-    /// What names it on the desk.
-    pub claim: String,
-    base: String,
+/// He needs nobody told his answer to `id`, which did not arrive as `line`.
+pub async fn drop_untold(base: String, id: String, line: i64) -> Result<(), Error> {
+    at(&base)?.drop_untold(id, line).await
 }
 
-impl Taken {
-    /// Says how it `ended`; whether it was this app's to end still, as far as
-    /// the desk says: another answer may have taken the place of the one told. A desk that does not hear so has the user asked
-    /// once the minutes are over, which is why it is told more than once.
-    pub async fn end(&self, ended: &Result<(), Error>) -> bool {
-        let (outcome, why) = match ended {
-            Ok(()) => (Outcome::Told, String::new()),
-            Err(e) => (outcome(e), e.message.clone()),
-        };
-        let Ok(at) = at(&self.base) else {
-            return true;
-        };
-        for wait in [0, 500, 3_000] {
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            let (id, claim) = (self.ask.id.clone(), self.claim.clone());
-            let ended = at.end_telling(id, claim, outcome, why.clone()).await;
-            if let Ok(stood) = ended {
-                return stood;
-            }
-        }
-        true
-    }
-}
-
-/// Takes it on to tell the session of the ask `id` of his answer to `round`,
-/// unless another app has or it is told. One that the session may have heard
-/// is given only to tell it `again`, on his word: for the claim it had then.
-pub async fn take_telling(
-    base: String,
-    id: String,
-    round: u32,
-    again: Option<String>,
-) -> Result<Option<Taken>, Error> {
-    let taken = at(&base)?.take_telling(id, round, again).await?;
-    Ok(taken.map(|(ask, claim)| Taken { ask, base, claim }))
+/// Has the desk tell the session `to` of his answer to `id`.
+pub async fn tell(base: String, id: String, to: Running) -> Result<(), Error> {
+    at(&base)?.tell(id, to).await
 }
 
 /// Drops an open ask: it leaves his list, with `comment` when he wrote
@@ -1536,24 +950,19 @@ pub async fn drop_ask(base: String, id: String, round: u32, comment: String) -> 
 }
 
 /// Follows a desk while `live` holds `generation`: `changed` is called at
-/// each change it reports, and when it stops or starts answering. Its asks are
-/// read at each change, or, unless `reads`, the changes only counted.
+/// each change it reports, and when it stops or starts answering.
 pub async fn follow(
     base: String,
     live: Arc<AtomicU64>,
     generation: u64,
-    reads: bool,
     changed: impl Fn() + Send + 'static,
 ) {
     let Some(at) = At::of(&base) else {
         return;
     };
     let mut answers = true;
-    let mut seen = at.last_read();
     while live.load(Ordering::Relaxed) == generation {
-        if reads {
-            seen = at.last_read();
-        }
+        let mut seen = at.last_read();
         let now = at.changed(&mut seen).await;
         // Whoever follows since hears of it.
         if live.load(Ordering::Relaxed) != generation {
@@ -1649,24 +1058,6 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(c.node(), "http://127.0.0.1:7310");
-    }
-
-    #[test]
-    fn the_note_says_who_answered_what_and_how_to_read_it() {
-        let ask: Ask = serde_json::from_str(
-            r#"{"id":"AQ7","kind":"decide","status":"answered","session":"aq-lead","answer":{"verdict":"pick","options":["B"]}}"#,
-        )
-        .unwrap();
-        let landmass = Config {
-            desk_command: "desk".into(),
-            ..Config::default()
-        };
-        let n = note(&landmass, &ask);
-        assert!(
-            n.contains("AQ7") && n.contains("picked B") && n.contains("desk show AQ7"),
-            "{n}"
-        );
-        assert!(!n.contains('\n'), "one line, so Enter sends it whole");
     }
 
     #[test]
@@ -1904,272 +1295,5 @@ mod profile_tests {
                 "{notice:?}"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod handover_tests {
-    use super::*;
-
-    /// A tmux server started anew gives a session the id of another, which has
-    /// not heard what that one did (ahjo-5rhb).
-    #[test]
-    fn a_note_is_another_for_a_later_session_of_the_same_id() {
-        let ask = ask("L1", "lamps-1", "lamp-maker", "2026-12-25T10:00:00Z");
-        let to = |created| once(&ask, "$0", created, "Oak");
-        assert_eq!(to(7), to(7));
-        assert_ne!(to(7), to(8));
-    }
-
-    fn project(prefix: &str, path: &str) -> Project {
-        Project {
-            path: path.into(),
-            name: path.rsplit('/').next().unwrap().into(),
-            prefix: prefix.into(),
-        }
-    }
-
-    fn ask(id: &str, bead: &str, session: &str, updated: &str) -> Ask {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "bead": bead, "session": session, "updated_at": updated,
-        }))
-        .unwrap()
-    }
-
-    /// An ask from another store on this desk (AH93 is `ctx-rhn`) goes to
-    /// that store's project, not the desk's.
-    #[test]
-    fn an_issue_finds_its_project_by_its_prefix() {
-        let projects = [
-            project("ahjo", "/srv/ahjo"),
-            project("ctx", "/srv/context-citadel"),
-            project("ctx-x", "/srv/longer"),
-            project("", "/srv/none"),
-        ];
-        let of = |issue| project_of(issue, &projects).map(|p| p.path.as_str());
-        assert_eq!(of("ctx-rhn"), Some("/srv/context-citadel"));
-        assert_eq!(of("ahjo-ndec.13"), Some("/srv/ahjo"));
-        assert_eq!(of("ctx-x-1"), Some("/srv/longer"));
-        assert_eq!(of("ctxrhn"), None);
-        assert_eq!(of("srv-1"), None);
-        assert_eq!(of(""), None);
-    }
-
-    /// One session per project: a live session tied to the project's
-    /// latest ask owns its answers; the gone one, a dead one and another
-    /// project's do not.
-    #[test]
-    fn the_owner_is_the_live_session_on_the_project_s_latest_ask() {
-        let asks = [
-            ask("AH1", "ctx-a", "ctx-old", "2026-12-01"),
-            ask("AH2", "ctx-b", "ctx-new", "2026-12-05"),
-            ask("AH3", "ctx-c", "gone", "2026-12-09"),
-            ask("AH4", "ctx-d", "dead", "2026-12-08"),
-            ask("AH5", "ahjo-e", "ahjo-1", "2026-12-10"),
-        ];
-        let live: Vec<String> = ["ctx-old", "ctx-new", "ahjo-1"].map(String::from).into();
-        assert_eq!(
-            owner(&asks, "ctx", "gone", &live).as_deref(),
-            Some("ctx-new")
-        );
-        assert_eq!(
-            owner(&asks, "ctx", "gone", &live[..1]).as_deref(),
-            Some("ctx-old")
-        );
-        assert_eq!(owner(&asks, "ctx", "gone", &[]), None);
-        assert_eq!(owner(&asks, "srv", "gone", &live), None);
-    }
-
-    #[test]
-    fn the_agent_is_the_one_set_else_the_launcher_s_first() {
-        let launcher: Vec<String> = vec!["claude-code".into(), "codex".into()];
-        assert_eq!(agent_for("", &launcher).as_deref(), Ok("claude-code"));
-        assert_eq!(agent_for(" codex ", &launcher).as_deref(), Ok("codex"));
-        assert!(agent_for("grok", &launcher).is_err());
-        assert!(agent_for("", &[]).is_err());
-        assert_eq!(agent_name("claude-code"), "Claude Code");
-        assert_eq!(agent_name("codex"), "Codex");
-        assert_eq!(agent_name("grok_build"), "Grok Build");
-    }
-
-    /// What Desk types into a session says it came from Ahjo Desk. A
-    /// launch's brief has it as a line of its own; a running session's
-    /// note is one line, so a line break never submits part of it.
-    #[test]
-    fn what_desk_types_starts_with_where_it_came_from() {
-        let c = landmass();
-        let a = ask("AH93", "ctx-rhn", "s", "x");
-        let from = "[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn]";
-        assert!(
-            note(&c, &a).starts_with(&format!("{from} Desk: WisQi answered AH93")),
-            "{}",
-            note(&c, &a)
-        );
-        assert!(handover(&c, &a, "s").starts_with(&format!("{from}\n")));
-        let n = handover_note(&c, &a, "s");
-        assert!(
-            !n.contains('\n') && n.starts_with(&format!("{from} Desk:")),
-            "{n}"
-        );
-        let bare = ask("AH1", "", "s", "x");
-        assert!(note(&c, &bare).starts_with("[from Ahjo Desk · WisQi's answer to AH1] "));
-    }
-
-    /// The fresh session hears his answer and the ask, and how to take it.
-    #[test]
-    fn a_handover_brief_carries_the_answer_and_how_to_take_the_ask() {
-        let mut a = ask("AH93", "ctx-rhn", "brain-retrieval-quality", "2026-12-10");
-        a.title = "Retrieval quality".into();
-        a.answer = Some(
-            serde_json::from_value(serde_json::json!({
-                "verdict": "words", "comment": "Use the smaller index."
-            }))
-            .unwrap(),
-        );
-        let brief = handover(&landmass(), &a, &a.session);
-        assert!(brief.contains("AH93 \"Retrieval quality\""), "{brief}");
-        assert!(
-            brief.contains("brain-retrieval-quality, is gone"),
-            "{brief}"
-        );
-        assert!(
-            brief.contains("The answer: Use the smaller index."),
-            "{brief}"
-        );
-        assert!(
-            brief.contains("`desk show AH93`") && brief.contains("`desk take AH93`"),
-            "{brief}"
-        );
-    }
-
-    /// Desk as Perttu has it on landmass and Windows (ahjo-lo6p.2).
-    fn landmass() -> Config {
-        Config {
-            user: "WisQi".into(),
-            desk_command: "desk".into(),
-            ..Config::default()
-        }
-    }
-
-    fn answered() -> Ask {
-        let mut a = ask("AH93", "ctx-rhn", "brain-retrieval-quality", "2026-12-10");
-        a.title = "Retrieval quality".into();
-        a.answer = Some(
-            serde_json::from_value(serde_json::json!({
-                "verdict": "pick", "options": ["B"], "comment": "Use the smaller index."
-            }))
-            .unwrap(),
-        );
-        a
-    }
-
-    #[test]
-    fn the_note_says_how_many_pins_came_with_the_answer() {
-        let mut a = answered();
-        let mark = |kind: &str| crate::model::Mark {
-            kind: kind.into(),
-            ..Default::default()
-        };
-        let mut says = |verdict: &str, comment: &str, kinds: &[&str]| {
-            let answer = a.answer.as_mut().unwrap();
-            (answer.verdict, answer.comment) = (verdict.into(), comment.into());
-            a.marks = kinds.iter().map(|kind| mark(kind)).collect();
-            let c = landmass();
-            let (note, over) = (note(&c, &a), handover(&c, &a, "s"));
-            let words = said(&a);
-            assert!(note.contains(&format!("({words})")), "{note}");
-            assert!(over.contains(&format!("({words})")), "{over}");
-            words
-        };
-        assert_eq!(says("pick", "", &[]), "picked B");
-        assert_eq!(says("pick", "", &["pin"]), "picked B + 1 pin");
-        assert_eq!(says("pick", "", &["pin", "pin"]), "picked B + 2 pins");
-        assert_eq!(says("accept", "", &["pin", "pen"]), "looks good + 2 marks");
-        // Those on the document's words are not on the media.
-        assert_eq!(says("pick", "", &["tick", "note"]), "picked B");
-        assert_eq!(says("marks", "", &["pin", "tick"]), "marks only (1 pin)");
-        assert_eq!(says("marks", "", &["tick"]), "marks only");
-        assert_eq!(says("marks", "See", &["pin"]), "answered in words + 1 pin");
-    }
-
-    #[test]
-    fn the_note_says_how_many_files_came_with_the_answer() {
-        let mut a = answered();
-        let mut says = |verdict: &str, marks: usize, names: &[Option<&str>]| {
-            let answer = a.answer.as_mut().unwrap();
-            (answer.verdict, answer.comment) = (verdict.into(), String::new());
-            answer.attachments = (names.iter())
-                .map(|name| crate::model::Attached {
-                    name: name.map(str::to_owned),
-                    ..Default::default()
-                })
-                .collect();
-            let pin = crate::model::Mark {
-                kind: "pin".into(),
-                ..Default::default()
-            };
-            a.marks = vec![pin; marks];
-            let (c, words) = (landmass(), said(&a));
-            assert!(note(&c, &a).contains(&format!("({words})")));
-            words
-        };
-        let file = Some("notes.txt");
-        assert_eq!(says("marks", 1, &[file]), "marks only (1 pin), with 1 file");
-        assert_eq!(says("pick", 0, &[None]), "picked B, with 1 picture");
-        assert_eq!(
-            says("pick", 2, &[None, None]),
-            "picked B + 2 pins, with 2 pictures"
-        );
-        assert_eq!(says("accept", 0, &[None, file]), "looks good, with 2 files");
-        assert_eq!(says("marks", 0, &[file]), "with 1 file");
-    }
-
-    /// With no name or command set, what Desk types into a session names
-    /// neither this machine's user nor its desk command (ahjo-lo6p.2).
-    #[test]
-    fn what_desk_types_names_no_one_by_default() {
-        let c = Config::default();
-        let a = answered();
-        for words in [
-            from_line(&c, &a),
-            note(&c, &a),
-            handover(&c, &a, "s"),
-            handover_note(&c, &a, "s"),
-        ] {
-            for word in ["/home/", "WisQi", "desk show", "desk take"] {
-                assert!(!words.contains(word), "{word} in {words}");
-            }
-            assert!(words.contains("the user's answer to AH93"), "{words}");
-        }
-        assert_eq!(
-            note(&c, &a),
-            format!(
-                "[from Ahjo Desk · the user's answer to AH93 · ctx-rhn] Desk: the user answered AH93 ({}).",
-                said(&a)
-            )
-        );
-        assert!(!c.is_his("WisQi") && !c.is_his(""));
-    }
-
-    /// The user's name and the command come from the settings (ahjo-lo6p.2);
-    /// no word says who the user is beyond that.
-    #[test]
-    fn what_desk_types_takes_the_name_and_the_command_from_the_settings() {
-        let c = landmass();
-        let a = answered();
-        let said = said(&a);
-        assert_eq!(
-            note(&c, &a),
-            format!(
-                "[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn] Desk: WisQi answered AH93 ({said}). Read it with: desk show AH93"
-            )
-        );
-        assert_eq!(
-            handover(&c, &a, "s"),
-            format!(
-                "[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn]\nDesk: WisQi answered AH93 \"Retrieval quality\" ({said}). The session that asked it, s, is gone, so the ask is yours now.\n\nThe answer: Use the smaller index.\n\nRead the ask and the whole answer with `desk show AH93`, run `desk take AH93` here so the desk ties it to this session, then carry on with the work it was for."
-            )
-        );
-        assert!(c.is_his("WisQi") && !c.is_his("ahjo-lead"));
     }
 }

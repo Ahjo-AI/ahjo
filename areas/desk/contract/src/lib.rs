@@ -9,7 +9,8 @@
 //! newer round, which the message names), `ask_changed` (the same for its
 //! change number), `not_drawn` (a marked picture could not
 //! be kept), `stored_changed` (a stored answer is no longer the one the user
-//! was shown), `no_check` (what an ask is checked against does not read) and `store_failed`.
+//! was shown), `not_told` (a session was not told, or may not have been), `not_untold` (none
+//! waits to be told of that answer), `no_check` (what an ask is checked against does not read) and `store_failed`.
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -26,9 +27,8 @@ pub use ahjo_desk_model::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use stored::{
-    DiscussionDrop, DiscussionDropped, DiscussionTake, DiscussionTaken, SentAnswer, StoredDiscuss,
-    StoredDiscussed, StoredDrop, StoredDropped, StoredList, StoredListed, StoredSave, StoredSend,
-    StoredSent,
+    SentAnswer, StoredDiscuss, StoredDrop, StoredDropped, StoredList, StoredListed, StoredSave,
+    StoredSend, StoredSent,
 };
 pub use world::{LOOPS, PLACES, World};
 
@@ -452,10 +452,10 @@ pub struct AskAnswer {
     /// What the user marked, all of it, in place of the marks there: recorded with the answer, or refused with it. Left out, those there stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<Vec<Mark>>,
-    /// What the user answers in, such as `the browser page`. It is shown with the answer, and a Desk app then tells the session that asked. Only the Desk app leaves it out.
+    /// What the user answers in, such as `the browser page`. It is shown with the answer, and the session that asked is then told. Only the Desk app leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
-    /// A Desk app is to tell the session that asked, once it has taken the telling with `untold_take`. So it is with a `via` anyway.
+    /// Tell the session that asked, if an agent runs there. With a `via` that is not the `desk` command's, it is told anyway.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub to_tell: bool,
 }
@@ -633,7 +633,7 @@ pub struct AskComment {
     pub session: Option<String>,
 }
 
-/// Tie asks to another tmux session, which is then told of their answers: as when the one that asked is gone. All of them, or none.
+/// Tie asks to another tmux session, which is then told of their answers: as when the one that asked is gone. All of them, or none. An answer given already is told to it now if it is not known to have reached the other.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskTake {
@@ -649,9 +649,15 @@ pub struct AskTake {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct AsksTaken {
     pub asks: Vec<AskLine>,
+    /// Those of them whose answer the session is told now.
+    #[serde(default)]
+    pub told: Vec<String>,
+    /// Those of `told` whose other session may hear it too, as telling it had begun.
+    #[serde(default)]
+    pub told_twice: Vec<String>,
 }
 
-/// List the asks whose session is still to be told of the user's answer. A Desk app tells it, once it has taken the telling with untold_take.
+/// List the answers whose session was not told of them: no agent ran there, or it took no words. Nothing tells it again by itself.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UntoldList {
@@ -662,104 +668,41 @@ pub struct UntoldList {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct UntoldListed {
     pub asks: Vec<Untold>,
-    /// Stored answers that a session is still to be told, to discuss them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub discussions: Vec<Discussion>,
 }
 
-/// An ask whose session is still to be told of its answer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Untold {
+/// Tell a session of an answer that is listed as untold. Refused, with why, when it was not told: the answer then stays listed.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UntoldTell {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
     pub id: String,
-    pub round: i64,
+    /// The session's name.
     pub session: String,
+    /// When the session was created, as Ahjo Swarm lists it: another one of its name is not told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tmux: Option<Tmux>,
-    /// Left out for `free`.
-    #[serde(default, skip_serializing_if = "Telling::is_free")]
-    pub telling: Telling,
-    /// Why an `unsure` one may have arrived, when whoever told it said.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub why: String,
-    /// Of an `unsure` one: what untold_take is given as `again` once the user says to tell it again.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub claim: String,
+    pub created: Option<i64>,
 }
 
-/// What is known of a telling that is not done.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Telling {
-    /// The session has not heard: whoever can tell it takes it.
-    #[default]
-    Free,
-    /// A Desk app has taken it, a moment ago.
-    Held,
-    /// The session may have heard: whoever took it is not sure, or never said. Only the user decides to tell it again.
-    Unsure,
-}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SessionTold {}
 
-impl Telling {
-    fn is_free(&self) -> bool {
-        *self == Self::Free
-    }
-}
-
-/// Take it on to tell an ask's session of its answer, just before doing so. For three minutes nobody else gets it: say what came of it with untold_end by then. Whoever gets no ask tells nobody.
+/// Take an answer off the untold ones, for the user who needs nobody told of it. No session is told, and the answer stays.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct UntoldTake {
+pub struct UntoldDrop {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desk: Option<String>,
     pub id: String,
-    /// The round whose answer it is.
-    pub round: i64,
-    /// The user said to tell it again, though the session may have heard: the `claim` it had then. An `unsure` one is given only for that, so not once somebody has told it again since.
-    // Sent even when there is none: a server from before it forgets what it
-    // gives, and has to refuse instead.
-    pub again: Option<String>,
+    /// The line that was listed: what became of a later answer stays.
+    pub line: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct UntoldTaken {
-    /// The ask with the answer to tell, as they are now.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ask: Option<Ask>,
-    /// What untold_end is given, beside an ask.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub claim: String,
-}
+pub struct UntoldDropped {}
 
-/// Say what came of telling a session, taken with untold_take. It counts after its three minutes too, until somebody takes the telling anew.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UntoldEnd {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub desk: Option<String>,
-    pub id: String,
-    pub claim: String,
-    pub outcome: Outcome,
-    /// Why an `unsure` one is, for the user.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub why: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Outcome {
-    /// The session has it.
-    Told,
-    /// Nothing of it was typed: it is told once it can be.
-    NotSent,
-    /// It may have arrived: the user is asked whether to tell it again.
-    Unsure,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct UntoldEnded {
-    /// Whether the claim still stood.
-    pub ended: bool,
-}
+/// How long telling a session may take, in all: Ahjo Swarm waits up to a minute for the user to finish what they have half written there.
+pub const TELLING: Duration = Duration::from_secs(75);
 
 /// List the asks that changed since a reader last marked what it had seen, the latest change last. Marks nothing: do that with inbox_mark_seen once they are read.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -845,15 +788,13 @@ ahjo_core::typed_commands! {
     AskTake => "ask_take", AsksTaken;
     AskEnd => "ask_end", Ask;
     UntoldList => "untold_list", UntoldListed;
-    UntoldTake => "untold_take", UntoldTaken;
-    UntoldEnd => "untold_end", UntoldEnded;
+    UntoldDrop => "untold_drop", UntoldDropped;
+    UntoldTell => "untold_tell", SessionTold, timeout TELLING.saturating_add(Duration::from_secs(10));
     StoredSave => "stored_save", Stored;
     StoredList => "stored_list", StoredListed;
     StoredSend => "stored_send", StoredSent;
     StoredDrop => "stored_drop", StoredDropped;
-    StoredDiscuss => "stored_discuss", StoredDiscussed;
-    DiscussionTake => "discussion_take", DiscussionTaken;
-    DiscussionDrop => "discussion_drop", DiscussionDropped;
+    StoredDiscuss => "stored_discuss", SessionTold, timeout TELLING.saturating_add(Duration::from_secs(10));
     InboxList => "inbox_list", InboxListed;
     InboxMarkSeen => "inbox_mark_seen", InboxSeen;
 }

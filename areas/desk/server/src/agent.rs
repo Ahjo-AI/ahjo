@@ -276,7 +276,7 @@ struct Recorded {
     /// The answer as the desk has it: repeat it back to the user.
     recorded: String,
     status: Status,
-    /// Whether the session that asked was told of it: tell the user.
+    /// Whether the session that asked is told of it: tell the user.
     told: String,
 }
 
@@ -721,12 +721,11 @@ fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Err
         ..Seen::default()
     };
     let ask = store.answer_for_user(&desk, &ask.id, seen, answer)?;
-    // Only the Desk app types into a session.
     let told = match ask.now.posted.session.as_deref() {
         Some(session) => format!(
-            "Not told yet: the Desk app tells the session {session}, within moments when it is \
-             open, else when it is next opened. The session also learns of this answer when it \
-             looks at the desk, or now if it waits there"
+            "The Desk tells the session {session} now, where Ahjo Swarm runs and its agent is still \
+             in it; the user sees on the Desk if that fails. Either way the session learns of this \
+             answer when it next looks at the desk"
         ),
         None => "Not told: the ask names no session. Whoever asked learns of this answer when \
                  they next look at the desk, or now if they wait there"
