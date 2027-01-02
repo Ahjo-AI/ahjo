@@ -157,9 +157,10 @@ there, for what this machine's owner adds, such as upgrading another node.
 
 `deploy` stops at the first failed step, so a failed fetch or build never reaches the
 upgrade and leaves no tag. Where Host gives out this machine's room
-(`/srv/data/host/settings.toml` is there), it stops too when the new build
-cannot read Host's ledger, since every heavy job would be refused: run
-`/srv/ops/host-admission/switch off`, deploy, and run it again with `on`.
+(`/srv/data/host/settings.toml` is there) and the new build cannot read Host's
+ledger, `deploy` switches Host off for the upgrade and on again after it. It
+stops before the upgrade when Host cannot be switched off: a heavy job runs or
+waits, or the user keeps the graphics card. Deploy again later.
 From the upgrade on the tag stays, since the node may run it; if the
 check or the push fails, deploy says so and how to push it.
 
