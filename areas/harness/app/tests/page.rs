@@ -873,10 +873,17 @@ fn a_narrow_window_keeps_every_row_whole(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(settings).unwrap();
 }
 
-/// The device shown goes offline: what was read of it stays, the other is a
-/// click away, and one chosen while it was away is read once it is back.
-#[gpui::test]
-fn a_device_that_goes_offline_keeps_its_place_in_the_choice(cx: &mut TestAppContext) {
+/// A laptop behind `door`, and a desk.
+struct Two<'a> {
+    nodes: [Served<Fixture>; 2],
+    door: Door,
+    dir: PathBuf,
+    shell: gpui::Entity<ahjo_app_shell::Shell>,
+    cx: &'a mut VisualTestContext,
+}
+
+/// The page with the laptop chosen and read.
+fn on_a_laptop_of_two(cx: &mut TestAppContext) -> Two<'_> {
     let nodes = [start(), start()];
     let door = Door::to(&nodes[0].url);
     let dir = fresh_dir("ahjo-harness-page-offline");
@@ -892,36 +899,132 @@ fn a_device_that_goes_offline_keeps_its_place_in_the_choice(cx: &mut TestAppCont
     let (shell, cx) = cx.add_window_view(move |window, cx| {
         ahjo_app_shell::start(&[ahjo_harness_app::build], None, Some(settings), window, cx)
     });
-    let [laptop, desk] = [0, 1].map(|n| format!("shape-node-{}", nodes[n].id));
-    let offline = format!("{laptop}-offline");
-    let read = "shape-instruction-0";
-    app::click(cx, &laptop);
+    app::click(cx, &format!("shape-node-{}", nodes[0].id));
     until(cx, "what it gives an agent", |cx| {
-        bounds(cx, read).is_some()
+        bounds(cx, "shape-instruction-0").is_some()
     });
+    Two {
+        nodes,
+        door,
+        dir,
+        shell,
+        cx,
+    }
+}
 
-    door.set(Way::Shut);
-    until(cx, "said to be offline", |cx| {
-        bounds(cx, &offline).is_some()
+fn cut_off(two: &mut Two) {
+    two.door.set(Way::Shut);
+    let shell = two.shell.clone();
+    until(two.cx, "the laptop offline", |cx| {
+        shell.read_with(cx, |s, cx| s.hub().read(cx).fleet.here().is_offline())
     });
-    app::click(cx, "shape-refresh");
-    until(cx, "why it is not read again", |cx| {
+}
+
+fn bring_back(two: &mut Two) {
+    two.door.set(Way::Open);
+    two.shell
+        .update(two.cx, |s, cx| s.hub().update(cx, |hub, cx| hub.redial(cx)));
+}
+
+fn says(two: &mut Two, words: &str) {
+    let shell = two.shell.clone();
+    until(two.cx, words, |cx| {
         let said = shell.read_with(cx, |s, cx| {
             let frame = s.hub().read(cx).frame.read(cx);
             frame.status_shown().map(|said| said.text.clone())
         });
-        said.as_deref() == Some("laptop is offline")
+        said.as_deref() == Some(words)
     });
+}
+
+/// A skill only Codex sees is open in Skills, with Claude Code the harness of
+/// the Agent view: it stays open over a break in the link.
+#[gpui::test]
+fn an_open_skill_stays_when_its_device_is_back(cx: &mut TestAppContext) {
+    let mut two = on_a_laptop_of_two(cx);
+    let skill = two.nodes[0].home.join(".codex/skills/solo");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: solo\ndescription: Only for Codex\n---\n\n# Solo\n",
+    )
+    .unwrap();
+    click(two.cx, "harness-sub-skills");
+    click(two.cx, "skill-solo");
+    // Its text is there once it can be edited.
+    until(two.cx, "its text", |cx| {
+        click(cx, "skill-edit");
+        bounds(cx, "skill-save").is_some()
+    });
+    two.cx.simulate_keystrokes("escape");
+    until(two.cx, "only read", |cx| bounds(cx, "skill-edit").is_some());
+    cut_off(&mut two);
+    click(two.cx, "agents-refresh");
+    until(two.cx, "no list of it", |cx| {
+        bounds(cx, "skill-solo").is_none()
+    });
+    bring_back(&mut two);
+    // Twice: the Agent view's own read, begun before these, is in by then.
+    until(two.cx, "the list", |cx| bounds(cx, "skill-solo").is_some());
+    click(two.cx, "agents-refresh");
+    until(two.cx, "the list again", |cx| {
+        bounds(cx, "skill-solo").is_some()
+    });
+    click(two.cx, "skill-edit");
+    until(two.cx, "its editor", |cx| {
+        bounds(cx, "skill-save").is_some()
+    });
+    two.cx.simulate_keystrokes("ctrl-end");
+    two.cx.simulate_input("Typed");
+    click(two.cx, "skill-save");
+    until(two.cx, "what was typed, in the skill", |_| {
+        std::fs::read_to_string(skill.join("SKILL.md")).is_ok_and(|t| t.ends_with("Typed"))
+    });
+    std::fs::remove_dir_all(two.dir).unwrap();
+}
+
+/// A file picked while its device is away is read once it is back.
+#[gpui::test]
+fn a_file_picked_while_its_device_is_away_is_read_once_it_is_back(cx: &mut TestAppContext) {
+    let mut two = on_a_laptop_of_two(cx);
+    cut_off(&mut two);
+    click(two.cx, "shape-instruction-0");
+    says(&mut two, "Not read: laptop is offline");
+    assert!(bounds(two.cx, "shape-edit").is_none());
+    bring_back(&mut two);
+    until(two.cx, "its text", |cx| bounds(cx, "shape-edit").is_some());
+    std::fs::remove_dir_all(two.dir).unwrap();
+}
+
+/// The device shown goes offline: what was read of it stays, the other is a
+/// click away, and one chosen while it was away is read once it is back.
+#[gpui::test]
+fn a_device_that_goes_offline_keeps_its_place_in_the_choice(cx: &mut TestAppContext) {
+    let mut two = on_a_laptop_of_two(cx);
+    let [laptop, desk] = [0, 1].map(|n| format!("shape-node-{}", two.nodes[n].id));
+    let offline = format!("{laptop}-offline");
+    let read = "shape-instruction-0";
+    cut_off(&mut two);
+    until(two.cx, "said to be offline", |cx| {
+        bounds(cx, &offline).is_some()
+    });
+    app::click(two.cx, "shape-refresh");
+    says(&mut two, "laptop is offline");
+    let cx = &mut *two.cx;
     assert!(bounds(cx, read).is_some(), "as last read");
     app::click(cx, &desk);
     until(cx, "the other's", |cx| bounds(cx, read).is_some());
 
     app::click(cx, &laptop);
-    until(cx, "nothing read of it", |cx| bounds(cx, read).is_none());
-    door.set(Way::Open);
-    shell.update(cx, |s, cx| s.hub().update(cx, |hub, cx| hub.redial(cx)));
+    // That read has failed, so what comes later is a new one.
+    until(cx, "why nothing is read of it", |cx| {
+        bounds(cx, "shape-error").is_some()
+    });
+    bring_back(&mut two);
+    let cx = &mut *two.cx;
     until(cx, "read once it is back", |cx| bounds(cx, read).is_some());
-    assert!(bounds(cx, &offline).is_none());
-    drop(nodes);
-    std::fs::remove_dir_all(dir).unwrap();
+    until(cx, "no longer said to be offline", |cx| {
+        bounds(cx, &offline).is_none()
+    });
+    std::fs::remove_dir_all(two.dir).unwrap();
 }

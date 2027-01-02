@@ -118,7 +118,7 @@ impl Streamed {
         let within = self.body.within;
         tokio::time::timeout(within, self.body.piece())
             .await
-            .map_err(|_| late(within))?
+            .map_err(|_| format!("no answer in {} s", within.as_secs()))?
     }
 
     /// The rest of the body, refused once it would pass `most` bytes.

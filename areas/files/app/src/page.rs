@@ -1294,7 +1294,9 @@ impl FilesPage {
     /// `node` does not answer now: what is shown of it stays, as last read.
     fn node_away(&mut self, node: &str, cx: &mut Context<Self>) {
         if self.tree.node == node {
-            self.tree.away = true;
+            let name = || self.host.node_name(node, cx);
+            let why = self.offline(node, cx);
+            self.tree.away = Some(why.unwrap_or_else(|| format!("{} did not answer", name())));
         }
         cx.notify();
     }
@@ -1302,7 +1304,7 @@ impl FilesPage {
     /// while the list shows another node.
     fn node_back(&mut self, node: &str, cx: &mut Context<Self>) {
         if self.tree.node == node {
-            self.tree.away = false;
+            self.tree.away = None;
             // What it could not look for while it was away.
             if self
                 .find
@@ -1360,8 +1362,8 @@ impl FilesPage {
     fn roots(&mut self, cx: &mut Context<Self>) {
         let node = self.tree.node.clone();
         // Read once it is back; the list says it is away.
-        if self.host.is_offline(&node, cx) {
-            self.tree.away = true;
+        if let Some(why) = self.offline(&node, cx) {
+            self.tree.away = Some(why);
             cx.notify();
             return;
         }
@@ -1386,12 +1388,13 @@ impl FilesPage {
                         p.fail("The node answered with a folder.".into(), cx)
                     }
                     Err(error) => {
-                        p.tree.away = true;
-                        if error.code == "unknown_command" {
-                            p.fail("This node does not serve files.".into(), cx);
+                        let why = if error.code == "unknown_command" {
+                            "This node does not serve files.".into()
                         } else {
-                            p.fail(error.message, cx);
-                        }
+                            error.message
+                        };
+                        p.tree.away = Some(why.clone());
+                        p.fail(why, cx);
                     }
                 }
                 cx.notify()
@@ -1628,7 +1631,7 @@ impl FilesPage {
                                 | "no_app"
                         ) =>
                     {
-                        p.tree.away = true;
+                        p.tree.away = Some(error.message);
                     }
                     Err(error) => {
                         if error.code == ahjo_files_contract::NOT_FOUND {
@@ -2866,7 +2869,7 @@ impl FilesPage {
             },
             move |p, answer, cx| {
                 if let Err(error) = answer {
-                    p.fail(error.message, cx);
+                    p.fail(format!("Delete: {}", error.message), cx);
                 } else {
                     p.gone(&node, &path, cx);
                     let (at, gone) = (node.clone(), path.clone());

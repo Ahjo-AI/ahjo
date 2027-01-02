@@ -2432,8 +2432,7 @@ fn a_reload_keeps_the_tree_on_its_device(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, _| s.shown_page()) == Some("files")
     });
     until(cx, "away device", |cx| {
-        cx.debug_bounds("files-note-The device does not answer")
-            .is_some()
+        cx.debug_bounds("files-note-rig is offline").is_some()
     });
     let kept = kept(&shell, cx);
     assert_eq!(kept.tree.node, "away-node");
@@ -7743,6 +7742,15 @@ fn a_device_offline_gives_what_it_can_once_it_answers(cx: &mut TestAppContext) {
                 ahjo_files_app::open::Show::Failed(_)
             )
         })
+    });
+    let other = key_of(&two.nodes[0], &two.root, "other.txt");
+    page.update(cx, |p, cx| p.delete(other, cx));
+    until(cx, "what was not done, and why", |cx| {
+        let said = shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            frame.status_shown().map(|said| said.text.clone())
+        });
+        said.as_deref() == Some("Delete: desk is offline")
     });
     two.doors[0].set(Way::Newer);
     redial(&shell, cx);

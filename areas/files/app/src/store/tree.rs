@@ -40,9 +40,9 @@ pub struct Tree {
     /// Folders that could not be read, and why.
     pub failed: HashMap<String, String>,
     pub selected: Option<String>,
-    /// The device is away: what is shown is the last read, and nothing that
-    /// writes is offered.
-    pub away: bool,
+    /// Why the device is away, while it is: what is shown is the last read,
+    /// and nothing that writes is offered.
+    pub away: Option<String>,
 }
 
 impl Tree {
@@ -76,7 +76,7 @@ impl Tree {
     /// The roots arrived. Folders kept open outside them close; while no
     /// root is open the first one opens.
     pub fn rooted(&mut self, roots: Vec<Root>) {
-        self.away = false;
+        self.away = None;
         self.roots = roots;
         let roots = &self.roots;
         self.open.retain(|p| paths::root_of(roots, p).is_some());
@@ -147,7 +147,7 @@ impl Tree {
     /// A folder's contents arrived.
     pub fn listed(&mut self, path: String, entries: Vec<Entry>) {
         self.failed.remove(&path);
-        self.away = false;
+        self.away = None;
         self.listings.insert(path, entries);
     }
 
@@ -249,7 +249,7 @@ impl Tree {
 
     /// Whether writes are offered: the device answers.
     pub fn writable(&self) -> bool {
-        !self.away && !self.roots.is_empty()
+        self.away.is_none() && !self.roots.is_empty()
     }
 
     /// The open folders, to ask whether they changed.

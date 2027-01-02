@@ -279,6 +279,11 @@ impl Page for HarnessPage {
                 // It may have changed, or not been read, while it was away.
                 if self.shape.node == node.as_str() {
                     self.shape_load(cx);
+                    if let shape_state::Pick::File(path) = &self.shape.pick
+                        && self.shape.file.is_none()
+                    {
+                        self.file_read(path.clone(), cx);
+                    }
                     if self.catalog.error.is_some() {
                         self.catalog_load(cx);
                     }

@@ -387,8 +387,12 @@ impl HarnessPage {
                     let v = &mut page.shape;
                     // What the other harness, or the folder before a
                     // change on disk, had open is not this one's: the
-                    // reader follows what is shown.
-                    if !v.editing && !v.stays_open(&shape) {
+                    // reader follows what is shown. A skill open in Skills
+                    // may be one that only another harness sees.
+                    let skill = page.sub == crate::Sub::Skills
+                        && matches!(&v.pick, Pick::File(path)
+                            if page.catalog.chosen.as_ref() == Some(path));
+                    if !v.editing && !skill && !v.stays_open(&shape) {
                         v.pick = Pick::None;
                         v.file = None;
                     }
@@ -1005,7 +1009,9 @@ impl HarnessPage {
             let colour = v.error.as_ref().map(|_| t.error);
             return pane::detail_frame(
                 head,
-                pane::vacant(t, words, None).when_some(colour, |d, c| d.text_color(c)),
+                pane::vacant(t, words, None).when_some(colour, |d, c| {
+                    d.text_color(c).debug_selector(|| "shape-error".into())
+                }),
             );
         };
         // Too narrow for both columns (a small window, the app zoomed in):

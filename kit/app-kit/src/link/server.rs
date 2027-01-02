@@ -117,7 +117,7 @@ impl Product {
         if e.maybe_done {
             Error::new(
                 MAYBE_SENT,
-                format!("{e}; it may have reached {who}, so {unsure}"),
+                format!("{who} did not answer: {e}; it may have heard all the same, so {unsure}"),
             )
         } else {
             Error::new(NO_ANSWER, format!("{who} did not answer: {e}"))

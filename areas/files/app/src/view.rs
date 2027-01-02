@@ -260,13 +260,13 @@ fn tree_lines(p: &FilesPage, rows: Vec<Row>) -> Vec<Line> {
         out.push(Line::Note {
             text: if p.no_node {
                 "Not connected to the node.".into()
-            } else if p.tree.away {
-                "The device does not answer".into()
+            } else if let Some(why) = &p.tree.away {
+                why.clone()
             } else {
                 "Reading…".into()
             },
             depth: 0,
-            error: p.tree.away || p.no_node,
+            error: p.tree.away.is_some() || p.no_node,
         });
     }
     out
