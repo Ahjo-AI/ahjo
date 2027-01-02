@@ -23,6 +23,9 @@ pub struct State {
     pub repo: String,
     /// Its asks. What a test leaves out of one is empty.
     pub asks: Vec<Value>,
+    /// The answers stored on it, as each read in turn finds them; the last
+    /// stay so.
+    pub stored: Vec<Value>,
     /// Every write is refused.
     pub refuse: bool,
     /// Every write waits for its answer until this is let go.
@@ -311,7 +314,15 @@ fn call(command: &str, mut asked: Value, host: &Host) -> Result<Value, Refused> 
             let asks: Vec<Value> = s.asks.iter().map(whole).collect();
             return Ok(json!({"asks": asks, "change": 1, "started": "once"}));
         }
-        "stored_list" => return Ok(json!({"stored": [], "change": 0})),
+        "stored_list" => {
+            let mut s = desk.lock().unwrap();
+            let stored = match s.stored.len() {
+                0 => json!([]),
+                1 => s.stored[0].clone(),
+                _ => s.stored.remove(0),
+            };
+            return Ok(json!({"stored": stored, "change": 0}));
+        }
         // Its tests say when to read it again.
         "desk_wait" => {
             if asked["after"] == 1 {

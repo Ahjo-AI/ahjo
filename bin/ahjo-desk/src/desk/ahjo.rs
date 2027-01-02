@@ -74,13 +74,19 @@ impl<'a> At<'a> {
             after,
             started: started.clone(),
         };
-        let stored = wire::StoredList {
+        let listing = wire::StoredList {
             desk: self.desk(),
             askers: false,
         };
         // Read first: one sent since is answered in what is read next.
-        let stored = self.call(&stored).await.map_err(Unread::from)?;
+        let mut stored = self.call(&listing).await.map_err(Unread::from)?;
         let answer = self.call(&asked).await.map_err(Unread::from)?;
+        // Whether a stored answer can still be sent follows its ask, which may
+        // have changed since.
+        let has_changed = |it: &wire::Stored| answer.asks.iter().any(|ask| ask.id == it.id);
+        if stored.stored.iter().any(has_changed) {
+            stored = self.call(&listing).await.map_err(Unread::from)?;
+        }
         let mut all = read();
         let desk = all.entry(url).or_default();
         // Started again, it may keep other records, and these are all of

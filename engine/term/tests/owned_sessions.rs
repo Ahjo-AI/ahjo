@@ -429,9 +429,13 @@ async fn a_sessions_windows_stay_until_they_all_close() {
             drop(held);
             left
         };
-        let (ended, left) = tokio::join!(ending, released);
+        tokio::pin!(ending);
+        let left = tokio::select! {
+            left = released => left,
+            ended = &mut ending => panic!("{name} ended while it was held: {ended:?}"),
+        };
         assert_eq!(left.lines().filter(|l| *l == name).count(), 3, "{left}");
-        ended.unwrap();
+        ending.await.unwrap();
         let left = server.run(&["list-sessions", "-F", "#{session_name}"]);
         assert!(!left.lines().any(|left| left == name), "{left}");
     }

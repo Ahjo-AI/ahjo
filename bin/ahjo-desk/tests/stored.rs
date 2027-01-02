@@ -6,6 +6,7 @@ mod home;
 mod support;
 
 use ahjo_app_desk::app::DeskApp;
+use ahjo_app_desk::desk;
 use ahjo_desk_contract::{
     AskEnd, Draft, DraftDoc, End, Status, StoredDiscuss, StoredList, StoredRef, StoredSave,
     StoredSend, Verdict,
@@ -204,6 +205,22 @@ fn ticked_answers_go_once_each_and_a_refused_one_stays_with_why(cx: &mut gpui::T
     until(cx, "its session to be told", |_| node.sent().len() == 3);
     assert!(on_the_desk(&server).is_empty());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The app counts a round that comes between its two reads as read, and hears
+/// of it no more.
+#[tokio::test]
+async fn a_round_posted_while_the_desk_is_read_reaches_the_stored_answer() {
+    let desk = FakeDesk::start(vec![grill_ask("T1", 2)]);
+    let stored = |refused: Option<&str>| {
+        serde_json::json!([{ "desk": "test", "id": "T1", "round": 1, "change": 1,
+            "refused": refused, "answer": { "by": "Robin", "verdict": "accept",
+            "options": [], "comment": "Oak", "at": "2026-12-25T10:00:00Z" } }])
+    };
+    let why = "T1 has a new round, 2: you answered round 1";
+    desk.state.lock().unwrap().stored = vec![stored(None), stored(Some(why))];
+    desk::asks(desk.url.clone()).await.unwrap();
+    assert_eq!(desk::stored(&desk.url)[0].refused.as_deref(), Some(why));
 }
 
 #[gpui::test]
