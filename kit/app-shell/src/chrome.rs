@@ -603,10 +603,23 @@ impl Shell {
         // least: the panel gives way, the kept width stays for a wider window.
         let width = if wide { widths.1 } else { widths.0 }.min(most);
         let height = view.height / px(1.) - size::TAB_BAR;
-        let low = (height * size::PASSING_SHARE).max(size::PASSING_MIN);
+        // Dragged, what is there for one act needs no more than it was given,
+        // and the tabs over it keep a part's least height.
+        let dragged = self.hub.read(cx).settings.passing_height;
+        let most_low = height - size::PART_MIN;
+        let (low, needs) = match dragged {
+            Some(dragged) => {
+                let given = dragged.max(size::PASSING_LEAST);
+                (given.min(most_low), given.min(size::PASSING_MIN))
+            }
+            None => {
+                let first = (height * size::PASSING_SHARE).max(size::PASSING_MIN);
+                (first, first)
+            }
+        };
         self.is_passing_covered = false;
         let has_tabs = offers || !parts.is_empty();
-        if has_tabs && passing.is_some() && height - low < size::PART_MIN {
+        if has_tabs && passing.is_some() && most_low < needs {
             self.is_passing_covered = tabs_last;
             if tabs_last {
                 passing = None;
@@ -665,7 +678,9 @@ impl Shell {
         }
         if let Some(p) = &passing {
             let under = self.render_under(p, is_bare, close.clone(), t, window, cx);
-            body.push((under, (!is_bare).then_some(low)));
+            let grip = (!is_bare).then(|| self.passing_grip(low, most_low, t, window, cx));
+            let under = div().relative().size_full().child(under).children(grip);
+            body.push((under.into_any_element(), (!is_bare).then_some(low)));
         }
         let close_shown: Act = Rc::new(move |window, cx| {
             let _ = me.update(cx, |s, cx| s.close_shown_tab(window, cx));
@@ -793,6 +808,49 @@ impl Shell {
             close: Some((if alone { close } else { closes }, "Esc")),
         };
         self.passing_area(panel, section.render(t).into_any_element(), cx)
+    }
+
+    /// The top edge of what is there for one act, `height` tall, dragged to
+    /// give it more or less of the panel; a double click puts back its share.
+    fn passing_grip(
+        &self,
+        height: f32,
+        most: f32,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Deferred {
+        let me = cx.weak_entity();
+        kit::grip(
+            t,
+            "panel-under-line",
+            GripEdge::Top,
+            height,
+            (size::PASSING_LEAST, most),
+            window,
+            cx,
+            move |to, phase, _, cx| {
+                let _ = me.update(cx, |s, cx| {
+                    let kept = s.hub.read(cx).settings.passing_height;
+                    let began = s.passing_drag.take();
+                    let (to, keep) = match (phase, began) {
+                        (Phase::Reset, _) => (None, true),
+                        // Pressed and let go where it was.
+                        (Phase::Kept, None) => return,
+                        (Phase::Moving | Phase::Kept, began) => {
+                            let began = began.unwrap_or((kept, height));
+                            let is_back = (to - began.1).abs() < 1.;
+                            let keep = phase == Phase::Kept;
+                            if !keep {
+                                s.passing_drag = Some(began);
+                            }
+                            (if is_back { began.0 } else { Some(to) }, keep)
+                        }
+                    };
+                    s.hub.update(cx, |h, cx| h.set_passing_height(to, keep, cx));
+                });
+            },
+        )
     }
 
     /// The part of the panel that holds what is there for one act: Escape

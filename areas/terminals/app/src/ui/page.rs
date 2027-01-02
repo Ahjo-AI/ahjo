@@ -384,6 +384,8 @@ pub struct Terminals {
     pub send_message: Entity<TextField>,
     /// Send's list of sessions to send to.
     pub send_finder: Entity<ahjo_app_kit::widgets::finder::Finder>,
+    /// Where the To line is scrolled, with more on it than it shows.
+    pub send_to_scroll: gpui::ScrollHandle,
     /// The sessions Send sends to, in the order they were chosen.
     pub send_targets: Vec<Key>,
     pub send: super::send::Draft,
@@ -509,11 +511,15 @@ impl Terminals {
         };
         let field = |cx: &mut Context<Self>, p: &str| cx.new(|cx| TextField::new(cx, p));
         let rail_search = field(cx, "Sessions…");
-        let send_message = cx.new(|cx| TextField::new(cx, "Message to send").fill().attachments());
+        let send_message = cx.new(|cx| {
+            TextField::new(cx, "Message to send")
+                .fill()
+                .min_lines(2)
+                .attachments()
+        });
         let send_finder = cx.new(|cx| {
-            let find = "Find sessions; Tab marks several";
-            ahjo_app_kit::widgets::finder::Finder::new("send-target", find, cx)
-                .several()
+            ahjo_app_kit::widgets::finder::Finder::new("send-target", "", cx)
+                .line(cx)
                 .rows(crate::theme::size::SEND_TARGET_ROWS as usize)
         });
         let find_query = field(cx, "Search every session's output…");
@@ -587,6 +593,7 @@ impl Terminals {
             rail_search,
             send_message,
             send_finder,
+            send_to_scroll: gpui::ScrollHandle::new(),
             send_targets: vec![],
             send: Default::default(),
             send_drafts: HashMap::new(),
@@ -685,9 +692,7 @@ impl Terminals {
                 FieldEvent::Submit => s.send_now(true, window, cx),
                 FieldEvent::SubmitAlt => s.send_now(false, window, cx),
                 // Tab goes to the sessions it is sent to, and back.
-                FieldEvent::Tab | FieldEvent::TabBack => {
-                    ahjo_app_kit::widgets::finder::focus(&s.send_finder, window, cx)
-                }
+                FieldEvent::Tab | FieldEvent::TabBack => s.send_to_line(window, cx),
                 FieldEvent::Changed => cx.notify(),
                 _ => {}
             },
@@ -700,6 +705,12 @@ impl Terminals {
                 s.send_clipboard(ev.0.clone(), cx);
             },
         )
+        .detach();
+        let line = self.send_finder.read(cx).query.focus_handle(cx);
+        // After the frame that says so, which would not draw the change.
+        cx.on_blur(&line, window, |_, window, cx| {
+            cx.defer_in(window, |s, window, cx| s.send_line_left(window, cx))
+        })
         .detach();
         cx.subscribe_in(
             &self.send_finder.clone(),

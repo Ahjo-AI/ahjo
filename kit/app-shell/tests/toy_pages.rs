@@ -1971,6 +1971,110 @@ fn each_of_the_users_panels_comes_back_from_its_name(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
+/// The top edge of what is there for one act gives it more or less of the
+/// panel, which is kept; a press that moves nothing keeps nothing, and a
+/// double click gives back its share.
+#[gpui::test]
+fn what_is_there_for_one_act_is_dragged_by_its_top_edge(cx: &mut TestAppContext) {
+    use ahjo_app_kit::panel::Panel;
+    use ahjo_app_kit::theme::size;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("panel-passing-height");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    cx.run_until_parked();
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    cx.simulate_resize(gpui::size(px(1400.), px(1100.)));
+    let [tab, send] = ["one", "send"].map(|name| cx.new(|cx| Note::new(name, cx)));
+    cx.update(|_, cx| host.show_panel(Panel::new("send", send.clone()).passing(), cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("panel-under-line").is_none(),
+        "alone it has no edge to drag"
+    );
+    cx.update(|_, cx| {
+        host.show_panel(Panel::new("one", tab.clone()), cx);
+        host.show_panel(Panel::new("send", send.clone()).passing(), cx);
+    });
+    cx.run_until_parked();
+    let kept = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.hub().read(cx).settings.passing_height)
+    };
+    let tall = |cx: &mut VisualTestContext| {
+        let top = ahjo_testkit::app::held_still(cx, "panel-under-line").top();
+        1100. - f32::from(top)
+    };
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    let drag = |cx: &mut VisualTestContext, by: &[f32]| {
+        let from = ahjo_testkit::app::held_still(cx, "panel-under-line").center();
+        let to = |by: f32| gpui::point(from.x, from.y + px(by));
+        cx.simulate_mouse_down(from, left, none);
+        for by in by {
+            cx.simulate_mouse_move(to(*by), left, none);
+        }
+        cx.simulate_mouse_up(to(by.last().copied().unwrap_or(0.)), left, none);
+        cx.run_until_parked();
+    };
+    let share = tall(cx);
+    drag(cx, &[]);
+    assert_eq!(kept(cx), None, "a press keeps nothing");
+    drag(cx, &[-60., 0.]);
+    assert_eq!(kept(cx), None, "nor does a drag back to where it began");
+    drag(cx, &[-60., -120.]);
+    assert!((tall(cx) - share - 120.).abs() < 2., "{} {share}", tall(cx));
+    drag(cx, &[900.]);
+    assert_eq!(kept(cx), Some(size::PASSING_LEAST));
+    drag(cx, &[-1000.]);
+    let most = 1100. - size::TAB_BAR - size::PART_MIN;
+    assert_eq!(kept(cx), Some(most), "the tabs over it keep their least");
+    // A lower window takes from it, and the height kept waits.
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("one").is_some() && cx.debug_bounds("send").is_some());
+    assert_eq!(kept(cx), Some(most));
+    cx.simulate_resize(gpui::size(px(1400.), px(1100.)));
+    cx.run_until_parked();
+    let read = || {
+        let text = std::fs::read_to_string(&settings).ok()?;
+        ahjo_app_kit::settings::Settings::parse(&text)
+            .expect("parsed")
+            .passing_height
+    };
+    for _ in 0..200 {
+        if read() == Some(most) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    assert_eq!(read(), Some(most), "the next run has it");
+    let at = ahjo_testkit::app::held_still(cx, "panel-under-line").center();
+    for count in 1..=2 {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: left,
+            position: at,
+            click_count: count,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: left,
+            position: at,
+            click_count: count,
+            ..Default::default()
+        });
+    }
+    cx.run_until_parked();
+    assert_eq!(kept(cx), None);
+    assert!((tall(cx) - share).abs() < 1.);
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
 /// With three parts and Send in a window 950 high, the part Send was opened
 /// from stays in view, the one used longest ago gives way whichever other is
 /// pressed, and it is back when Send goes.

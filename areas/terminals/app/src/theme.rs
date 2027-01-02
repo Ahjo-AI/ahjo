@@ -98,6 +98,21 @@ pub mod size {
     pub const DIAGRAM_DENSITY: (f32, f32) = (0.5, 6.);
     /// What a diagram is first painted with, before its zoom is known.
     pub const DIAGRAM_START: f32 = 2.;
+    /// Send's To line: a chip on it, the room between chips (and between
+    /// Send's buttons), the least the field after them takes, one row of it
+    /// and the most it grows to before it scrolls (three rows).
+    pub const SEND_CHIP: f32 = 24.;
+    pub const SEND_CHIP_GAP: f32 = 6.;
+    pub const SEND_ADD: f32 = 110.;
+    pub const SEND_TO_ROW: f32 = SEND_CHIP + 10.;
+    pub const SEND_TO_MOST: f32 = 3. * SEND_CHIP + 2. * SEND_CHIP_GAP + 8.;
+    /// What is left for Send's message, and for the sessions to add over it,
+    /// before the To line gives way; and the least it keeps after that, in a
+    /// panel both narrow and short.
+    pub const SEND_MESSAGE_FIRST: f32 = 92.;
+    pub const SEND_MESSAGE_LEAST: f32 = 40.;
+    /// The most of Send that says why the last one did not arrive.
+    pub const SEND_SAID_SHARE: f32 = 0.35;
     /// Send's target list shows at most this many whole rows, then scrolls.
     pub const SEND_TARGET_ROWS: f32 = 9.;
     /// Terminal font: Settings and a zoom pick within 10..=32; the fit

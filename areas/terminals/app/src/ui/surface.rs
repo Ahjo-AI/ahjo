@@ -143,7 +143,7 @@ impl Terminals {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match name {
-            SEND => return Some(self.render_send(cx)),
+            SEND => return Some(self.render_send(window, cx)),
             FIND => return Some(self.render_find(cx)),
             _ => {}
         }

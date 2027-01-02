@@ -8,10 +8,14 @@
 //! none is aimed at the focused window's session. A named session that is
 //! no longer listed leaves Send with no target, asking for one, never
 //! falling back to the focused session. The reference is shown, not
-//! edited, and the message under it is the user's. It sends to one session or several, found
-//! and marked in the shared finder ([`ahjo_app_kit::widgets::finder`]):
-//! Enter takes the lit one, Tab marks another, and once sessions are marked
-//! Enter goes on to the message. Enter in the message sends
+//! edited, and the message under it is the user's. It sends to one session or
+//! several, added on the To line as in a mail: a few letters and Enter (or a
+//! click) in the shared finder ([`ahjo_app_kit::widgets::finder`]), whose list
+//! shows only while that line has the keyboard. Each stands there as a chip;
+//! Backspace with nothing typed takes the last one off, and Enter or Tab goes
+//! on to the message, as Escape does. The message has all the room the
+//! line and the buttons leave; what does not fit scrolls between them, so
+//! both stay in view. Enter in the message sends
 //! (paste and submit), Shift+Enter breaks the line, Ctrl+Enter or Paste
 //! only pastes. Files dropped on the panel (from the computer, or from
 //! Files) or attached land on each target's node and their paths follow
@@ -53,6 +57,7 @@ use crate::store::send;
 use crate::store::sessions::{self, Key};
 use crate::theme::{alpha, size, theme};
 use ahjo_app_kit::drag::NodeFile;
+use ahjo_app_kit::widgets::field;
 use ahjo_app_kit::widgets::finder::{self, Choice, FinderEvent, Lead};
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
@@ -395,14 +400,46 @@ impl Terminals {
             return;
         }
         if self.send_targets.is_empty() && !self.send.new_agent {
-            finder::focus(&self.send_finder, window, cx);
+            self.send_to_line(window, cx);
         } else {
-            ahjo_app_kit::widgets::field::focus(&self.send_message, window, cx);
+            field::focus(&self.send_message, window, cx);
         }
     }
 
-    /// What the finder heard: a session taken goes alone unless others are
-    /// marked, when it joins them; a mark adds or takes away one.
+    /// The keyboard goes to the To line, its end in view.
+    pub(super) fn send_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        finder::focus(&self.send_finder, window, cx);
+        self.send_to_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// The To line has the keyboard.
+    fn is_adding(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.send_finder.read(cx).query.read(cx).is_focused(window)
+    }
+
+    /// The keyboard left the To line: letters that added nobody go. Another
+    /// window in front leaves them.
+    pub(super) fn send_line_left(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.is_adding(window, cx) {
+            self.send_finder.update(cx, |f, cx| f.clear(cx));
+            cx.notify();
+        }
+    }
+
+    /// Adds `keys` to the sessions Send goes to.
+    fn send_add(&mut self, keys: Vec<Key>) {
+        self.send.new_agent = false;
+        for key in keys {
+            if !self.send_targets.contains(&key) {
+                self.send_targets.push(key);
+            }
+        }
+        self.send.pane = None;
+    }
+
+    /// What the finder heard: a session taken joins those on the To line,
+    /// where the keyboard stays for the next.
     pub(super) fn send_finder_event(
         &mut self,
         ev: &FinderEvent,
@@ -411,53 +448,64 @@ impl Terminals {
     ) {
         match ev {
             FinderEvent::Leave | FinderEvent::Back => {
-                ahjo_app_kit::widgets::field::focus(&self.send_message, window, cx);
+                field::focus(&self.send_message, window, cx);
                 return;
             }
             FinderEvent::Take(id) if id.as_ref() == NEW_AGENT => {
                 self.send.new_agent = true;
+                self.send_targets.clear();
                 let l = self.launchers[SEND].clone();
                 l.update(cx, |l, cx| l.focus_first(window, cx));
             }
-            FinderEvent::Take(id) => {
-                let Some(k) = self.send_key(id) else {
+            FinderEvent::Take(id) | FinderEvent::Mark(id) => {
+                let Some(key) = self.send_key(id) else {
                     return;
                 };
-                self.send.new_agent = false;
-                if self.send_targets.len() > 1 {
-                    if !self.send_targets.contains(&k) {
-                        self.send_targets.push(k);
-                    }
-                } else {
-                    if self.send_targets.first() != Some(&k) {
-                        self.send.pane = None;
-                    }
-                    self.send_targets = vec![k];
-                }
-                self.send_finder.update(cx, |f, cx| f.clear(cx));
-                ahjo_app_kit::widgets::field::focus(&self.send_message, window, cx);
+                self.send_add(vec![key]);
             }
-            FinderEvent::Mark(_) | FinderEvent::MarkAll(_) => {
-                self.send.new_agent = false;
-                let mut marked: Vec<SharedString> =
-                    self.send_targets.iter().map(|k| k.text().into()).collect();
-                finder::marks_after(ev, &mut marked);
-                self.send_targets = marked.iter().filter_map(|id| self.send_key(id)).collect();
-                self.send.pane = None;
+            FinderEvent::MarkAll(ids) => {
+                let keys = ids.iter().filter_map(|id| self.send_key(id)).collect();
+                self.send_add(keys);
             }
         }
+        self.send_finder.update(cx, |f, cx| f.clear(cx));
+        self.send_to_scroll.scroll_to_bottom();
         self.send.said = None;
         self.send.missed.clear();
         self.send.stuck = false;
         cx.notify();
     }
 
-    /// Takes `k` off the sessions Send goes to.
-    fn send_drop(&mut self, k: &Key, cx: &mut Context<Self>) {
+    /// Takes `k` off the sessions Send goes to. With none left the line asks
+    /// for one.
+    fn send_drop(&mut self, k: &Key, window: &mut Window, cx: &mut Context<Self>) {
         self.send_targets.retain(|t| t != k);
         self.send.missed.retain(|(t, _)| t != k);
         self.send.pane = None;
+        if self.send_targets.is_empty() {
+            self.send_to_line(window, cx);
+        }
         cx.notify();
+    }
+
+    /// Takes the new agent off the To line.
+    fn send_drop_new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send.new_agent = false;
+        self.send.said = None;
+        self.send_to_line(window, cx);
+    }
+
+    /// Backspace on the To line with nothing typed takes the last one off.
+    fn send_backspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = !self.send_finder.read(cx).query.read(cx).text.is_empty();
+        if typed || !self.is_adding(window, cx) {
+            return;
+        }
+        if self.send.new_agent {
+            self.send_drop_new_agent(window, cx);
+        } else if let Some(last) = self.send_targets.last().cloned() {
+            self.send_drop(&last, window, cx);
+        }
     }
 
     /// Send (Enter) or Paste only (Ctrl+Enter) to the chosen targets.
@@ -467,7 +515,7 @@ impl Terminals {
         }
         if self.send.new_agent {
             self.send.said =
-                Some("Launch the new agent below; the message is pasted into it.".into());
+                Some("Launch the new agent first; the message is pasted into it.".into());
             cx.notify();
             return;
         }
@@ -475,7 +523,7 @@ impl Terminals {
             return;
         }
         if self.send_targets.is_empty() {
-            finder::focus(&self.send_finder, window, cx);
+            self.send_to_line(window, cx);
             return;
         }
         // The session Send came from is not told its own name: with no
@@ -802,7 +850,7 @@ impl Terminals {
             self.close(surface::PEEK, cx);
         }
         self.open_send(session, window, cx);
-        ahjo_app_kit::widgets::field::focus(&self.send_message, window, cx);
+        field::focus(&self.send_message, window, cx);
         true
     }
 
@@ -862,18 +910,20 @@ impl Terminals {
         );
     }
 
-    pub(super) fn render_send(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_send(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx).clone();
         self.show_waiting(cx);
         let busy = self.busy();
         self.offer_send_targets(cx);
+        let is_adding = self.is_adding(window, cx);
         let mut body = pane::scroll("send-body")
             .debug_selector(|| "send-body".into())
             .flex_1()
-            .p(px(12.))
-            .gap(px(8.))
-            .child(self.render_send_aimed(&t, cx))
-            .child(self.send_finder.clone());
+            .gap(px(8.));
         if !self.send.new_agent
             && let [key] = self.send_targets.as_slice()
             && let Some(session) = self.fleet.session(key)
@@ -923,9 +973,9 @@ impl Terminals {
                     "The new agent gets the message pasted, not sent: press Enter there once it is ready.",
                     Some(t.dim),
                 ))
-                .child(self.launchers[SEND].clone());
+                // Whole, and scrolled with the message under it.
+                .child(div().flex_none().child(self.launchers[SEND].clone()));
         }
-        body = body.child(div().mt(px(8.)).child(kit::label(&t, "Message")));
         body = body.children(self.render_send_reference(&t, cx));
         let more = self.send_waits.all.len();
         body = body.when(more > 0, |d| {
@@ -936,10 +986,19 @@ impl Terminals {
             let note = kit::note(&t, words, Some(t.dim));
             d.child(note.debug_selector(|| "send-more".into()))
         });
-        body = body
-            .child(self.send_message.clone())
-            .child(self.render_send_files(&t, cx));
-        body = body.children(self.render_send_said(&t, cx));
+        body = body.child(self.send_message.clone());
+        if !self.send.files.is_empty() {
+            body = body.child(self.render_send_files(&t, cx));
+        }
+        // Why it did not arrive stands by the buttons, in view with them.
+        let said = self.render_send_said(&t, cx);
+        let said = (!said.is_empty()).then(|| {
+            pane::scroll("send-said")
+                .flex_initial()
+                .max_h(gpui::relative(size::SEND_SAID_SHARE))
+                .gap(px(4.))
+                .children(said)
+        });
         // Nothing goes until a target is chosen, and the button says which.
         let aimed: Vec<String> = match self.send.new_agent {
             true => vec![],
@@ -953,58 +1012,107 @@ impl Terminals {
         } else {
             send::go_words(&aimed)
         };
-        body = body.child(
+        let acts = div()
+            .debug_selector(|| "send-acts".into())
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(px(size::SEND_CHIP_GAP))
+            .child(
+                kit::button(&t, "send-attach", "Attach…", Kind::Quiet)
+                    .flex_none()
+                    .mr_auto()
+                    .tooltip(kit::tip("Or drop or paste files on the panel"))
+                    .on_click(
+                        cx.listener(|s, _: &ClickEvent, window, cx| s.pick_files(window, cx)),
+                    ),
+            )
+            .child(
+                kit::button(&t, "send-paste", "Paste only", Kind::Plain)
+                    .flex_none()
+                    .tooltip(kit::tip("Ctrl+Enter: paste without pressing Enter"))
+                    .when(blocked, |b| b.opacity(0.5))
+                    .on_click(
+                        cx.listener(|s, _: &ClickEvent, window, cx| s.send_now(false, window, cx)),
+                    ),
+            )
+            .child(
+                kit::button(&t, "send-go", go, Kind::Primary)
+                    .flex_none()
+                    // In a narrow panel a long name loses its end.
+                    .max_w_full()
+                    .overflow_hidden()
+                    .justify_start()
+                    .tooltip(kit::tip("Enter; Shift+Enter starts a new line"))
+                    .debug_selector(|| "send-go".into())
+                    .when(blocked, |b| b.opacity(0.5))
+                    .on_click(
+                        cx.listener(|s, _: &ClickEvent, window, cx| s.send_now(true, window, cx)),
+                    ),
+            );
+        // Those to add lie over the message while the To line is in use, and
+        // never over the line or the buttons.
+        let offered = is_adding.then(|| {
             div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .max_h_full()
                 .flex()
-                .flex_wrap()
-                .justify_end()
-                .gap(px(8.))
+                .flex_col()
                 .child(
-                    kit::button(&t, "send-attach", "Attach…", Kind::Quiet)
-                        .flex_none()
-                        .tooltip(kit::tip("Or drop or paste files on the panel"))
-                        .on_click(
-                            cx.listener(|s, _: &ClickEvent, window, cx| s.pick_files(window, cx)),
-                        ),
+                    kit::panel(&t)
+                        .debug_selector(|| "send-offered".into())
+                        .occlude()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .p(px(4.))
+                        // A press between rows keeps the line in use.
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .child(self.send_finder.clone()),
                 )
-                .child(div().flex_1())
-                .child(
-                    kit::button(&t, "send-paste", "Paste only", Kind::Plain)
-                        .flex_none()
-                        .tooltip(kit::tip("Ctrl+Enter: paste without pressing Enter"))
-                        .when(blocked, |b| b.opacity(0.5))
-                        .on_click(cx.listener(|s, _: &ClickEvent, window, cx| {
-                            s.send_now(false, window, cx)
-                        })),
-                )
-                .child(
-                    kit::button(&t, "send-go", go, Kind::Primary)
-                        .flex_none()
-                        .tooltip(kit::tip("Enter; Shift+Enter starts a new line"))
-                        .debug_selector(|| "send-go".into())
-                        .when(blocked, |b| b.opacity(0.5))
-                        .on_click(cx.listener(|s, _: &ClickEvent, window, cx| {
-                            s.send_now(true, window, cx)
-                        })),
-                ),
-        );
+        });
+        let middle = div()
+            .relative()
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .flex_basis(px(size::SEND_MESSAGE_FIRST))
+            .min_h(px(size::SEND_MESSAGE_LEAST))
+            .flex()
+            .flex_col()
+            .child(body)
+            .children(offered);
         div()
             .id("send")
             .debug_selector(|| "send-drawer".into())
             .size_full()
             .flex()
             .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
             .bg(t.surface)
             // A click back in Send goes on with the draft, where the click
             // itself gave the keyboard to nothing in it.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, _, window, cx| {
-                    if !s.send_area.contains_focused(window, cx) {
+                    // The To line's own presses stop there: any other is done
+                    // with adding.
+                    let is_elsewhere =
+                        !s.send_area.contains_focused(window, cx) || s.send_area.is_focused(window);
+                    if is_elsewhere {
                         s.send_resume(window, cx);
-                        // Send's own focus would take the keyboard back.
-                        window.prevent_default();
+                    } else if s.is_adding(window, cx) {
+                        field::focus(&s.send_message, window, cx);
                     }
+                    // Send's own focus would take the keyboard from a field.
+                    window.prevent_default();
                 }),
             )
             .track_focus(&self.send_area)
@@ -1015,12 +1123,15 @@ impl Terminals {
                 cx.listener(|s, paths: &ExternalPaths, _, cx| s.send_attach(paths.paths(), cx)),
             )
             .on_drop(cx.listener(|s, file: &NodeFile, _, cx| s.send_attach_node(file, cx)))
-            .child(body)
+            .child(self.render_send_to(is_adding, &t, cx))
+            .child(middle)
+            .children(said)
+            .child(acts)
             .into_any_element()
     }
 
     /// Hands the finder what it lists: a new agent first, then the
-    /// sessions, recent ones first, with the chosen ones checked.
+    /// sessions, recent ones first; those chosen are on the line.
     fn offer_send_targets(&mut self, cx: &mut Context<Self>) {
         let first = Choice {
             id: NEW_AGENT.into(),
@@ -1209,73 +1320,98 @@ impl Terminals {
         out
     }
 
-    /// Whom it goes to, named where the panel starts: what Enter sends
-    /// to, each with a way to take it off.
-    fn render_send_aimed(&self, t: &crate::theme::Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let line = div()
+    /// The To line: whom it goes to, each a chip with a way to take it off,
+    /// then the field where more are added. More than a few rows of them
+    /// scroll, and give way to the message in a short panel.
+    fn render_send_to(
+        &self,
+        is_adding: bool,
+        t: &crate::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let is_empty = self.send_targets.is_empty() && !self.send.new_agent;
+        self.send_finder.read(cx).query.clone().update(cx, |f, _| {
+            f.set_placeholder(if is_empty { "Find a session" } else { "Add…" })
+        });
+        let names: Vec<String> = self.send_targets.iter().map(|k| k.name.clone()).collect();
+        let selector = match (self.send.new_agent, is_empty) {
+            (true, _) => "send-aimed-new-agent".to_string(),
+            (_, true) => "send-aimed-none".to_string(),
+            _ => format!("send-aimed-{}", names.join(",")),
+        };
+        let mut line = div()
+            .debug_selector(move || selector)
             .flex_none()
-            .min_h(px(size::ROW))
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(6.))
+            .gap(px(size::SEND_CHIP_GAP))
             .child(div().text_color(t.text2).child("To"));
         if self.send.new_agent {
-            return line.child(div().font_weight(FontWeight::SEMIBOLD).child("a new agent"));
-        }
-        if self.send_targets.is_empty() {
-            return line
-                .debug_selector(|| "send-aimed-none".into())
-                .child(div().text_color(t.dim).child("pick sessions below"));
+            line =
+                line.child(send_chip(t, "New agent".into(), None).child(
+                    drop_cross(t, "send-drop-new-agent".into(), "Not to a new agent").on_click(
+                        cx.listener(|s, _, window, cx| s.send_drop_new_agent(window, cx)),
+                    ),
+                ));
         }
         let focused = self.focused_key();
-        let names: Vec<String> = self.send_targets.iter().map(|k| k.name.clone()).collect();
-        let mut line = line.debug_selector(move || format!("send-aimed-{}", names.join(",")));
-        for (i, k) in self.send_targets.iter().enumerate() {
+        for k in &self.send_targets {
+            // One that ended, or whose node is away, stays until taken off:
+            // sending to it says so too.
+            let note = match self.fleet.session(k) {
+                None => Some("not running"),
+                Some(_) => (focused.as_ref() == Some(k)).then_some("focused"),
+            };
             let gone = k.clone();
-            line = line.child(
-                div()
-                    .h(px(22.))
-                    .pl(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .rounded_full()
-                    .bg(t.accent_light())
-                    .border_1()
-                    .border_color(t.divider)
-                    .min_w_0()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(k.name.clone()),
-                    )
-                    .when(focused.as_ref() == Some(k), |d| {
-                        d.child(
-                            div()
-                                .pl(px(4.))
-                                .text_size(px(size::SMALL))
-                                .text_color(t.dim)
-                                .child("focused"),
-                        )
-                    })
-                    .child(
-                        kit::cross(t, format!("send-drop-{i}"))
-                            .debug_selector({
-                                let name = k.name.clone();
-                                move || format!("send-drop-{name}")
-                            })
-                            .size(px(20.))
-                            .tooltip(kit::tip("Not to this one"))
-                            .on_click(cx.listener(move |s, _, _, cx| s.send_drop(&gone, cx))),
+            line =
+                line.child(send_chip(t, k.name.clone().into(), note).child(
+                    drop_cross(t, format!("send-drop-{}", k.name), "Not to this one").on_click(
+                        cx.listener(move |s, _, window, cx| s.send_drop(&gone, window, cx)),
                     ),
-            );
+                ));
         }
-        line
+        let query = self.send_finder.read(cx).query.clone();
+        let line = line.child(div().flex_1().min_w(px(size::SEND_ADD)).child(query));
+        div()
+            .id("send-to")
+            .debug_selector(|| "send-to".into())
+            // Down to a row before the message loses any.
+            .flex_shrink(1000.)
+            .min_h(px(size::SEND_TO_ROW))
+            .flex()
+            .flex_col()
+            .cursor(gpui::CursorStyle::IBeam)
+            .rounded(px(size::RADIUS))
+            .border_1()
+            .border_color(if is_adding { t.accent } else { t.divider })
+            .bg(t.bg)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, window, cx| {
+                    s.send_to_line(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_action(
+                cx.listener(|s, _: &field::Backspace, window, cx| s.send_backspace(window, cx)),
+            )
+            // Escape is done with adding; the next one closes Send.
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    field::focus(&s.send_message, window, cx);
+                }
+            }))
+            .child(
+                pane::scroll("send-to-rows")
+                    .track_scroll(&self.send_to_scroll)
+                    .max_h(px(size::SEND_TO_MOST))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .child(line),
+            )
     }
 
     /// The attached files, each with a way to take it off again.
@@ -1322,6 +1458,49 @@ impl Terminals {
         }
         list
     }
+}
+
+/// One of those Send goes to, on the To line, with a word about it.
+fn send_chip(t: &crate::theme::Theme, name: SharedString, note: Option<&'static str>) -> gpui::Div {
+    div()
+        .h(px(size::SEND_CHIP))
+        .pl(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .max_w_full()
+        .min_w_0()
+        .cursor_default()
+        .rounded_full()
+        .bg(t.accent_light())
+        .border_1()
+        .border_color(t.divider)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name),
+        )
+        .children(note.map(|note| {
+            div()
+                .flex_none()
+                .pl(px(4.))
+                .text_size(px(size::SMALL))
+                .text_color(t.dim)
+                .child(note)
+        }))
+}
+
+/// Takes a chip off. The press leaves the keyboard where it is.
+fn drop_cross(t: &crate::theme::Theme, id: String, tip: &'static str) -> gpui::Stateful<gpui::Div> {
+    kit::cross(t, id)
+        .size(px(20.))
+        .tooltip(kit::tip(tip))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
 }
 
 /// Writes each file on the target's node, in order: their paths there, or

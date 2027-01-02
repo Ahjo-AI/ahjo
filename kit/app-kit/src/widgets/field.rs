@@ -229,6 +229,11 @@ impl TextField {
         self
     }
 
+    /// The same for a field already made.
+    pub fn set_bare(&mut self) {
+        self.bare = true;
+    }
+
     pub fn attachments(mut self) -> Self {
         self.attachments = true;
         self

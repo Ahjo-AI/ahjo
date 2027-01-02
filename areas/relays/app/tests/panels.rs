@@ -491,8 +491,8 @@ fn a_click_outside_keeps_what_was_not_saved(cx: &mut TestAppContext) {
     until(cx, "the card under it", |cx| has(cx, "card-panel"));
     assert!(has(cx, "cover") && !has(cx, "panel-tab-relays/card"));
     let card = ahjo_testkit::app::held_still(cx, "panel-under");
-    // Clear of the grip on the panel's edge.
-    let corner = card.origin + gpui::point(px(30.), px(4.));
+    // Clear of the grips on the panel's edge and the card's own.
+    let corner = card.origin + gpui::point(px(30.), px(12.));
     cx.simulate_click(corner, gpui::Modifiers::none());
     cx.simulate_keystrokes("ctrl-w");
     until(cx, "the card closed", |cx| {

@@ -81,6 +81,9 @@ pub mod size {
     /// under the tabs (Send, a relay's card), and the least it needs.
     pub const PASSING_SHARE: f32 = 0.4;
     pub const PASSING_MIN: f32 = 360.;
+    /// The least it is dragged to: a few lines to write in, between whom it
+    /// goes to and its buttons.
+    pub const PASSING_LEAST: f32 = 250.;
     /// The least height of a part of the panel.
     pub const PART_MIN: f32 = 200.;
     /// The least a page keeps beside a panel dragged wide.

@@ -85,6 +85,9 @@ pub struct Shell {
     pub(crate) panel_focus: FocusHandle,
     /// The part of it that holds what is there for one act.
     pub(crate) passing_focus: FocusHandle,
+    /// While the top edge of what is there for one act is dragged: the
+    /// height kept before, and how tall it was drawn.
+    pub(crate) passing_drag: Option<(Option<f32>, f32)>,
     /// Where the page beside the open panel is pressed now.
     page_press: Option<Point<Pixels>>,
     /// This app's updates, when it runs from an install (`update`).
@@ -272,6 +275,7 @@ impl Shell {
             naming: None,
             panel_focus,
             passing_focus,
+            passing_drag: None,
             page_press: None,
             updates: None,
             _subscriptions: subscriptions,

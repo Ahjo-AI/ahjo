@@ -10,6 +10,10 @@
 //! box marks it. The owner keeps what is taken and marked and
 //! hears it as [`FinderEvent`]s; the finder keeps the words, the chip and
 //! the lit row.
+//!
+//! Where several are added on one line, as a mail's To line ([`Finder::line`]),
+//! the owner draws the line, what is added and [`Finder::query`] in it, and
+//! the finder under it only while that field has the keyboard.
 
 use crate::text::fuzzy;
 use crate::theme::{Theme, size, theme};
@@ -22,6 +26,9 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, StyledText, Subscription, Window, div, prelude::*, px,
 };
+
+/// A filter chip's height.
+const CHIP: f32 = 22.;
 
 /// One thing the list offers.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -95,6 +102,11 @@ pub struct Finder {
     /// The list stands only once words are typed or a row is lit: a field
     /// in a form, where the whole list would bury what follows it.
     typed_only: bool,
+    /// Its field stands on its owner's line, after what is added there
+    /// ([`Finder::line`]).
+    on_line: bool,
+    /// On a line, those added already, which the list leaves out.
+    added: Vec<Choice>,
     _query: Subscription,
 }
 
@@ -118,6 +130,8 @@ impl Finder {
             rows: 8,
             name,
             typed_only: false,
+            on_line: false,
+            added: vec![],
             _query: sub,
         }
     }
@@ -131,6 +145,16 @@ impl Finder {
     /// The list shows only once words are typed or Down lights a row.
     pub fn typed_only(mut self) -> Self {
         self.typed_only = true;
+        self
+    }
+
+    /// Its field stands on a line its owner draws, after what was added
+    /// there: the finder draws only what can still be added, without boxes.
+    /// Enter, Tab or a click adds the lit one; with nothing typed or lit,
+    /// Enter and Tab leave. Words that find nothing keep Enter on the line.
+    pub fn line(mut self, cx: &mut Context<Self>) -> Self {
+        self.query.update(cx, |f, _| f.set_bare());
+        self.on_line = true;
         self
     }
 
@@ -155,18 +179,20 @@ impl Finder {
         {
             self.chip = None;
         }
-        self.first = first;
-        self.choices = choices;
+        let is_added = |c: &Choice| self.on_line && chosen.contains(&c.id);
+        self.first = first.filter(|c| !is_added(c));
+        (self.added, self.choices) = choices.into_iter().partition(is_added);
         self.chips = chips;
         self.chosen = chosen;
     }
 
-    /// Starts again: no words, no chip, nothing lit.
+    /// Starts again: no words, no chip, nothing lit, from the top.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.query.update(cx, |f, cx| f.set("", false, cx));
         self.words.clear();
         self.chip = None;
         self.lit.set(None);
+        self.lit.scroll().set_offset(gpui::Point::default());
         self.marking = false;
         cx.notify();
     }
@@ -182,8 +208,14 @@ impl Finder {
     /// Where the lit row rests: on the best match, below the first row.
     fn top(&self) -> Option<SharedString> {
         let order = self.order();
-        let at = usize::from(self.first.is_some() && order.len() > 1);
-        order.get(at).cloned()
+        let has_first = self.first.is_some();
+        // On a line, words that find nothing never add the first row.
+        if self.on_line && has_first && order.len() == 1 && !self.words.trim().is_empty() {
+            return None;
+        }
+        order
+            .get(usize::from(has_first && order.len() > 1))
+            .cloned()
     }
 
     /// The narrowing by chip changed: the best match is lit again, when
@@ -268,6 +300,8 @@ impl Finder {
             FieldEvent::Submit => match self.lit() {
                 Some(_) if self.marking && !self.chosen.is_empty() => cx.emit(FinderEvent::Leave),
                 Some(id) => cx.emit(FinderEvent::Take(id)),
+                // Nothing was found to add: the words stay to be mended.
+                None if self.on_line && !self.words.trim().is_empty() => {}
                 None => cx.emit(FinderEvent::Leave),
             },
             FieldEvent::Tab => match self.lit().filter(|id| Some(id) != first.as_ref()) {
@@ -433,7 +467,11 @@ impl Render for Finder {
                 let s = format!("{}-list", self.name);
                 move || s.clone()
             })
-            .flex_none()
+            // On a line it gives way to the room its owner has for it.
+            .map(|d| match self.on_line {
+                true => d.flex_initial().min_h(px(size::ROW)),
+                false => d.flex_none(),
+            })
             // Whole rows, so the last one shown is never cut through.
             .max_h(px(self.rows as f32 * size::ROW));
         if let Some(first) = self.first.clone() {
@@ -461,7 +499,7 @@ impl Render for Finder {
                             let s = format!("{}-chip-{id}", self.name);
                             move || s.clone()
                         })
-                        .h(px(22.))
+                        .h(px(CHIP))
                         .px(px(8.))
                         .flex()
                         .items_center()
@@ -511,11 +549,12 @@ impl Render for Finder {
         // Narrowed, every row shown can be marked at once.
         let narrowed = !words.trim().is_empty() || self.chip.is_some();
         let all: Vec<SharedString> = shown.iter().map(|(c, _)| c.id.clone()).collect();
-        let mark_all = (self.several && narrowed && all.len() > 1).then(|| {
+        let mark_all = ((self.several || self.on_line) && narrowed && all.len() > 1).then(|| {
+            let verb = if self.on_line { "Add" } else { "Mark" };
             kit::button(
                 &t,
                 (self.name, usize::MAX - 1),
-                format!("Mark all {}", all.len()),
+                format!("{verb} all {}", all.len()),
                 Kind::Quiet,
             )
             .debug_selector({
@@ -528,26 +567,30 @@ impl Render for Finder {
             }))
         });
         let nothing = (shown.is_empty() && !words.trim().is_empty()).then(|| {
-            kit::note(
-                &t,
-                format!("Nothing here matches “{}”", words.trim()),
-                Some(t.dim),
-            )
-            .px(px(8.))
-            .py(px(4.))
+            let has_it = |c: &Choice| fuzzy::find(&words, &c.label).is_some();
+            let said = match self.added.iter().find(|c| has_it(c)) {
+                Some(added) => format!("{} is added already", added.label),
+                None => format!("Nothing here matches “{}”", words.trim()),
+            };
+            kit::note(&t, said, Some(t.dim)).px(px(8.)).py(px(4.))
         });
         let listed = !self.typed_only || !words.trim().is_empty() || self.lit().is_some();
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(self.query.clone())
+            .when(self.on_line, |d| d.min_h_0())
+            .when(!self.on_line, |d| d.child(self.query.clone()))
             .when(chips.is_some() || mark_all.is_some(), |d| {
                 d.child(
                     div()
                         .flex()
-                        .items_center()
                         .gap(px(6.))
+                        .map(|d| match self.on_line {
+                            // Cut to its first line before the rows are.
+                            true => d.flex_shrink(1000.).min_h(px(CHIP)).overflow_hidden(),
+                            false => d.items_center(),
+                        })
                         .child(div().flex_1().children(chips))
                         .children(mark_all),
                 )

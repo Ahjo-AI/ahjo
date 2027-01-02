@@ -844,6 +844,16 @@ impl Hub {
         cx.notify();
     }
 
+    /// The height of what is there for one act under the panel's tabs, as
+    /// dragged, or none for its share; `keep` writes it for the next run.
+    pub fn set_passing_height(&mut self, height: Option<f32>, keep: bool, cx: &mut Context<Self>) {
+        self.settings.passing_height = height;
+        if keep {
+            self.save(cx);
+        }
+        cx.notify();
+    }
+
     /// The panel's width beside page `page`: the wide one as dragged while
     /// content that shows stands in columns, else the one as dragged;
     /// `None` while it shows nothing there.
