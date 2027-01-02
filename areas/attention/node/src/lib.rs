@@ -1,8 +1,9 @@
 //! The attention area: `attention_show`, one read of what needs attention across
-//! the node's sessions, relay runs, scheduled prompts and issues. It keeps
-//! nothing. Each answer is worked out when it is asked from the owning
-//! areas' own list commands, run through the node's one API
-//! ([`ahjo_node_kit::Commands`]) at once, each given [`WAIT`]; a part whose
+//! the node's sessions, relay runs, scheduled prompts and issues, and the
+//! Desk's open asks. It keeps nothing. Each answer is worked out when it is
+//! asked from the owning areas' own list commands, run through the node's one
+//! API ([`ahjo_node_kit::Commands`]) at once, and from what the Desk says
+//! waits ([`DeskWaiting`]), each given [`WAIT`]; a part whose
 //! area is off, fails or does not answer in time is named under
 //! `unavailable`, never left out unsaid.
 //!
@@ -10,10 +11,12 @@
 
 mod shape;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use ahjo_attention_contract::{AttentionShow, AttentionShown, Unavailable};
 use ahjo_core::{Error, TypedCommand};
+use ahjo_desk_contract::{DeskWaiting, Waiting};
 use ahjo_issue_contract::commands::{IssuesListed, ListIssues};
 use ahjo_node_kit::{Area, Built, Command, Commands, Effect, Listing, Setup};
 
@@ -34,30 +37,39 @@ pub const WAIT: Duration = Duration::from_secs(5);
 const CALLER: &str = "attention";
 
 pub fn build(setup: &Setup) -> anyhow::Result<Built> {
-    Built::now(Attention {
-        commands: setup.commands.clone(),
-        node: setup.node.id.to_string(),
+    let commands = setup.commands.clone();
+    let node = setup.node.id.to_string();
+    Built::then(move |provided| {
+        Ok(Arc::new(Attention {
+            commands,
+            // None where the connectors have no Desk.
+            desk: provided.get::<dyn DeskWaiting>().ok(),
+            node,
+        }) as Arc<dyn Area>)
     })
 }
 
 struct Attention {
     commands: Commands,
+    desk: Option<Arc<dyn DeskWaiting>>,
     node: String,
 }
 
 impl Area for Attention {
     fn commands(&self) -> Vec<Command> {
         let commands = self.commands.clone();
+        let desk = self.desk.clone();
         let node = self.node.clone();
         vec![Command::for_request::<AttentionShow, _, _>(
             Effect::Reads,
-            move |request| show(commands.clone(), node.clone(), request),
+            move |request| show(commands.clone(), desk.clone(), node.clone(), request),
         )]
     }
 }
 
 async fn show(
     commands: Commands,
+    desk: Option<Arc<dyn DeskWaiting>>,
     node: String,
     request: AttentionShow,
 ) -> Result<AttentionShown, Error> {
@@ -81,7 +93,9 @@ async fn show(
     };
     let now = jiff::Timestamp::now();
     let mut unavailable = Vec::new();
-    let (sessions, runs, scheduled, issues) = tokio::join!(
+    // A connector of the config's own reaches no Desk, so it is told of none.
+    let desk = desk.filter(|_| mcp::connector_files().is_none());
+    let (sessions, runs, scheduled, issues, asks) = tokio::join!(
         ask(
             &commands,
             ahjo_terminals_contract::commands::SessionList::every()
@@ -99,6 +113,7 @@ async fn show(
             }
         ),
         every_open_issue(&commands),
+        open_asks(desk.as_deref()),
     );
     // The rest are shown, and these as they were.
     if let (command, Ok(listed)) = &sessions {
@@ -138,6 +153,7 @@ async fn show(
         runs: kept("runs", runs, &mut unavailable),
         scheduled: kept("scheduled", scheduled, &mut unavailable),
         issues: kept("issues", issues, &mut unavailable),
+        asks: asks.and_then(|asks| kept("asks", asks, &mut unavailable)),
     };
     let mut shown = shape(read, now, since, &Most::new(is_summary, limit));
     if is_summary {
@@ -197,6 +213,21 @@ async fn every_open_issue(commands: &Commands) -> (&'static str, Result<IssuesLi
         ))
     });
     (ListIssues::NAME, answer)
+}
+
+/// The Desk's open asks, given [`WAIT`]; none where there is no Desk.
+async fn open_asks(
+    desk: Option<&dyn DeskWaiting>,
+) -> Option<(&'static str, Result<Waiting, Error>)> {
+    let command = "ask_list";
+    let answer = tokio::time::timeout(WAIT, desk?.waiting()).await;
+    let answer = answer.unwrap_or_else(|_| {
+        Err(Error::new(
+            "timeout",
+            format!("the Desk did not answer in {} s", WAIT.as_secs()),
+        ))
+    });
+    Some((command, answer))
 }
 
 /// Adds a later page of issue_list to the pages before it, each project's

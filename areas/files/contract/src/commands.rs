@@ -37,7 +37,7 @@ pub struct FileRead {
     #[schemars(range(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
-    /// How many lines to give, from line (or the first). Defaults to the rest, up to 256 KiB.
+    /// How many lines to give, from line (or the first), up to 256 KiB. Defaults to the rest, for a chat up to 32 KiB.
     #[schemars(range(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<usize>,
@@ -208,7 +208,7 @@ pub struct FileReadResult {
 pub enum ReadContent {
     Text {
         text: String,
-        /// The text stops short of what was asked, at 256 KiB.
+        /// The text stops short of what was asked, at 256 KiB, or 32 KiB for a chat that gave no lines.
         truncated: bool,
         /// The first line given, from 1.
         line: usize,
@@ -216,6 +216,9 @@ pub enum ReadContent {
         lines: usize,
         /// How many lines the file has.
         total_lines: usize,
+        /// What is missing and what gives it, when the text stops short for a chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shortened: Option<String>,
     },
     Base64 {
         data: String,

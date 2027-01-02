@@ -55,8 +55,8 @@ pub struct NodeSection {
     pub connector_sets: Vec<ConnectorSet>,
     /// Another file with more `[[connector_sets]]` tables.
     pub connector_sets_file: Option<PathBuf>,
-    /// The file the tool sets tell a chat to read before it writes a
-    /// session's brief: `~/skills/swarm-brief/SKILL.md`. None, they name
+    /// The file the tool sets name as saying more on writing a session's
+    /// brief than they do: `~/skills/swarm-brief/SKILL.md`. None, they name
     /// no file.
     pub brief: Option<PathBuf>,
 }

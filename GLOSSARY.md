@@ -93,8 +93,8 @@ answers it.
 _Avoid_: session stem, handoff (for these)
 
 **Attention**:
-What needs the user across sessions, relay runs, scheduled prompts and
-issues, in one read: `attention_show` (`ahjo attention show`).
+What needs the user across sessions, relay runs, scheduled prompts, issues
+and the Desk's open asks, in one read: `attention_show` (`ahjo attention show`).
 
 ## Desk
 

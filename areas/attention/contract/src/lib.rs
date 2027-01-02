@@ -1,11 +1,11 @@
 //! The attention area's wire types: one read of what needs attention across the
-//! node's sessions, relay runs, scheduled prompts and issues, worked out
-//! from the owning areas' commands when it is asked.
+//! node's sessions, relay runs, scheduled prompts, issues and the Desk's open
+//! asks, worked out from the owning areas when it is asked.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// What needs attention across sessions, relay runs, scheduled prompts and issues, in one short read: call it first for "what needs my attention" or "what changed since I last looked" (since).
+/// What needs attention across sessions, relay runs, scheduled prompts, issues and the Desk's open asks, in one short read: call it for "what needs my attention" or "what changed since I last looked" (since).
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AttentionShow {
@@ -27,6 +27,9 @@ pub struct AttentionShown {
     pub at: String,
     /// Sessions waiting for an answer or with a report nobody has seen, runs blocked or failed, and scheduled prompts held or whose last send failed.
     pub attention: Lines,
+    /// What waits for the user on the Desk, questions before notices of how work came out. ask_show gives one. Absent where the connectors have no Desk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Lines>,
     pub sessions: AttentionSessions,
     pub runs: AttentionRuns,
     pub scheduled: AttentionScheduled,
@@ -51,7 +54,7 @@ pub struct Lines {
 /// One thing, by the reference its own command takes.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct AttentionLine {
-    /// What its command takes: a session's id, a run's id, a scheduled prompt's id or an issue's id.
+    /// What its command takes: a session's id, a run's id, a scheduled prompt's id, an issue's id or an ask's id.
     #[serde(rename = "ref")]
     pub reference: String,
     /// What a person calls it: the session's or scheduled prompt's name, the relay and run number, the issue's title.
@@ -126,7 +129,7 @@ pub struct ProjectCounts {
 /// A part that could not be read.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Unavailable {
-    /// sessions, runs, scheduled or issues.
+    /// sessions, runs, scheduled, issues or asks.
     pub part: String,
     /// The command that was run for it.
     pub command: String,

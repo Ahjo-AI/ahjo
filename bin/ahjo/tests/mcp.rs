@@ -3230,3 +3230,37 @@ async fn a_chat_is_told_that_it_can_make_pictures_where_it_can() {
         }
     }
 }
+
+/// A chat is given a long file in parts and told where to go on, and an
+/// agent on the machine is given it whole (ahjo-38ri0).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_reads_a_long_file_in_parts_and_an_agent_whole() {
+    let more = "[node]\nconnectors = { listen = \"127.0.0.1:0\" }\n";
+    let Some((tmux, node)) = fresh_node_with("ahjo-long-read", more) else {
+        return;
+    };
+    let file = tmux.dir().join("long.txt");
+    let text = "a line of a long file\n".repeat(4_000);
+    std::fs::write(&file, &text).unwrap();
+    let whole = call(node.address, "/mcp", "file_read", json!({ "path": file })).await;
+    let whole = &whole["structuredContent"];
+    assert_eq!(whole["text"], text.as_str());
+    assert_eq!(whole["truncated"], false);
+
+    let part = call(
+        node.door(),
+        "/mcp/assistant",
+        "file_read",
+        json!({ "path": file }),
+    )
+    .await;
+    let part = &part["structuredContent"];
+    let given = part["text"].as_str().unwrap();
+    assert!(given.len() <= 32 * 1024 && given.ends_with('\n'));
+    let next = given.lines().count() + 1;
+    let said = part["shortened"].as_str().unwrap();
+    assert!(
+        said.contains(&format!("go on with line {next} of 4000")),
+        "{said}"
+    );
+}

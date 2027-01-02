@@ -174,6 +174,20 @@ impl Upstream {
         self.rpc("tools/call", params, CALL_TIMEOUT).await
     }
 
+    /// What its tool `name` answers to `arguments`, for an area that reads it
+    /// itself; the tool's refusal is the error.
+    pub async fn ask(&self, name: &str, arguments: Value) -> Result<Value, Error> {
+        let mut result = match self.call(name, arguments).await? {
+            Answer::Result(result) => result,
+            Answer::Refused { message, .. } => return Err(Error::new("refused", message)),
+        };
+        if result["isError"] == true {
+            let said = result["content"][0]["text"].as_str();
+            return Err(Error::new("refused", said.unwrap_or("it gave no reason")));
+        }
+        Ok(result["structuredContent"].take())
+    }
+
     async fn rpc(&self, method: &str, params: Value, within: Duration) -> Result<Answer, Error> {
         let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
         let (status, body) = tokio::time::timeout(within, self.post(&message))

@@ -146,6 +146,45 @@ const DESK_HELD_OUT: &[Query] = &[
     ),
 ];
 
+/// What was tried on the user's node on 2027-01-02, when four of these missed
+/// (ahjo-38ri0). Git's history is not among them: no command gives it, which
+/// the answer says.
+const TRIED: &[Query] = &[
+    ("close a session", &["session_delete"]),
+    ("end a session", &["session_delete"]),
+    ("kill a session", &["session_delete"]),
+    ("stop a session", &["session_delete"]),
+    ("list open desk questions", &["ask_list"]),
+    ("answer a desk question", &["ask_answer"]),
+    ("what is waiting for the user", &["ask_list"]),
+    ("comment on a desk ask", &["ask_comment"]),
+    (
+        "send a note to the brain inbox",
+        &["brain_propose_context", "brain_ingest_source"],
+    ),
+    (
+        "save research in the brain",
+        &[
+            "brain_ingest_source",
+            "brain_propose_context",
+            "brain_write_page",
+        ],
+    ),
+    ("create an issue", &["issue_create"]),
+    ("close a bug", &["issue_edit"]),
+    ("read what an agent said", &["session_read", "session_show"]),
+    ("make a picture", &["media_make"]),
+    ("write a file", &["file_write"]),
+    ("find a project folder", &["project_search"]),
+    (
+        "which models can I launch",
+        &["session_list_launch_flags", "session_launch"],
+    ),
+    ("disk space", &["host_show"]),
+    ("restart a service", &["service_restart"]),
+    ("search inside files", &["file_search"]),
+];
+
 /// The groups of questions, by their names in the baseline.
 const QUESTIONS: &[(&str, &[Query])] = &[
     ("tuned", TUNED),
@@ -153,6 +192,7 @@ const QUESTIONS: &[(&str, &[Query])] = &[
     ("word_forms", WORD_FORMS),
     ("desk", DESK),
     ("desk_held_out", DESK_HELD_OUT),
+    ("tried", TRIED),
 ];
 
 /// Intents written after the vocabulary was, to see that it generalises;
@@ -327,7 +367,6 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     // Where a tool of the Desk's stands among the first for what is not asked of it.
     let mut stray = Vec::new();
     for &(name, queries) in QUESTIONS {
-        let is_of_desk = [DESK, DESK_HELD_OUT].contains(&queries);
         let (mut at1, mut at3, mut precision, mut bytes) = (0, 0, 0.0, 0);
         let mut missed = Vec::new();
         for (query, answers) in queries {
@@ -335,6 +374,7 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             assert!(size <= 1_000, "{query}: the matches take {size} bytes");
             bytes += size;
             let top: Vec<&str> = found.iter().take(3).map(String::as_str).collect();
+            let is_of_desk = answers.iter().any(|name| name.starts_with("ask_"));
             if !is_of_desk && top.iter().any(|n| desks.iter().any(|desk| desk == n)) {
                 stray.push(format!("{name}: {query} -> {top:?}"));
             }
@@ -401,6 +441,12 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     let params = json!({ "name": "command_search", "arguments": nulls });
     let (_, taken) = post(address, "/mcp/muse", request("tools/call", params)).await;
     assert_eq!(taken["result"]["isError"], false, "{taken}");
+
+    // What the best match has nothing of is said, as when no command does it.
+    let found = searched(address, "show git commit history").await;
+    let hint = found["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("\"git\""), "{found}");
+    assert!(hint.contains("there may be no command for it"), "{found}");
 
     // Finding nothing costs no more than finding something.
     for query in ["zzyzx", "xylophone quartet rehearsal"] {

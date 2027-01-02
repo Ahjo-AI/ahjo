@@ -238,30 +238,35 @@ fn agent_name(arrival: &ahjo_node_kit::mcp::Arrival) -> String {
     }
 }
 
-/// What every connector is told after its first lines. The brief's file
-/// is named only when the node's `[node] brief` names one: another machine
-/// has none of this one's skills.
+/// What every connector is told after its first lines. Another file with more
+/// on writing a brief is named only when the node's `[node] brief` names one:
+/// another machine has none of this one's skills.
 fn connector_rules(node: &NodeSection) -> String {
     let brief = match &node.brief {
-        Some(file) => format!(
-            "Before session_launch or session_reply, file_read {} and write the brief as it says. ",
-            file.display()
-        ),
+        Some(file) => format!(" {} says more on briefs.", file.display()),
         None => String::new(),
     };
     format!(
-        "Every tool runs as the user, with the user's access; the user sees the same \
-        sessions in the Swarm app and can type into them, and every call here is \
-        recorded. {brief}Before you send an agent anything more, check with session_show \
-        that it has taken the brief; then put everything in one message and wait for its \
-        answer. command_search finds every command not listed here, such as project_search, \
-        issue_edit and file_write: run one that only reads with command_read, and a change with \
-        command_change. A change that takes idempotency_key is safe to retry with the same key. An error says its \
-        code and what to do next: base_required means file_read first and pass its \
-        version as base; guard_paused means a guard stopped the write, so tell the user \
-        its reason before repeating it. To see a screenshot or render an agent made, \
-        run file_list_images on the folder it saved to, then file_read_image, both with \
-        command_read."
+        "Hand work to an agent only when the user asks for it. First look for a session or \
+        issue that already has it. If one does, send it there with session_reply, or \
+        issue_comment through command_change. Else session_launch in the project's folder. \
+        The agent has not seen this chat, so the brief holds all it needs: what the user \
+        wants and why, the user's own words for each decision, what you know and where \
+        from, what you only guess, and what counts as done. Leave how to do it to the \
+        agent.{brief} Then check with session_show that it has taken the brief. Put \
+        anything more in one message and wait for its answer (wait long-polls).\n\n\
+        command_search finds every command not listed here, such as project_search, issue_edit \
+        and file_write, and tools to write and edit Brain pages: run one that only reads with \
+        command_read, and a change with command_change. On the Desk, where agents ask the user \
+        to decide, ask_list gives what waits for the user and ask_show one ask, both with \
+        command_read. A change that takes idempotency_key is safe to retry with the same key. An \
+        error says its code and what to do next: base_required means file_read first and pass \
+        its version as base; guard_paused means a guard stopped the write, so tell the user its \
+        reason before repeating it. To see a screenshot or render an agent made, run \
+        file_list_images on the folder it saved to, then file_read_image, both with \
+        command_read.\n\n\
+        Every tool runs as the user, with the user's access; the user sees the same sessions in \
+        the Swarm app and can type into them, and every call here is recorded."
     )
 }
 
@@ -284,11 +289,12 @@ macro_rules! assistant {
             clients: CLIENTS,
             instructions: |node| {
                 "Ahjo Swarm is the user's workspace for agents, issues, files, relays and services. \
-                Start with attention_show. To hand off work, session_launch in the project's \
-                folder with a self-contained brief, then session_show (wait long-polls).\n\n"
+                To catch up, or to see what needs the user, start with attention_show. To look \
+                something up, start with brain_search for knowledge and decisions, issue_search \
+                for work, and file_read for a file you can name.\n\n"
                     .to_owned()
                     + &connector_rules(node)
-                    + "\n\ncommand_search also finds tools to write and edit Brain pages and ask the user to decide on the Desk. For the Brain inbox, \
+                    + "\n\nFor the Brain inbox, \
                 use brain_propose_context for a lasting note or brain_ingest_source for a whole \
                 text document. Give the source and flag unchecked claims. Keep secrets out. \
                 For temporary files, use a fresh folder under ~/tmp/ if home is served. \
@@ -329,6 +335,8 @@ pub const WORDS: Vocabulary = &[
     ("completion notice", "desk"),
     ("waiting for me", "desk"),
     ("waiting on me", "desk"),
+    ("waiting for the user", "desk"),
+    ("waiting on the user", "desk"),
     ("extension", "plugin"),
     ("addon", "plugin"),
     ("terminal", "session"),
@@ -416,7 +424,17 @@ pub const WORDS: Vocabulary = &[
     ("rename", "edit"),
     ("assign", "edit"),
     ("reassign", "edit"),
-    ("close", "edit"),
+    // An issue is closed by editing it, a session by ending it.
+    ("close", "issue_edit"),
+    ("close", "session_delete"),
+    ("stop", "session_delete"),
+    ("save", "write"),
+    ("save", "brain_propose_context"),
+    ("save", "brain_ingest_source"),
+    ("make a picture", "media_make"),
+    ("make an image", "media_make"),
+    ("generate", "media_make"),
+    ("draw", "media_make"),
     ("reopen", "edit"),
     ("priority", "edit"),
     ("status", "show"),
@@ -626,9 +644,7 @@ mod tests {
                 assert!(!told.contains(word), "{}: {word} in {told}", set.name);
             }
             assert!(
-                told.contains(
-                    "every call here is recorded. Before you send an agent anything more"
-                ),
+                told.contains("Leave how to do it to the agent. Then check"),
                 "{told}"
             );
         }
@@ -645,8 +661,12 @@ mod tests {
         for set in TOOL_SETS {
             let told = (set.instructions)(&landmass);
             for instruction in [
-                "file_read /home/perttu/skills/swarm-brief/SKILL.md",
+                "/home/perttu/skills/swarm-brief/SKILL.md says more on briefs",
                 "check with session_show that it has taken the brief",
+                "start with attention_show",
+                "start with brain_search",
+                "ask_list",
+                "ask_show",
                 "brain_propose_context",
                 "brain_ingest_source",
                 "~/tmp/",

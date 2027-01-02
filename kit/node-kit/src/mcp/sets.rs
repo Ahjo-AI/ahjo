@@ -231,7 +231,9 @@ pub const SET_TOOLS: &[&str] = &[SEARCH, READ, CHANGE];
 /// Words a binary teaches `command_search`: each pair is a word people use
 /// and the word Swarm's command names use for it (`ticket`, `issue`). A
 /// word may stand for several (`agent` is a session and a saved agent); a
-/// phrase of several words matches as a whole (`hand off`).
+/// phrase of several words matches as a whole (`hand off`). A meaning that is
+/// a command's whole name holds for that command alone (`close` is
+/// `issue_edit` for an issue and `session_delete` for a session).
 pub type Vocabulary = &'static [(&'static str, &'static str)];
 
 /// Refuses sets that share a name with each other, an area or the node's
@@ -909,6 +911,8 @@ fn find(
     // Whether the best is the one meant: each word met it, and no other is
     // near.
     let mut clear = false;
+    // Said when the best match leaves much of what was asked unmet.
+    let mut partly = None;
     let mut ranked: Vec<(&Entry, String)> = if terms.is_empty() {
         if area.is_none() && args.effect.is_none() {
             return Ok(CommandsFound {
@@ -958,6 +962,12 @@ fn find(
                 .then_with(|| a.2.words.len().cmp(&b.2.words.len()))
                 .then(a.1.cmp(&b.1))
         });
+        if offset == 0
+            && named.is_none()
+            && let Some((_, _, best, _, _)) = scored.first()
+        {
+            partly = unmet(best, &terms, &weights);
+        }
         // A match much weaker than the best is noise on the first page. So
         // is one by a single word of its name once two of the best's were
         // meant, a noun and a verb: the noun alone is not enough, nor the
@@ -1033,8 +1043,10 @@ fn find(
             commands: commands[..count].to_vec(),
             total,
             next_cursor: (next < total).then(|| next.to_string()),
-            hint: (offset == 0 && strong < PAGE.min(total) && count == strong)
-                .then(|| "Weaker matches follow under next_cursor.".to_owned()),
+            hint: partly.clone().or_else(|| {
+                (offset == 0 && strong < PAGE.min(total) && count == strong)
+                    .then(|| "Weaker matches follow under next_cursor.".to_owned())
+            }),
             ..CommandsFound::default()
         }
     };
@@ -1173,6 +1185,33 @@ fn score(command: &Entry, terms: &[Term], weights: &[f64]) -> (f64, Vec<String>,
     (total, why, met.len())
 }
 
+/// What to say when `best`, the best match, leaves at least half of what the
+/// query says unmet, by weight: which words those are. Whether it is what was
+/// asked for all the same is the reader's to judge: an unusual word is unmet
+/// as often as a missing command's. A word found only in its description is
+/// half met.
+fn unmet(best: &Entry, terms: &[Term], weights: &[f64]) -> Option<String> {
+    let (mut all, mut left, mut words) = (0.0, 0.0, Vec::new());
+    for (term, weight) in terms.iter().zip(weights) {
+        all += weight;
+        match hit(best, term) {
+            None => {
+                left += weight;
+                words.push(term.said.as_str());
+            }
+            Some((1, _)) => left += weight / 2.0,
+            Some(_) => {}
+        }
+    }
+    (left * 2.0 >= all && !words.is_empty()).then(|| {
+        format!(
+            "The best match says nothing of \"{}\". If none of these does what you want, there may \
+             be no command for it.",
+            short(&words.join(" "), MOST_SAID)
+        )
+    })
+}
+
 /// Where `term` meets `command`, best first: a noun (the name's first
 /// word, or the thing a longer name ends with, as `quota` of
 /// `harness_show_quota`) counts 4, the verb 3, another word of the name 2,
@@ -1186,6 +1225,10 @@ fn hit(command: &Entry, term: &Term) -> Option<(usize, String)> {
             || term.word.as_deref().is_some_and(|said| same(said, word))
     };
     let words = &command.words;
+    // A meaning that is a whole command's name holds for that command alone.
+    if term.means.contains(&command.name) {
+        return Some((3, words.get(1).unwrap_or(&words[0]).to_string()));
+    }
     let object = (words.len() > 2).then(|| words[words.len() - 1]);
     if let Some(noun) = std::iter::once(words[0]).chain(object).find(|w| matches(w)) {
         let meant = term.means.iter().any(|means| same(means, noun));
@@ -1362,6 +1405,8 @@ mod tests {
         ("ticket", "issue"),
         ("close", "edit"),
         ("hand off", "launch"),
+        ("finish", "issue_edit"),
+        ("finish", "run_approve"),
     ];
 
     fn search(every: &[Command], args: Value) -> Value {
@@ -1395,6 +1440,36 @@ mod tests {
                 "Start an agent on a brief.",
             ),
         ]
+    }
+
+    /// A word can mean another command for each noun: a meaning that is a whole
+    /// command's name holds for that one alone.
+    #[test]
+    fn a_word_that_means_one_command_finds_it_by_its_noun() {
+        for (query, name) in [
+            ("finish a ticket", "issue_edit"),
+            ("finish a run", "run_approve"),
+        ] {
+            let found = search(&every(), json!({ "query": query }));
+            assert_eq!(names(&found), [name], "{found}");
+        }
+    }
+
+    /// A command that shares one word with the query is not passed off as the
+    /// one asked for (ahjo-38ri0).
+    #[test]
+    fn what_the_best_match_leaves_unmet_is_said() {
+        let hint = |query: &str| {
+            let found = search(&every(), json!({ "query": query }));
+            assert!(!names(&found).is_empty(), "{found}");
+            found["hint"].as_str().unwrap_or_default().to_owned()
+        };
+        let said = hint("rebase the git branch of a run");
+        assert!(said.contains("\"rebase git branch\""), "{said}");
+        assert!(said.contains("there may be no command for it"), "{said}");
+        for met in ["approve a run", "close the ticket about ropes"] {
+            assert!(!hint(met).contains("may be no command"), "{met}");
+        }
     }
 
     /// Once a command answers both the noun and the verb, one that has the

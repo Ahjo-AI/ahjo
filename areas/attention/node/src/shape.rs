@@ -5,6 +5,7 @@ use ahjo_attention_contract::{
     AttentionIssues, AttentionLine, AttentionRuns, AttentionScheduled, AttentionSessions,
     AttentionShown, Lines, ProjectCounts,
 };
+use ahjo_desk_contract::{Waiting, WaitingAsk};
 use ahjo_issue_contract::commands::IssuesListed;
 use ahjo_issue_contract::{Stand, list::Line};
 use ahjo_node_kit::mcp::shortened;
@@ -26,6 +27,7 @@ pub struct Most {
     /// Apart from the attention list: work left standing is many lines, and
     /// would crowd out a session that asks.
     look: usize,
+    asks: usize,
     projects: usize,
 }
 
@@ -37,6 +39,7 @@ pub const WHOLE: Most = Most {
     scheduled: 6,
     in_progress: 8,
     look: 10,
+    asks: 6,
     projects: 20,
 };
 
@@ -49,6 +52,7 @@ const SHORT: Most = Most {
     scheduled: 2,
     in_progress: 4,
     look: 4,
+    asks: 5,
     projects: 5,
 };
 
@@ -65,6 +69,7 @@ impl Most {
                 scheduled: most,
                 in_progress: most,
                 look: most,
+                asks: most,
                 projects: most,
             },
             None if is_summary => SHORT,
@@ -85,6 +90,7 @@ pub struct Read {
     pub runs: Option<RunsListed>,
     pub scheduled: Option<ScheduledListed>,
     pub issues: Option<IssuesListed>,
+    pub asks: Option<Waiting>,
 }
 
 /// One line before it is bounded: whether it needs attention, and what
@@ -295,6 +301,17 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>, most: &Most) 
         issues.look = bounded(by_priority(look), most.look);
     }
 
+    let asks = read.asks.map(|waiting| {
+        let past = waiting.total.saturating_sub(waiting.asks.len());
+        let (notices, questions): (Vec<_>, Vec<_>) =
+            (waiting.asks.iter()).partition(|ask| ask.kind == "completion");
+        let found = questions.into_iter().chain(notices).map(ask_found);
+        let found = found.filter(|found| changed(found.at)).collect();
+        let mut asks = bounded(found, most.asks);
+        asks.left_out += past;
+        asks
+    });
+
     attention.retain(|found| changed(found.at));
     asking.retain(|found| changed(found.at));
     newest_first(&mut asking);
@@ -308,6 +325,7 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>, most: &Most) 
         node: String::new(),
         at: now.to_string(),
         attention: bounded(attention, most.attention),
+        asks,
         sessions,
         runs,
         scheduled,
@@ -321,13 +339,14 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>, most: &Most) 
 pub fn shorten(shown: &mut AttentionShown) {
     let AttentionShown {
         attention,
+        asks,
         sessions,
         runs,
         scheduled,
         issues,
         ..
     } = shown;
-    let mut rest = [
+    let mut rest = vec![
         &mut sessions.agents_working,
         &mut runs.running,
         &mut runs.waiting,
@@ -336,6 +355,7 @@ pub fn shorten(shown: &mut AttentionShown) {
         &mut issues.in_progress,
         &mut issues.look,
     ];
+    rest.extend(asks.as_mut());
     let mut is_short = false;
     for line in rest.iter_mut().flat_map(|list| &mut list.lines) {
         is_short |= !std::mem::take(&mut line.next).is_empty();
@@ -358,6 +378,10 @@ pub fn shorten(shown: &mut AttentionShown) {
         (
             is_past(&[&issues.in_progress, &issues.look]) || is_past_projects,
             "issue_list",
+        ),
+        (
+            asks.as_ref().is_some_and(|asks| is_past(&[asks])),
+            "ask_list",
         ),
     ]
     .into_iter()
@@ -451,6 +475,20 @@ fn issue_line(item: &Line, why: &str) -> AttentionLine {
         why: cut(why),
         at: None,
         next: format!("ahjo issue show {}", shell_word(&item.id)),
+    }
+}
+
+fn ask_found(ask: &WaitingAsk) -> Found {
+    let at = ask.updated_at.parse::<Timestamp>().ok();
+    Found {
+        line: AttentionLine {
+            reference: ask.id.clone(),
+            name: cut(&ask.title),
+            why: cut(&format!("{}, on the desk {}", ask.kind, ask.desk)),
+            at: at.map(rfc3339),
+            next: format!("desk show {}", shell_word(&ask.id)),
+        },
+        at,
     }
 }
 

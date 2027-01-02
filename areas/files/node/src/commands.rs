@@ -260,6 +260,10 @@ fn list(files: &Files, args: FileList) -> Result<FileListed, Error> {
 /// The most text `file_read` gives at once.
 const TEXT_LIMIT: usize = 256 * 1024;
 
+/// The most it gives a chat that did not say how many lines it wants: nearly
+/// every file a chat reads is shorter (ahjo-38ri0).
+const CHAT_TEXT_LIMIT: usize = 32 * 1024;
+
 fn read(files: &Files, args: FileRead) -> Result<FileReadResult, Error> {
     if args.base64 && (args.line.is_some() || args.lines.is_some()) {
         return Err(bad("--line and --lines are for text reads"));
@@ -274,7 +278,8 @@ fn read(files: &Files, args: FileRead) -> Result<FileReadResult, Error> {
                 data: STANDARD.encode(&bytes),
             }
         } else {
-            text_lines(&bytes, args.line.unwrap_or(1), args.lines)?
+            let is_short = args.lines.is_none() && ahjo_node_kit::mcp::summary(None);
+            text_lines(&bytes, args.line.unwrap_or(1), args.lines, is_short)?
         };
         Ok(FileReadResult {
             node: files.node.clone(),
@@ -287,8 +292,14 @@ fn read(files: &Files, args: FileRead) -> Result<FileReadResult, Error> {
 }
 
 /// `count` lines of `bytes` from `first` (or the rest), cut at
-/// [`TEXT_LIMIT`].
-fn text_lines(bytes: &[u8], first: usize, count: Option<usize>) -> Result<ReadContent, Error> {
+/// [`TEXT_LIMIT`]; if `is_short`, after the last whole line within
+/// [`CHAT_TEXT_LIMIT`], so that the next read goes on where this one stopped.
+fn text_lines(
+    bytes: &[u8],
+    first: usize,
+    count: Option<usize>,
+    is_short: bool,
+) -> Result<ReadContent, Error> {
     let starts: Vec<usize> = std::iter::once(0)
         .chain(
             bytes
@@ -308,7 +319,19 @@ fn text_lines(bytes: &[u8], first: usize, count: Option<usize>) -> Result<ReadCo
     let from = starts.get(first - 1).copied().unwrap_or(bytes.len());
     let last = count.map_or(total_lines, |count| (first - 1 + count).min(total_lines));
     let to = starts.get(last).copied().unwrap_or(bytes.len());
-    let shown = &bytes[from..to.min(from + TEXT_LIMIT)];
+    // For a chat, the last start of a line within its share; where the first
+    // line alone is longer, that line and no more.
+    let end = if is_short && to > from + CHAT_TEXT_LIMIT {
+        let mut later = starts[first..last].iter().copied();
+        let fits = later
+            .clone()
+            .rfind(|&start| start <= from + CHAT_TEXT_LIMIT);
+        fits.or_else(|| later.next()).unwrap_or(to)
+    } else {
+        to
+    };
+    let end = end.min(from + TEXT_LIMIT);
+    let shown = &bytes[from..end];
     let text = match std::str::from_utf8(shown) {
         Ok(text) => text,
         // Cut inside a character at the limit.
@@ -328,12 +351,28 @@ fn text_lines(bytes: &[u8], first: usize, count: Option<usize>) -> Result<ReadCo
         // An empty file has no first line.
         (last + 1).saturating_sub(first)
     };
+    let shortened = (is_short && truncated).then(|| {
+        let next = first + lines;
+        let cut = match text.ends_with('\n') {
+            true => String::new(),
+            false => format!("line {} is cut, and base64 gives it whole; ", next - 1),
+        };
+        let rest = match next <= total_lines {
+            true => format!("go on with line {next} of {total_lines}; "),
+            false => String::new(),
+        };
+        format!(
+            "this is not the whole file: {cut}{rest}file_write replaces all of it, so read the \
+             rest before you write"
+        )
+    });
     Ok(ReadContent::Text {
         text: text.into(),
         truncated,
         line: first,
         lines,
         total_lines,
+        shortened,
     })
 }
 
@@ -520,4 +559,92 @@ fn transfer(files: &Files, id: String) -> Result<FileTransferResult, Error> {
         to_node: files.node.clone(),
         transfer: progress,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The parts of a read: its text, whether it stops short, the lines it
+    /// gives and what it says of the rest.
+    fn read(
+        text: &str,
+        first: usize,
+        count: Option<usize>,
+        is_short: bool,
+    ) -> (String, bool, usize, Option<String>) {
+        match text_lines(text.as_bytes(), first, count, is_short).unwrap() {
+            ReadContent::Text {
+                text,
+                truncated,
+                lines,
+                shortened,
+                ..
+            } => (text, truncated, lines, shortened),
+            ReadContent::Base64 { .. } => unreachable!("text was read"),
+        }
+    }
+
+    /// A chat reads a long file a part at a time, each of whole lines and each
+    /// saying where the next goes on: together they are the file (ahjo-38ri0).
+    #[test]
+    fn a_chat_reads_a_long_file_in_parts_that_make_it_whole() {
+        let file: String = (1..=5_000).map(|n| format!("line {n} – said\n")).collect();
+        let (mut whole, mut next, mut parts) = (String::new(), 1, 0);
+        loop {
+            let (text, truncated, lines, shortened) = read(&file, next, None, true);
+            assert!(text.len() <= CHAT_TEXT_LIMIT && text.ends_with('\n'));
+            whole += &text;
+            (next, parts) = (next + lines, parts + 1);
+            if !truncated {
+                assert_eq!(shortened, None);
+                break;
+            }
+            let said = shortened.unwrap();
+            assert!(said.contains(&format!("go on with line {next}")), "{said}");
+        }
+        assert_eq!(whole, file);
+        assert_eq!(parts, file.len().div_ceil(CHAT_TEXT_LIMIT));
+    }
+
+    #[test]
+    fn only_a_chat_that_named_no_lines_is_given_less() {
+        let file = "a line of a file\n".repeat(5_000);
+        assert_eq!(
+            read(&file, 1, None, false),
+            (file.clone(), false, 5_000, None)
+        );
+        let short = "one\ntwo\n";
+        assert_eq!(read(short, 1, None, true), (short.into(), false, 2, None));
+        // A share that ends where the file does leaves nothing.
+        let exact = format!("{}\n", "x".repeat(CHAT_TEXT_LIMIT / 2 - 1)).repeat(2);
+        assert_eq!(read(&exact, 1, None, true), (exact.clone(), false, 2, None));
+        assert_eq!(read("", 1, None, true), (String::new(), false, 0, None));
+    }
+
+    /// A line longer than a chat's share is given alone, and one longer than
+    /// anyone gets is said to be cut.
+    #[test]
+    fn a_long_line_does_not_bring_the_rest_with_it() {
+        let after = "end\n".repeat(40_000);
+        let long = format!("{}\n", "x".repeat(CHAT_TEXT_LIMIT + 1_000));
+        let (text, truncated, lines, said) = read(&format!("{long}{after}"), 1, None, true);
+        assert_eq!((text, truncated, lines), (long, true, 1));
+        assert!(said.unwrap().contains("go on with line 2 of 40001"));
+
+        let longest = "x".repeat(TEXT_LIMIT + 10);
+        let (text, _, lines, said) = read(&format!("{longest}\n{after}"), 1, None, true);
+        assert_eq!((text.len(), lines), (TEXT_LIMIT, 1));
+        let said = said.unwrap();
+        assert!(
+            said.contains("line 1 is cut") && said.contains("line 2 of"),
+            "{said}"
+        );
+        let (_, truncated, _, said) = read(&longest, 1, None, true);
+        let said = said.unwrap();
+        assert!(
+            truncated && said.contains("line 1 is cut") && !said.contains("go on"),
+            "{said}"
+        );
+    }
 }

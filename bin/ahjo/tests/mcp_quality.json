@@ -2,15 +2,15 @@
   "sets": {
     "muse": {
       "tools": 15,
-      "list_bytes": 12555,
-      "instructions_bytes": 1634,
-      "tokens_estimate": 3547
+      "list_bytes": 13152,
+      "instructions_bytes": 2254,
+      "tokens_estimate": 3851
     },
     "assistant": {
       "tools": 15,
-      "list_bytes": 12555,
-      "instructions_bytes": 1634,
-      "tokens_estimate": 3547
+      "list_bytes": 13152,
+      "instructions_bytes": 2254,
+      "tokens_estimate": 3851
     }
   },
   "discovery": {
@@ -18,36 +18,43 @@
       "queries": 57,
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.85,
-      "mean_answer_bytes": 490
+      "precision_at_3": 0.86,
+      "mean_answer_bytes": 488
     },
     "held_out": {
       "queries": 36,
       "recall_at_1": 0.94,
       "recall_at_3": 1.0,
       "precision_at_3": 0.69,
-      "mean_answer_bytes": 537
+      "mean_answer_bytes": 561
     },
     "word_forms": {
       "queries": 2,
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
       "precision_at_3": 0.5,
-      "mean_answer_bytes": 623
+      "mean_answer_bytes": 630
     },
     "desk": {
       "queries": 7,
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.69,
-      "mean_answer_bytes": 635
+      "precision_at_3": 0.71,
+      "mean_answer_bytes": 588
     },
     "desk_held_out": {
       "queries": 6,
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.81,
+      "precision_at_3": 0.83,
       "mean_answer_bytes": 548
+    },
+    "tried": {
+      "queries": 20,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "precision_at_3": 0.87,
+      "mean_answer_bytes": 476
     }
   },
   "answers": {

@@ -253,6 +253,12 @@ async fn a_chat_finds_reads_and_answers_an_ask() {
             .collect()
     };
     assert_eq!(ids(&waiting), ["B1", "L1"], "{waiting}");
+    // A chat that catches up is told of them, and of no unlisted desk's.
+    let attention = desk.call(CHATGPT, "attention_show", json!({})).await;
+    let attention = attention.unwrap();
+    let told = attention["asks"]["lines"].as_array().unwrap().iter();
+    let told: Vec<&str> = told.map(|line| line["ref"].as_str().unwrap()).collect();
+    assert_eq!(told, ["B1", "L1"], "{attention}");
     let one = desk.read("ask_list", json!({ "limit": 1 })).await.unwrap();
     assert_eq!(one["total"], 2);
     assert_eq!(one["left_out"], "1 older: limit 2 gives them too");
@@ -753,4 +759,44 @@ async fn a_desk_that_does_not_answer_is_named_and_the_rest_works() {
     let [code, why] = refused.unwrap_err();
     assert_eq!(code, "unreachable");
     assert!(why.starts_with("the Desk's server at "), "{why}");
+
+    // Who catches up is told that the asks are missing, not that none wait.
+    let shown = call(door, CHATGPT, "attention_show", json!({})).await;
+    let shown = shown.unwrap();
+    assert!(shown["asks"].is_null(), "{shown}");
+    let mut missing = shown["unavailable"].as_array().unwrap().iter();
+    let missing = missing.find(|part| part["part"] == "asks").unwrap();
+    assert_eq!(missing["code"], "unreachable", "{shown}");
+}
+
+/// A connector of the config's own forwards no Desk, so catching up through
+/// it tells of no ask either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_of_the_configs_own_is_told_of_no_ask() {
+    let Some(tmux) = Server::start_in("ahjo-desk-own-set") else {
+        return;
+    };
+    let (_kept, away) = nobody();
+    let told = tmux.dir().join("told.md");
+    let token = tmux.dir().join("token");
+    std::fs::write(&told, "A workspace.").unwrap();
+    std::fs::write(&token, "x".repeat(40)).unwrap();
+    let owner_only = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&token, owner_only).unwrap();
+    let more = format!(
+        "[desk]\nbridge = \"http://{away}/mcp/agent\"\n\
+         [[node.connector_sets]]\nname = \"own\"\nbase = \"muse\"\ninstructions = {told:?}\n\
+         forward = \"http://{away}/mcp\"\nforward_token_file = {token:?}\n\
+         files = {{ roots = [{:?}] }}\n",
+        tmux.dir()
+    );
+    let node = node_on(&tmux, &more);
+    let door = node.door();
+    for (path, asks_named) in [("/mcp/own", false), ("/mcp/assistant", true)] {
+        let params = json!({ "name": "attention_show", "arguments": {} });
+        let shown = rpc(door, path, CHATGPT, "tools/call", params).await;
+        let shown = outcome(&shown).unwrap();
+        let named = shown["unavailable"].to_string().contains("ask_list");
+        assert_eq!(named, asks_named, "{path}: {shown}");
+    }
 }

@@ -322,6 +322,7 @@ version = "0.1.1"
 dependencies = [
  "ahjo-attention-contract",
  "ahjo-core",
+ "ahjo-desk-contract",
  "ahjo-issue",
  "ahjo-issue-contract",
  "ahjo-node-kit",
@@ -460,6 +461,7 @@ dependencies = [
  "ahjo-node-kit",
  "anyhow",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -9,14 +9,17 @@
 //! as the node starts, which names a file that cannot be read in its log.
 
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 
+use ahjo_core::Error;
 use ahjo_core::commands::Unset;
-use ahjo_desk_contract::DeskFolders;
+use ahjo_desk_contract::{DeskFolders, DeskWaiting, Waiting};
 use ahjo_node_kit::mcp::{self, Upstream};
 use ahjo_node_kit::product::{DESK, Instance, Place};
 use ahjo_node_kit::{Area, Built, Command, Listing, Setup};
 use serde::Deserialize;
+use serde_json::json;
 
 pub const LISTING: Listing = Listing {
     name: "desk",
@@ -41,8 +44,9 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         .map(agents_address)
         .transpose()?
         .map(Arc::new);
-    if bridge.is_some() {
+    if let Some(bridge) = &bridge {
         (setup.provided).provide::<dyn DeskFolders>(Arc::new(Kept(kept()?)))?;
+        (setup.provided).provide::<dyn DeskWaiting>(Arc::new(Asks(bridge.clone())))?;
     }
     Built::now(Desk { bridge })
 }
@@ -62,6 +66,23 @@ fn agents_address(url: &str) -> anyhow::Result<Upstream> {
          that ends in {path} after the host, such as http://127.0.0.1:7325{path}"
     );
     Ok(upstream)
+}
+
+/// The Desk's asks, by the tool agents list them with.
+struct Asks(Arc<Upstream>);
+
+/// The most asks its list gives at once.
+const MOST_ASKS: usize = 100;
+
+impl DeskWaiting for Asks {
+    fn waiting(&self) -> Pin<Box<dyn Future<Output = Result<Waiting, Error>> + Send + '_>> {
+        Box::pin(async {
+            let asked = json!({ "limit": MOST_ASKS });
+            let listed = self.0.ask("ask_list", asked).await?;
+            serde_json::from_value(listed)
+                .map_err(|error| Error::new("bad_answer", format!("the Desk's ask_list: {error}")))
+        })
+    }
 }
 
 /// The folders withheld.

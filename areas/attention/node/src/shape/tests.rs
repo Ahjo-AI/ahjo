@@ -97,11 +97,19 @@ fn busy() -> Read {
             _ => prompt(i, "", "success", false),
         })
         .collect();
+    let asks: Vec<Value> = (0..18)
+        .map(|i| {
+            json!({"id": format!("AH{i}"), "desk": "Ahjo", "kind": "decide",
+                "title": "A question with a title as long as the titles of questions often are",
+                "updated_at": "2026-12-03T11:00:00Z"})
+        })
+        .collect();
     Read {
         sessions: Some(from(json!({"node": "n", "sessions": sessions}))),
         runs: Some(from(json!({"node": "n", "runs": runs}))),
         scheduled: Some(from(json!({"node": "n", "scheduled_prompts": prompts}))),
         issues: Some(from(issues(21, 30))),
+        asks: Some(from(json!({"total": 18, "asks": asks}))),
     }
 }
 
@@ -273,4 +281,36 @@ fn a_summary_keeps_what_needs_attention_and_says_what_it_left_out() {
     let more = shape(busy(), now(), None, &Most::new(true, Some(50)));
     assert_eq!(more.issues.in_progress.lines.len(), 50);
     assert_eq!(more.attention.left_out, 0);
+}
+
+/// What waits on the Desk is told apart from what needs attention, questions
+/// before notices, and what a list did not reach is counted (ahjo-38ri0).
+#[test]
+fn open_asks_are_told_questions_first() {
+    let ask = |id: &str, kind: &str, at: &str| {
+        json!({ "id": id, "desk": "Lamps", "kind": kind, "status": "open",
+                "title": format!("About {id}"), "updated_at": at })
+    };
+    let waiting = json!({ "total": 7, "asks": [
+        ask("L9", "completion", "2026-12-03T11:59:00.200+00:00"),
+        ask("L8", "decide", "2026-12-03T11:50:00+00:00"),
+        ask("L2", "grill", "2026-12-01T10:00:00+00:00"),
+    ] });
+    let read = || Read {
+        asks: Some(from(waiting.clone())),
+        ..Read::default()
+    };
+    let shown = shape(read(), now(), None, &WHOLE);
+    let asks = shown.asks.unwrap();
+    assert_eq!(refs(&asks), ["L8", "L2", "L9"]);
+    assert_eq!(asks.left_out, 4);
+    assert_eq!(asks.lines[0].why, "decide, on the desk Lamps");
+    assert_eq!(asks.lines[0].next, "desk show L8");
+    assert!(shown.attention.lines.is_empty());
+
+    let since = "2026-12-03T11:30:00Z".parse().unwrap();
+    let shown = shape(read(), now(), Some(since), &WHOLE);
+    assert_eq!(refs(&shown.asks.unwrap()), ["L8", "L9"]);
+    // No Desk is not an empty one.
+    assert!(shape(Read::default(), now(), None, &WHOLE).asks.is_none());
 }

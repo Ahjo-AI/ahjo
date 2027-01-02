@@ -12,6 +12,7 @@
 //! was shown), `no_check` (what an ask is checked against does not read) and `store_failed`.
 
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::time::Duration;
 
 mod stored;
@@ -19,6 +20,7 @@ mod world;
 
 use std::path::PathBuf;
 
+use ahjo_core::Error;
 pub use ahjo_core::TypedCommand;
 pub use ahjo_desk_model::*;
 use schemars::JsonSchema;
@@ -36,6 +38,33 @@ pub trait DeskFolders: Send + Sync {
     /// The folders the Desk servers of this machine keep their files in.
     /// Chats reach the Desk by its tools alone, never by these.
     fn folders(&self) -> Vec<PathBuf>;
+}
+
+/// What waits for the user on the Desk, for the areas of a node whose
+/// connectors have the Desk's tools (a provided interface).
+pub trait DeskWaiting: Send + Sync {
+    /// The open asks, newest first, as `ask_list` gives them to agents.
+    fn waiting(&self) -> Pin<Box<dyn Future<Output = Result<Waiting, Error>> + Send + '_>>;
+}
+
+/// The open asks of every desk, as many as one list gives.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Waiting {
+    pub asks: Vec<WaitingAsk>,
+    /// How many wait, with those past the list's limit.
+    pub total: usize,
+}
+
+/// One open ask, by what a list says of it.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct WaitingAsk {
+    pub id: String,
+    /// Its desk's name.
+    pub desk: String,
+    /// `completion` for a notice of how work came out, else a question.
+    pub kind: String,
+    pub title: String,
+    pub updated_at: String,
 }
 
 /// Say which desk a command means, and whose it is.

@@ -16,6 +16,7 @@ ahjo-terminals-contract = { path = "../../terminals/contract" }
 ahjo-relays-contract = { path = "../../relays/contract" }
 ahjo-scheduled-contract = { path = "../../scheduled/contract" }
 ahjo-issue-contract = { path = "../../issue/contract" }
+ahjo-desk-contract = { path = "../../desk/contract" }
 anyhow = "1"
 jiff = "0.2"
 tokio = { version = "1", features = ["time", "macros"] }
