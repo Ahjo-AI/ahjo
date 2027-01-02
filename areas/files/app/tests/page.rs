@@ -7747,7 +7747,10 @@ fn a_device_offline_gives_what_it_can_once_it_answers(cx: &mut TestAppContext) {
     two.doors[0].set(Way::Newer);
     redial(&shell, cx);
     until(cx, "read", |cx| text_of(cx, &page) == "text\n");
-    page.read_with(cx, |p, _| assert!(p.tree.writable()));
+    // The folders are another request: they may come after the text.
+    until(cx, "its folders", |cx| {
+        page.read_with(cx, |p, _| p.tree.writable())
+    });
     drop(two.nodes);
     std::fs::remove_dir_all(two.root).unwrap();
 }
