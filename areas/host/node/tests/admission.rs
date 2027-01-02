@@ -123,6 +123,12 @@ fn admission(dir: &Path, rules: &str) -> Admission {
 
 /// Every group answers that it holds nothing yet.
 fn readings(dir: &Path, ledger: &Ledger) -> Readings {
+    // Nothing is given by a reading of the millisecond in which room was given
+    // back, and a request that never waits would end there.
+    let given_back_at = ledger.memory_given_back_at.max(ledger.card_given_back_at);
+    while clock_ms() <= given_back_at {
+        std::thread::sleep(Duration::from_micros(100));
+    }
     let says: Says =
         serde_json::from_slice(&std::fs::read(dir.join("says.json")).unwrap()).unwrap();
     let held: BTreeMap<String, Option<u64>> = ledger
