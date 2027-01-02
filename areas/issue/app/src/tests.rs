@@ -918,6 +918,49 @@ fn the_list_and_the_item_say_how_work_stands(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("issue-start").is_none());
 }
 
+/// In the shell an agent left behind, a comment would run as a command
+/// (ahjo-s8on4.5).
+#[gpui::test]
+fn a_comment_is_offered_only_to_a_session_that_runs_an_agent(cx: &mut TestAppContext) {
+    let (work, cx) = page(cx);
+    let worker = |name: &str, last: i64| ahjo_issue_contract::Worker {
+        name: name.into(),
+        issue: Some("w-1".into()),
+        last_output: jiff::Timestamp::from_second(last).ok(),
+        ..Default::default()
+    };
+    let item = b("w-1")
+        .status("in_progress")
+        .with(|i| i.assignees = vec!["lead · claude-code · medium".into()]);
+    work.update(cx, |w, cx| {
+        w.project = Some("/srv/w".into());
+        let snapshot = Snapshot {
+            refreshed: 0,
+            waits_on_user: None,
+            projects: vec![store("/srv/w", vec![item])],
+        };
+        w.snapshots.insert("node".into(), Arc::new(snapshot));
+        w.rebuild(cx);
+        for (agents, told) in [
+            (&["lead", "helper"][..], Some("lead")),
+            (&["helper"], Some("helper")),
+            (&[], None),
+        ] {
+            let sessions = vec![worker("lead", 1), worker("helper", 2), worker("shell", 3)];
+            let live = crate::live::NodeLive {
+                live: ahjo_issue_contract::Live {
+                    sessions: Some(sessions),
+                    runs: None,
+                },
+                agents: agents.iter().map(|name| name.to_string()).collect(),
+                ..Default::default()
+            };
+            w.live.insert("node".into(), live);
+            assert_eq!(w.session_on(0).as_deref(), told, "{agents:?}");
+        }
+    });
+}
+
 /// A comment that may have been saved has to show before it is sent again,
 /// also while a busy store has not sent on that there is one more.
 #[gpui::test]

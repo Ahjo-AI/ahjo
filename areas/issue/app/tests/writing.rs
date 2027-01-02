@@ -57,15 +57,38 @@ impl Fixture {
     }
     /// What the session alpha shows.
     fn in_session(&self) -> String {
+        self.tmux(&["capture-pane", "-p", "-J", "-t", "alpha"])
+    }
+    fn tmux(&self, args: &[&str]) -> String {
         let tmux = std::env::var("AHJO_TMUX").unwrap_or_else(|_| "tmux".into());
         let shown = std::process::Command::new(tmux)
             .args(["-f", "/dev/null", "-S"])
             .arg(&self.socket)
             .env_remove("TMUX")
-            .args(["capture-pane", "-p", "-J", "-t", "alpha"])
+            .args(args)
             .output()
             .unwrap();
         String::from_utf8_lossy(&shown.stdout).into_owned()
+    }
+    /// Starts an agent with a composer in alpha's shell.
+    fn start_agent(&self) {
+        let agent = self.dir.join("claude");
+        ahjo_testkit::tmux::compile_program(&agent, ahjo_testkit::tmux::COMPOSING_CLAUDE);
+        self.tmux(&["send-keys", "-t", "alpha", agent.to_str().unwrap(), "Enter"]);
+    }
+    /// Ends it, and waits for its shell.
+    fn quit_agent(&self) {
+        self.tmux(&["send-keys", "-t", "alpha", "C-c"]);
+        let end = std::time::Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
+        let runs = || self.tmux(&["display", "-p", "-t", "alpha", "#{pane_current_command}"]);
+        while runs().trim() == "claude" {
+            assert!(std::time::Instant::now() < end, "it still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    /// What the agent was sent, a line a message.
+    fn heard(&self) -> String {
+        std::fs::read_to_string(self.dir.join("claude.said")).unwrap_or_default()
     }
     fn issue(&self) -> PathBuf {
         self.dir.join(".beads/demo-1")
@@ -73,9 +96,13 @@ impl Fixture {
 }
 
 fn start(name: &str) -> Option<Served<Fixture>> {
-    start_with(name, AREAS)
+    start_with(name, AREAS, false)
 }
-fn start_with(name: &str, areas: &'static [Listing]) -> Option<Served<Fixture>> {
+/// As [`start`], with an agent in alpha, which the node lists as one.
+fn start_told(name: &str, areas: &'static [Listing]) -> Option<Served<Fixture>> {
+    start_with(name, areas, true)
+}
+fn start_with(name: &str, areas: &'static [Listing], agent: bool) -> Option<Served<Fixture>> {
     let tmux = Server::start_in(name)?;
     let name = name.to_owned();
     Some(serve(move || async move {
@@ -109,6 +136,18 @@ fn start_with(name: &str, areas: &'static [Listing]) -> Option<Served<Fixture>> 
             dir: dir.clone(),
             socket: tmux.socket_path(),
         };
+        if agent {
+            fixture.start_agent();
+            let end = std::time::Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
+            loop {
+                let listed = node.call("session_list", serde_json::json!({})).await;
+                if listed.unwrap()["sessions"][0]["harness"] == "claude-code" {
+                    break;
+                }
+                assert!(std::time::Instant::now() < end, "the node lists no agent");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
         Started::new(node, fixture).then(move || {
             ahjo_testkit::remove_dir(dir);
             drop(tmux);
@@ -378,7 +417,7 @@ fn a_save_both_undone_on_its_way_asks_again(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext) {
-    let Some(running) = start("issue-writing-comments") else {
+    let Some(running) = start_told("issue-writing-comments", AREAS) else {
         return;
     };
     cx.executor().allow_parking();
@@ -427,9 +466,7 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
         cx.simulate_input("t");
         cx.simulate_keystrokes("ctrl-shift-end");
         cx.simulate_input("his");
-        until(cx, "the session to tell", |cx| {
-            shows(cx, "issue-comment-tell")
-        });
+        offered(cx);
         click(cx, "issue-comment-tell");
         until(cx, "the comment in the session", |_| {
             let text = running.in_session();
@@ -624,7 +661,7 @@ fn why_it_is_finished_is_kept_until_it_is_stored(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_comment_only_not_read_back_is_saved_and_told_once(cx: &mut TestAppContext) {
-    let Some(running) = start_with("issue-writing-unread", IMPATIENT) else {
+    let Some(running) = start_told("issue-writing-unread", IMPATIENT) else {
         return;
     };
     cx.executor().allow_parking();
@@ -634,9 +671,7 @@ fn a_comment_only_not_read_back_is_saved_and_told_once(cx: &mut TestAppContext) 
     std::fs::write(running.dir.join(".beads/busy-after-change"), "comments\n").unwrap();
     click(cx, "issue-field-comment");
     cx.simulate_input("Only once");
-    until(cx, "the session to tell", |cx| {
-        shows(cx, "issue-comment-tell")
-    });
+    offered(cx);
     click(cx, "issue-comment-tell");
     until(cx, "the session told", |_| {
         running.in_session().contains("Only once")
@@ -645,6 +680,136 @@ fn a_comment_only_not_read_back_is_saved_and_told_once(cx: &mut TestAppContext) 
     until(cx, "the field empty", |cx| !shows(cx, "issue-comment"));
     assert_eq!(running.stored("comments/1/text"), "Only once");
     assert_eq!(running.stored("comments/2/text"), "");
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// Waits until a comment can be sent to the session on the issue.
+fn offered(cx: &mut VisualTestContext) {
+    until(cx, "the session to tell", |cx| {
+        shows(cx, "issue-comment-tell")
+    });
+}
+
+/// Sends `comment` to the session too, and looks at the other issue before the
+/// session is told. What the window then says came of it.
+fn told_unseen(cx: &mut VisualTestContext, running: &Served<Fixture>, comment: &str) -> String {
+    let held = running.dir.join(".beads/held");
+    std::fs::write(&held, "").unwrap();
+    click(cx, "issue-field-comment");
+    cx.simulate_input(comment);
+    click(cx, "issue-comment-tell");
+    click(cx, "issue-row-demo-2");
+    until(cx, "the other issue", |cx| {
+        shows(cx, "issue-card-title-Later first")
+    });
+    std::fs::remove_file(&held).unwrap();
+    until(cx, "what came of it", |cx| {
+        on_status_line(cx).is_some() || running.dir.join("ran").exists()
+    });
+    on_status_line(cx).unwrap_or_default()
+}
+
+/// What the window's status line says.
+fn on_status_line(cx: &mut VisualTestContext) -> Option<String> {
+    let frame = cx.update(|window, cx| {
+        let shell = window.root::<ahjo_app_shell::Shell>().flatten().unwrap();
+        shell.read(cx).hub().read(cx).frame.clone()
+    });
+    frame.read_with(cx, |f, _| f.status.as_ref().map(|said| said.text.clone()))
+}
+
+/// The app's list of sessions is half a minute old at worst, and an agent can
+/// quit before its comment comes (ahjo-zj1r, ahjo-s8on4.5).
+#[gpui::test]
+fn a_comment_for_an_agent_that_quit_is_not_typed_into_its_shell(cx: &mut TestAppContext) {
+    let Some(running) = start_told("issue-writing-quit", AREAS) else {
+        return;
+    };
+    second_issue(&running);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let settings = ahjo_testkit::fresh_dir("issue-writing-quit-settings");
+    let cx = open(cx, &running.url, &settings.join("app.json"));
+    click(cx, "issue-field-comment");
+    cx.simulate_input("x");
+    offered(cx);
+    cx.simulate_keystrokes("backspace");
+    running.quit_agent();
+    let ran = running.dir.join("ran");
+    let said = told_unseen(cx, &running, &format!("touch '{}'", ran.display()));
+    assert!(!running.in_session().contains("My comment"), "{said}");
+    assert!(!ran.exists(), "{said}");
+    assert!(said.contains("alpha did not get it"), "{said}");
+    assert_eq!(
+        running.stored("comments/1/text"),
+        format!("touch '{}'", ran.display())
+    );
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// Text that went in without its Enter is in the session: sent again unseen, it
+/// would stand there twice.
+#[gpui::test]
+fn a_comment_left_unsent_in_the_session_is_said_to_be_there(cx: &mut TestAppContext) {
+    let Some(running) = start_told("issue-writing-unsent", AREAS) else {
+        return;
+    };
+    second_issue(&running);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let settings = ahjo_testkit::fresh_dir("issue-writing-unsent-settings");
+    let cx = open(cx, &running.url, &settings.join("app.json"));
+    click(cx, "issue-field-comment");
+    cx.simulate_input("x");
+    offered(cx);
+    cx.simulate_keystrokes("backspace");
+    // tmux takes the keyboard as the text goes in.
+    let hook = ["set-hook", "-t", "alpha", "after-paste-buffer"];
+    running.tmux(&[&hook[..], &["copy-mode -t alpha"]].concat());
+    let said = told_unseen(cx, &running, "Once");
+    running.tmux(&["send-keys", "-t", "alpha", "-X", "cancel"]);
+    assert_eq!(running.in_session().matches("Once").count(), 1);
+    assert!(said.contains("alpha may have it"), "{said}");
+    assert!(!said.contains("did not get it"), "{said}");
+    running.tmux(&["set-hook", "-u", "-t", "alpha", "after-paste-buffer"]);
+    // Sent a second time it is refused, as the comment itself stands in the
+    // composer: that does not say it never arrived.
+    click(cx, "issue-row-demo-1");
+    until(cx, "what to do about it", |cx| {
+        shows(cx, "issue-untold-open") && shows(cx, "issue-tell-twice")
+    });
+    // tmux answers nothing until the other issue is shown: what is said of
+    // this one is then on the status line.
+    let tmux = running.tmux(&["display", "-p", "#{pid}"]);
+    let signal = |name: &str| {
+        let mut kill = std::process::Command::new("kill");
+        assert!(kill.args([name, tmux.trim()]).status().unwrap().success());
+    };
+    signal("-STOP");
+    click(cx, "issue-tell-twice");
+    click(cx, "issue-row-demo-2");
+    until(cx, "the other issue again", |cx| {
+        shows(cx, "issue-card-title-Later first")
+    });
+    signal("-CONT");
+    let mut again = None;
+    until(cx, "what came of the second", |cx| {
+        again = on_status_line(cx);
+        again.is_some()
+    });
+    let again = again.unwrap();
+    assert!(
+        again.contains("Not sent again: an unsent message"),
+        "{again}"
+    );
+    assert!(!again.contains("did not get it"), "{again}");
+    // The user sends what stands there. It is still a second time.
+    running.tmux(&["send-keys", "-t", "alpha", "Enter"]);
+    until(cx, "the agent to hear it", |_| !running.heard().is_empty());
+    click(cx, "issue-row-demo-1");
+    until(cx, "the same choice", |cx| shows(cx, "issue-tell-twice"));
+    assert!(!shows(cx, "issue-tell-again"));
+    assert_eq!(running.heard().matches("Once").count(), 1);
     std::fs::remove_dir_all(settings).unwrap();
 }
 

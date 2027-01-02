@@ -37,7 +37,7 @@ use ahjo_app_kit::{
         pane,
     },
 };
-use ahjo_core::{Error, NodeId};
+use ahjo_core::{Error, NodeId, unanswered::INVALID_RESPONSE};
 use ahjo_relays_contract::commands::{
     LayoutEdit, LayoutShow, RelayComment, RelayDefinition, RelayReply, RelayShow, RelayShown,
 };
@@ -133,6 +133,9 @@ pub struct RelaysPage {
     window: gpui::AnyWindowHandle,
     comments_ui: comments::CommentsUi,
     run: run::RunUi,
+    /// The messages that failed and may be in a seat's session all the same,
+    /// until they are delivered.
+    may_be_there: std::collections::HashSet<(run_step::SeatKey, String)>,
     generation: u64,
     editor: Option<Editor>,
     title: Entity<TextField>,
@@ -346,6 +349,7 @@ impl RelaysPage {
             window: window.window_handle(),
             comments_ui: comments::CommentsUi::default(),
             run,
+            may_be_there: Default::default(),
             generation: 0,
             editor: None,
             title: cx.new(|cx| TextField::new(cx, "Step title")),
@@ -2699,10 +2703,9 @@ fn read_definition(
     cx.background_executor().spawn(async move {
         match reading.await? {
             RelayShown::Full(definition) => Ok(*definition),
-            RelayShown::Summary(_) => Err(Error::new(
-                "invalid_response",
-                "Expected a relay definition.",
-            )),
+            RelayShown::Summary(_) => {
+                Err(Error::new(INVALID_RESPONSE, "Expected a relay definition."))
+            }
         }
     })
 }

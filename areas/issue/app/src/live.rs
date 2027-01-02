@@ -1,7 +1,7 @@
 //! How each piece of work stands (the contract's one rule), over the
 //! sessions and runs its node lists, which the page reads itself.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -11,7 +11,9 @@ use ahjo_core::{Error, NodeId};
 use ahjo_issue_contract::standing::{Board as Rule, Live, OpenRun, Stand, Standing, Worker};
 use ahjo_issue_contract::{ProjectView, Snapshot};
 use ahjo_relays_contract::run_commands::{RunList, RunsListed};
-use ahjo_terminals_contract::commands::{SessionList, SessionState, SessionsListed};
+use ahjo_terminals_contract::commands::{
+    SessionHarness, SessionList, SessionState, SessionsListed,
+};
 use gpui::Context;
 use jiff::Timestamp;
 
@@ -26,6 +28,9 @@ const AGAIN: Duration = Duration::from_secs(30);
 #[derive(Clone, Default)]
 pub(crate) struct NodeLive {
     pub live: Live,
+    /// The sessions that run an agent, by name. In a shell, as an agent
+    /// leaves one behind, words for it would run as a command.
+    pub agents: HashSet<String>,
     /// A run's id by the name the rule gives it: what opens it.
     pub run_ids: HashMap<String, String>,
     /// The desk's address, where the node names one.
@@ -39,14 +44,20 @@ impl NodeLive {
         runs: Result<RunsListed, Error>,
         desk: Option<String>,
     ) -> NodeLive {
+        let mut agents = HashSet::new();
         let sessions = sessions.ok().map(|listed| {
-            let worker = |s: ahjo_terminals_contract::commands::SessionSummary| Worker {
-                name: s.name,
-                issue: s.issue,
-                working: matches!(s.state, SessionState::Working),
-                last_output: s
-                    .last_output
-                    .and_then(|at| Timestamp::from_second(i64::try_from(at).ok()?).ok()),
+            let worker = |s: ahjo_terminals_contract::commands::SessionSummary| {
+                if !matches!(s.harness, SessionHarness::None) {
+                    agents.insert(s.name.clone());
+                }
+                Worker {
+                    name: s.name,
+                    issue: s.issue,
+                    working: matches!(s.state, SessionState::Working),
+                    last_output: s
+                        .last_output
+                        .and_then(|at| Timestamp::from_second(i64::try_from(at).ok()?).ok()),
+                }
             };
             listed.whole().map(worker).collect()
         });
@@ -75,6 +86,7 @@ impl NodeLive {
         };
         NodeLive {
             live: Live { sessions, runs },
+            agents,
             run_ids,
             desk,
             read_at: now_ms(),

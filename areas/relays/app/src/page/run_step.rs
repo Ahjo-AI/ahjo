@@ -18,6 +18,7 @@ use ahjo_terminals_contract::{
     SessionList,
     commands::{SessionRead, SessionSend},
     drawn::{Drawn, DrawnAt, SeatsDrawn, SessionsDrawn},
+    sent,
 };
 use gpui::{ScrollHandle, SharedString};
 use std::collections::BTreeMap;
@@ -128,18 +129,11 @@ impl RelaysPage {
     /// Says whose screens the step's panel draws, for a report to name
     /// (ADR 0008).
     fn publish_seats(&mut self, cx: &mut Context<Self>) {
-        let list = self.sessions.as_ref().map(|list| list.read(cx));
         let drawn = (self.live_seats().into_iter())
-            .map(|seat| {
-                // It may have been renamed since its seat was made.
-                let listed = list.and_then(|l| {
-                    (l.sessions.iter()).find(|s| s.node == seat.node && s.id == seat.session)
-                });
-                Drawn {
-                    at: DrawnAt::Panel(super::card_panel::CARD),
-                    name: listed.map_or(seat.name, |s| s.name.clone()),
-                    node: seat.node,
-                }
+            .map(|seat| Drawn {
+                at: DrawnAt::Panel(super::card_panel::CARD),
+                name: self.called(&seat, cx),
+                node: seat.node,
             })
             .collect();
         let seats = SeatsDrawn(SessionsDrawn {
@@ -149,6 +143,16 @@ impl RelaysPage {
         if let Err(e) = self.host.publish(seats, cx) {
             self.host.report(Status::failure(e.message), cx);
         }
+    }
+
+    /// What a seat's session is called now: it may have been renamed since
+    /// its seat was made.
+    fn called(&self, seat: &Seat, cx: &gpui::App) -> String {
+        let list = self.sessions.as_ref().map(|list| list.read(cx));
+        let listed = list.and_then(|l| {
+            (l.sessions.iter()).find(|s| s.node == seat.node && s.id == seat.session)
+        });
+        listed.map_or_else(|| seat.name.clone(), |s| s.name.clone())
     }
 
     /// A session's activity as the Sessions page heard it.
@@ -223,9 +227,14 @@ impl RelaysPage {
 
     /// Writes the seat's message into its session, as Send does.
     fn send_to_seat(&mut self, key: &SeatKey, cx: &mut Context<Self>) {
-        let Some(field) = self.run.seats.messages.get(key).cloned() else {
+        let is_it = |seat: &Seat| (&seat.node, &seat.session) == (&key.0, &key.1);
+        let (Some(field), Some(seat)) = (
+            self.run.seats.messages.get(key).cloned(),
+            self.live_seats().into_iter().find(is_it),
+        ) else {
             return;
         };
+        let called = self.called(&seat, cx);
         let text = field.read(cx).text.trim().to_owned();
         if text.is_empty() {
             return;
@@ -234,29 +243,54 @@ impl RelaysPage {
             NodeId(key.0.clone()),
             SessionSend {
                 session: key.1.clone(),
-                text,
+                text: text.clone(),
                 pane: None,
                 enter: None,
-                agent_only: None,
+                agent_only: Some(true),
                 issue: None,
             },
             cx,
         );
+        // It is on its way: what is written from here on is another message.
+        field.update(cx, |field, cx| field.set("", false, cx));
         let key = key.clone();
         cx.spawn(async move |this, cx| {
             let result = asked.await;
             let _ = this.update(cx, |page, cx| match result {
-                Ok(sent) if sent.sent => {
-                    field.update(cx, |field, cx| field.set("", false, cx));
+                Ok(_) => {
+                    page.may_be_there.remove(&(key.clone(), text));
                     page.read_screen(key, cx);
                 }
-                Ok(_) => page.host.report(
-                    Status::failure("Not sent: the session did not take it."),
-                    cx,
-                ),
-                Err(error) => page
-                    .host
-                    .report(Status::failure(format!("Not sent: {}", error.message)), cx),
+                Err(error) => {
+                    let message = (key, text.clone());
+                    let already = page.may_be_there.contains(&message);
+                    // Within reach whatever becomes of the field: it goes with
+                    // its panel, and with its seat.
+                    let copied = text.clone();
+                    let mut status = Status::failure(sent::said(&called, &error, already)).other(
+                        "Copy message",
+                        move |_, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))
+                        },
+                    );
+                    if already || sent::may_be_there(&error) {
+                        // In the field, the next Enter would send it twice.
+                        page.may_be_there.insert(message);
+                        let host = page.host.clone();
+                        status =
+                            status.action("Open session", move |_, cx| reveal(&host, &seat, cx));
+                    } else {
+                        field.update(cx, |field, cx| {
+                            // Before what was written since.
+                            let back = match field.text.trim() {
+                                "" => text,
+                                since => format!("{text} {since}"),
+                            };
+                            field.set(&back, false, cx);
+                        });
+                    }
+                    page.host.report(status, cx);
+                }
             });
         })
         .detach();
@@ -410,21 +444,7 @@ impl RelaysPage {
                     move || format!("run-seat-open-{id}")
                 })
                 .tooltip(kit::tip(format!("Peek at {} here", sat.name)))
-                .on_click(move |_, _, cx| {
-                    if let Err(error) = host.ask(
-                        Ask::Reveal {
-                            what: "session".into(),
-                            id: session.session.clone(),
-                            node: Some(NodeId(session.node.clone())),
-                            part: None,
-                            // In Peek over this page (desk AH138).
-                            beside: true,
-                        },
-                        cx,
-                    ) {
-                        host.report(Status::failure(format!("Not shown: {}", error.message)), cx);
-                    }
-                }),
+                .on_click(move |_, _, cx| reveal(&host, &session, cx)),
             ),
         );
         let Some(field) = self.run.seats.messages.get(&key) else {
@@ -589,6 +609,20 @@ impl RelaysPage {
             entry = entry.child(small(format!("Picked as the best by {by}"), t.pass));
         }
         entry.child(self.attempt_columns(t, step, attempt, deciding, cx))
+    }
+}
+
+/// Opens the seat's session in Peek over this page (desk AH138).
+fn reveal(host: &Host, seat: &Seat, cx: &mut gpui::App) {
+    let ask = Ask::Reveal {
+        what: "session".into(),
+        id: seat.session.clone(),
+        node: Some(NodeId(seat.node.clone())),
+        part: None,
+        beside: true,
+    };
+    if let Err(error) = host.ask(ask, cx) {
+        host.report(Status::failure(format!("Not shown: {}", error.message)), cx);
     }
 }
 

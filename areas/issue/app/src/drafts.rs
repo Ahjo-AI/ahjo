@@ -8,12 +8,14 @@ use crate::store::issue::Board;
 use ahjo_app_kit::Host;
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::widgets::merge::{Kind, Merge, Side};
+use ahjo_core::unanswered::may_have_arrived;
 use ahjo_core::{Error, NodeId};
 use ahjo_issue_contract::commands::{
     CommentIssue, EditIssue, IssueChanged, IssueComment, IssueWritten, WriteIssue, WriteOutcome,
 };
 use ahjo_issue_contract::{CHANGE_MADE, CHANGE_UNKNOWN, TextPart};
 use ahjo_terminals_contract::commands::SessionSend;
+use ahjo_terminals_contract::sent;
 use gpui::{Context, EventEmitter};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -180,10 +182,12 @@ impl Fact {
 /// A comment that was saved and did not reach the session it was for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Untold {
-    target: Target,
+    pub target: Target,
     pub session: String,
     message: String,
     pub why: String,
+    /// It may be in the session all the same, from this send or an earlier.
+    pub may_be_there: bool,
 }
 
 /// What a failure said on the status line was about.
@@ -606,7 +610,7 @@ impl Drafts {
                 d.commented(&target, answer, cx);
                 if let Some((session, about)) = tell.filter(|_| saved) {
                     let message = format!("{about}\n\n{text}");
-                    d.tell(target, session, message, cx);
+                    d.tell(target, session, message, false, cx);
                 }
             });
         })
@@ -668,7 +672,15 @@ impl Drafts {
         }
     }
 
-    fn tell(&mut self, target: Target, session: String, message: String, cx: &mut Context<Self>) {
+    /// Sends `message` to `session`, where it `may_be_there` from before.
+    fn tell(
+        &mut self,
+        target: Target,
+        session: String,
+        message: String,
+        may_be_there: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(host) = self.host.clone() else {
             return;
         };
@@ -680,29 +692,23 @@ impl Drafts {
             text: message.clone(),
             pane: None,
             enter: None,
-            agent_only: None,
+            agent_only: Some(true),
             issue: None,
         };
         let answer = host.call(NodeId(target.node.clone()), send, cx);
         cx.spawn(async move |this, cx| {
-            let said = match answer.await {
-                Ok(sent) if sent.sent => return,
-                Ok(_) => format!("The comment is saved, but {session} did not take it"),
-                Err(error) if is_unanswered(&error) => format!(
-                    "The comment is saved. {session} may have got it, but no answer came: look \
-                     there before sending it again"
-                ),
-                Err(error) => format!(
-                    "The comment is saved, but {session} did not get it: {}",
-                    error.message
-                ),
+            let Err(error) = answer.await else {
+                return;
             };
+            let said = sent::said(&session, &error, may_be_there);
+            let said = format!("The comment is saved. {said}");
             let _ = this.update(cx, |d, cx| {
                 d.report(&target, About::Told, &said, cx);
                 let untold = Untold {
                     session,
                     message,
                     why: said,
+                    may_be_there: may_be_there || sent::may_be_there(&error),
                     target: target.clone(),
                 };
                 d.untold.insert(target.reference, untold);
@@ -715,7 +721,14 @@ impl Drafts {
     /// Gives a saved comment to its session once more.
     pub fn tell_again(&mut self, reference: &str, cx: &mut Context<Self>) {
         if let Some(untold) = self.untold.remove(reference) {
-            self.tell(untold.target, untold.session, untold.message, cx);
+            let Untold {
+                target,
+                session,
+                message,
+                may_be_there,
+                ..
+            } = untold;
+            self.tell(target, session, message, may_be_there, cx);
         }
     }
     pub fn leave_untold(&mut self, reference: &str, cx: &mut Context<Self>) {
@@ -893,10 +906,10 @@ fn is_made(error: &Error) -> bool {
     error.code == CHANGE_MADE
 }
 
-/// The node waited for its tracker in vain, the app for the node, or the
-/// answer did not read: it may have arrived.
+/// The node waited for its tracker in vain, or the app for the node: it may
+/// have been saved.
 fn is_unanswered(error: &Error) -> bool {
-    [CHANGE_UNKNOWN, "unanswered", "invalid_response"].contains(&error.code.as_str())
+    error.code == CHANGE_UNKNOWN || may_have_arrived(error)
 }
 
 /// Why a save failed, and for one that may have arrived `then`, what to do.

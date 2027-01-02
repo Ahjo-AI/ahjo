@@ -245,7 +245,7 @@ impl Issue {
         .into_any_element()
     }
 
-    fn reveal_live(
+    pub(crate) fn reveal_live(
         &self,
         what: &str,
         id: &str,

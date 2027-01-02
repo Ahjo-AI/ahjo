@@ -13,7 +13,7 @@ use ahjo_issue_contract::{Found, IssueRef, Resolver, Resolving};
 use ahjo_node_kit::{Area, Built, Listing, Setup};
 use ahjo_testkit::node::Node;
 use ahjo_testkit::tmux::{
-    Server, compile_program, eventually, runs_in, session_text, write_script,
+    COMPOSING_CLAUDE, Server, compile_program, eventually, runs_in, session_text, write_script,
 };
 use serde_json::{Value, json};
 
@@ -1416,41 +1416,6 @@ async fn a_send_names_its_agent_only_to_an_agent_and_only_in_words() {
     assert!(!screen.contains("[from"), "a shell is no agent: {screen}");
     h.node.stop().await;
 }
-
-/// A stand-in Claude Code with its composer: what is typed or pasted stands
-/// between two rules, and Enter writes it to `claude.said`, a line a message.
-const COMPOSING_CLAUDE: &str = r#"
-use std::io::{self, Read, Write};
-
-fn main() {
-    let _ = std::process::Command::new("stty").args(["raw", "-echo"]).status();
-    let said = std::env::current_exe().unwrap().with_file_name("claude.said");
-    let mut said = std::fs::OpenOptions::new().create(true).append(true).open(said).unwrap();
-    print!("\x1b[?2004h");
-    let (mut draft, mut pasting) = (String::new(), false);
-    let mut bytes = [0; 4096];
-    loop {
-        let rule = "\u{2500}".repeat(40);
-        let shown = draft.replace('\n', "\r\n  ");
-        print!("\x1b[2J\x1b[H{rule}\r\n\u{276f} {shown}\r\n{rule}");
-        io::stdout().flush().unwrap();
-        let read = io::stdin().read(&mut bytes).unwrap();
-        if read == 0 {
-            return;
-        }
-        let typed = String::from_utf8_lossy(&bytes[..read]);
-        // A pasted line break comes as Enter does.
-        for c in typed.replace("\x1b[200~", "\x01").replace("\x1b[201~", "\x02").chars() {
-            match c {
-                '\x01' | '\x02' => pasting = c == '\x01',
-                '\r' if pasting => draft.push('\n'),
-                '\r' => writeln!(said, "{:?}", std::mem::take(&mut draft)).unwrap(),
-                c => draft.push(c),
-            }
-        }
-    }
-}
-"#;
 
 /// ahjo-nr47: an agent's send was pasted behind what the user had half
 /// written, and its Enter sent both as one message.

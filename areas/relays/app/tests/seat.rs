@@ -8,7 +8,9 @@ use ahjo_relay_engine::{
 };
 use ahjo_terminals_contract::commands::{SessionRead, SessionReadout, SessionSend, SessionSent};
 use ahjo_terminals_contract::drawn::{SeatsDrawn, Showing};
-use ahjo_terminals_contract::{Session, SessionList};
+use ahjo_terminals_contract::{
+    HALF_WRITTEN, NO_AGENT, NOT_SUBMITTED, PANE_INPUT_BLOCKED, Session, SessionList,
+};
 use ahjo_testkit::app::{click, until};
 use ahjo_testkit::{
     node::Node,
@@ -19,7 +21,7 @@ use serde_json::json;
 use std::{
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -33,6 +35,14 @@ struct Lab {
     release: Mutex<Option<mpsc::Receiver<()>>>,
     /// What was written into a seat's session, as `(session, text)`.
     written: Mutex<Vec<(String, String)>>,
+    /// The agent has quit: what is not for an agent alone goes to its shell.
+    has_quit: AtomicBool,
+    /// tmux takes the keyboard as a message goes in: it stays unsent.
+    withholds_enter: AtomicBool,
+    /// What stands unsent in the agent's composer. Nothing goes in over it.
+    draft: Mutex<Option<String>>,
+    /// A send is answered only once this is let go.
+    is_held: AtomicBool,
     /// How often a seat's screen was read.
     reads: AtomicUsize,
 }
@@ -74,10 +84,31 @@ impl Area for Screens {
             Command::for_request(Effect::Writes, move |send: SessionSend| {
                 let lab = sent.clone();
                 async move {
+                    if lab.has_quit.load(Ordering::SeqCst) && send.agent_only == Some(true) {
+                        while lab.is_held.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        return Err(ahjo_core::Error::new(NO_AGENT, "its agent has quit"));
+                    }
+                    if lab.draft.lock().unwrap().is_some() {
+                        let why = format!("the user has a {HALF_WRITTEN}");
+                        return Err(ahjo_core::Error::new(PANE_INPUT_BLOCKED, why));
+                    }
+                    let withheld = lab.withholds_enter.load(Ordering::SeqCst);
+                    if withheld {
+                        *lab.draft.lock().unwrap() = Some(send.text.clone());
+                    }
                     lab.written
                         .lock()
                         .unwrap()
                         .push((send.session.clone(), send.text));
+                    while lab.is_held.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    if withheld {
+                        let why = "the text is in the pane, unsent";
+                        return Err(ahjo_core::Error::new(NOT_SUBMITTED, why));
+                    }
                     Ok(SessionSent {
                         node: lab.node(),
                         session: send.session,
@@ -476,6 +507,124 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
         running.lab.written.lock().unwrap().last().unwrap(),
         &(running.session.clone(), "Check the save order first".into())
     );
+    // What is written while that is on its way is a message of its own.
+    running.lab.is_held.store(true, Ordering::SeqCst);
+    let written = |running: &Running| -> Vec<String> {
+        let written = running.lab.written.lock().unwrap();
+        written.iter().map(|(_, text)| text.clone()).collect()
+    };
+    click(cx, "run-seat-message-seat_work");
+    cx.simulate_input("Then the names");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the next on its way", |_| written(&running).len() == 2);
+    cx.simulate_input("And the tests");
+    let reads = running.lab.reads.load(Ordering::SeqCst);
+    running.lab.is_held.store(false, Ordering::SeqCst);
+    until(cx, "its answer", |_| {
+        running.lab.reads.load(Ordering::SeqCst) > reads
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    until(cx, "what was written meanwhile", |_| {
+        written(&running).len() == 3
+    });
+    assert_eq!(written(&running)[1..], ["Then the names", "And the tests"]);
+    // The agent quits: its shell gets nothing, and the words are kept.
+    running.lab.has_quit.store(true, Ordering::SeqCst);
+    let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+    cx.simulate_input("rm the old ones");
+    cx.simulate_keystrokes("enter");
+    until(cx, "what became of it", |cx| {
+        frame.read_with(cx, |f, _| f.status.is_some()) || written(&running).len() > 3
+    });
+    assert_eq!(written(&running).len(), 3, "typed into the shell");
+    let said = frame.read_with(cx, |f, _| f.status.as_ref().unwrap().text.clone());
+    assert_eq!(said, "seat-fmn_work did not get it: its agent has quit");
+    running.lab.has_quit.store(false, Ordering::SeqCst);
+    cx.simulate_keystrokes("enter");
+    until(cx, "the words kept", |_| written(&running).len() == 4);
+    assert_eq!(written(&running)[3], "rm the old ones");
+    // One that may be there stays out of the field, where the next Enter
+    // would send it along with what was written since.
+    let status = |cx: &mut gpui::VisualTestContext| {
+        frame.read_with(cx, |f, _| f.status.as_ref().map(|s| s.text.clone()))
+    };
+    let copied = |cx: &mut gpui::VisualTestContext| {
+        click(cx, "status-other");
+        cx.read_from_clipboard().and_then(|item| item.text())
+    };
+    let fails_unsent = |text: &str, cx: &mut gpui::VisualTestContext| {
+        let before = written(&running).len();
+        running.lab.withholds_enter.store(true, Ordering::SeqCst);
+        running.lab.is_held.store(true, Ordering::SeqCst);
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        until(cx, "it on its way", |_| written(&running).len() > before);
+        running.lab.withholds_enter.store(false, Ordering::SeqCst);
+    };
+    fails_unsent("First", cx);
+    cx.simulate_input("Second");
+    running.lab.is_held.store(false, Ordering::SeqCst);
+    until(cx, "that it may be there", |cx| {
+        status(cx).is_some_and(|said| said.contains("may have it"))
+    });
+    assert_eq!(copied(cx).as_deref(), Some("First"));
+    // Sent again on purpose, it is refused over itself: it may still be there.
+    click(cx, "run-seat-message-seat_work");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("First");
+    cx.simulate_keystrokes("enter");
+    until(cx, "that it may be this one that stands there", |cx| {
+        status(cx).is_some_and(|said| !said.contains("seat-fmn_work may have it:"))
+    });
+    assert!(status(cx).unwrap().contains("probably this one"));
+    running.lab.draft.lock().unwrap().take();
+    cx.simulate_input("Second");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the second alone", |_| written(&running).len() == 6);
+    assert_eq!(written(&running)[4..], ["First", "Second"]);
+    // Neither one delivered nor another that may be there makes it forgotten.
+    fails_unsent("Third", cx);
+    running.lab.is_held.store(false, Ordering::SeqCst);
+    until(cx, "that the third may be there", |cx| {
+        status(cx).is_some_and(|said| said.contains("seat-fmn_work may have it:"))
+    });
+    running.lab.draft.lock().unwrap().take();
+    running.lab.has_quit.store(true, Ordering::SeqCst);
+    cx.simulate_input("First");
+    cx.simulate_keystrokes("enter");
+    until(cx, "what came of the first again", |cx| {
+        status(cx).is_some_and(|said| said.contains("its agent has quit"))
+    });
+    let said = status(cx).unwrap();
+    assert!(said.contains("may have it from before"), "{said}");
+    assert_eq!(copied(cx).as_deref(), Some("First"));
+    click(cx, "run-seat-message-seat_work");
+    // One that fails once its panel has closed is kept within reach.
+    running.lab.has_quit.store(true, Ordering::SeqCst);
+    running.lab.is_held.store(true, Ordering::SeqCst);
+    cx.simulate_input("Lost");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    until(cx, "the panel closed", |cx| {
+        cx.simulate_keystrokes("escape");
+        cx.debug_bounds("card-panel").is_none()
+    });
+    running.lab.is_held.store(false, Ordering::SeqCst);
+    until(cx, "that it did not get there", |cx| {
+        status(cx).is_some_and(|said| said.contains("did not get it: its agent has quit"))
+    });
+    assert_eq!(copied(cx).as_deref(), Some("Lost"));
+    running.lab.has_quit.store(false, Ordering::SeqCst);
+    click(cx, "relay-card-fmn_work");
+    until(cx, "the step's card for its panel", |cx| {
+        cx.debug_bounds("run-details-open").is_some()
+    });
+    click(cx, "run-details-open");
+    until(cx, "the panel once more", |cx| {
+        cx.debug_bounds("run-seat-open-seat_work").is_some()
+    });
     click(cx, "run-seat-open-seat_work");
     until(cx, "the session shown", |_| {
         !opened.0.lock().unwrap().is_empty()
@@ -562,7 +711,18 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
         still >= 20
     });
     // Once the seat's session closes, nothing is followed and nothing can
-    // be written to it.
+    // be written to it. What went back in the field just before is not lost.
+    running.lab.has_quit.store(true, Ordering::SeqCst);
+    let said_at = |cx: &mut gpui::VisualTestContext| {
+        frame.read_with(cx, |f, _| f.status.as_ref().map(|s| s.at))
+    };
+    let before = said_at(cx);
+    click(cx, "run-seat-message-seat_work");
+    cx.simulate_input("Last words");
+    cx.simulate_keystrokes("enter");
+    until(cx, "that they did not get there", |cx| {
+        said_at(cx) != before
+    });
     running.release.take().unwrap().send(()).unwrap();
     until(cx, "the seat closed", |cx| {
         cx.debug_bounds("run-seat-screen-seat_work").is_none()
@@ -570,4 +730,6 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
     });
     assert!(cx.debug_bounds("run-seat-send-seat_work").is_none());
     assert!(drawn(cx).is_empty(), "no session's screen is drawn now");
+    assert!(status(cx).unwrap().contains("did not get it"));
+    assert_eq!(copied(cx).as_deref(), Some("Last words"));
 }

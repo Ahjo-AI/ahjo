@@ -268,22 +268,24 @@ impl Issue {
         }
     }
 
-    /// The session a comment on `row` is worth telling: its lead when that
-    /// runs and is not on another item, else the one on it that said something last.
-    fn session_on(&self, row: usize) -> Option<String> {
+    /// The session a comment on `row` is worth telling, of those that run an
+    /// agent: its lead when that is not on another item, else the one on it
+    /// that said something last.
+    pub(crate) fn session_on(&self, row: usize) -> Option<String> {
         let r = &self.board.rows[row];
         let node = self.node_for_project(r.project)?;
-        let sessions = self.live.get(&node)?.live.sessions.as_deref()?;
+        let live = self.live.get(&node)?;
+        let sessions = live.live.sessions.as_deref()?;
+        let agents = || sessions.iter().filter(|s| live.agents.contains(&s.name));
         let on = |s: &&Worker| {
             s.issue
                 .as_deref()
                 .is_some_and(|i| i == r.reference || i == r.id)
         };
         let named = crate::on_it::named(r);
-        sessions
-            .iter()
+        agents()
             .find(|s| named.as_ref() == Some(&s.name) && (s.issue.is_none() || on(s)))
-            .or_else(|| sessions.iter().filter(on).max_by_key(|s| s.last_output))
+            .or_else(|| agents().filter(on).max_by_key(|s| s.last_output))
             .map(|s| s.name.clone())
     }
 
@@ -1180,6 +1182,20 @@ impl Issue {
             .gap(px(size::HEAD_GAP));
         if let Some(untold) = untold {
             let (again, leave) = (reference.clone(), reference.clone());
+            let (send, id) = match untold.may_be_there {
+                true => ("Send a second time", "issue-tell-twice"),
+                false => (comment::SEND_AGAIN, "issue-tell-again"),
+            };
+            let session = untold.session.clone();
+            let node = Some(untold.target.node.clone());
+            // What to do first, where it may be there already.
+            let open = untold.may_be_there.then(|| {
+                kit::button(t, "issue-untold-open", "Open session", Kind::Primary)
+                    .debug_selector(|| "issue-untold-open".into())
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.reveal_live("session", &session, node.clone(), true, cx)
+                    }))
+            });
             foot = foot.child(
                 div()
                     .debug_selector(|| "issue-untold".into())
@@ -1201,13 +1217,14 @@ impl Issue {
                             })),
                     )
                     .child(
-                        kit::button(t, "issue-tell-again", comment::SEND_AGAIN, Kind::Plain)
-                            .debug_selector(|| "issue-tell-again".into())
+                        kit::button(t, id, send, Kind::Plain)
+                            .debug_selector(move || id.into())
                             .tooltip(kit::tip(format!("To {}", untold.session)))
                             .on_click(cx.listener(move |w, _, _, cx| {
                                 w.drafts.update(cx, |d, cx| d.tell_again(&again, cx))
                             })),
-                    ),
+                    )
+                    .children(open),
             );
         }
         let add = |tell: bool| {

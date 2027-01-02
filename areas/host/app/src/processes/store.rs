@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ahjo_core::Error;
+use ahjo_core::{Error, unanswered::UNANSWERED};
 use ahjo_host_contract::commands::{ProcessActed, ProcessShown, ProcessesListed};
 use ahjo_host_contract::{DISTRIBUTION, Outcome, SERVICE_UNCONFIRMED};
 pub use ahjo_host_contract::{Process, ProcessKind, ProcessState};
@@ -290,7 +290,7 @@ impl NodeProcesses {
     ) -> Ended {
         self.changing.remove(id);
         let ended = match answer {
-            Err(error) if error.code == "unanswered" => {
+            Err(error) if error.code == UNANSWERED => {
                 self.unsettled.insert(
                     id.into(),
                     format!(
@@ -512,7 +512,7 @@ mod tests {
             ProcessState::Stopped,
         )]);
         assert_eq!(
-            n.answered(WEB, Change::Restart, Err(Error::new("unanswered", "50 s"))),
+            n.answered(WEB, Change::Restart, Err(Error::new(UNANSWERED, "50 s"))),
             Ended::Follow
         );
         assert!(n.unsettled.contains_key(WEB) && !n.failures.contains_key(WEB));

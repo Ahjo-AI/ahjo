@@ -544,6 +544,48 @@ pub fn compile_program(path: &Path, source: &str) {
     );
 }
 
+/// A stand-in Claude Code with its composer: what is typed or pasted stands
+/// between two rules, and Enter writes it to `claude.said`, a line a message.
+/// Ctrl+C ends it. For [`compile_program`].
+pub const COMPOSING_CLAUDE: &str = r#"
+use std::io::{self, Read, Write};
+
+fn main() {
+    let _ = std::process::Command::new("stty").args(["raw", "-echo"]).status();
+    let said = std::env::current_exe().unwrap().with_file_name("claude.said");
+    let mut said = std::fs::OpenOptions::new().create(true).append(true).open(said).unwrap();
+    print!("\x1b[?2004h");
+    let (mut draft, mut pasting) = (String::new(), false);
+    let mut bytes = [0; 4096];
+    loop {
+        let rule = "\u{2500}".repeat(40);
+        let shown = draft.replace('\n', "\r\n  ");
+        print!("\x1b[2J\x1b[H{rule}\r\n\u{276f} {shown}\r\n{rule}");
+        io::stdout().flush().unwrap();
+        let read = io::stdin().read(&mut bytes).unwrap();
+        if read == 0 {
+            return;
+        }
+        let typed = String::from_utf8_lossy(&bytes[..read]);
+        // A pasted line break comes as Enter does.
+        for c in typed.replace("\x1b[200~", "\x01").replace("\x1b[201~", "\x02").chars() {
+            match c {
+                '\x01' | '\x02' => pasting = c == '\x01',
+                '\x03' => {
+                    print!("\x1b[?2004l\x1b[2J\x1b[H");
+                    io::stdout().flush().unwrap();
+                    let _ = std::process::Command::new("stty").arg("sane").status();
+                    return;
+                }
+                '\r' if pasting => draft.push('\n'),
+                '\r' => writeln!(said, "{:?}", std::mem::take(&mut draft)).unwrap(),
+                c => draft.push(c),
+            }
+        }
+    }
+}
+"#;
+
 pub struct Viewer {
     child: Child,
 }
