@@ -8790,8 +8790,22 @@ fn terminal_input_fixture() {
         .unwrap();
     } else {
         out.write_all(b"\x1b[?1049h\x1b[?1007hCodex ready").unwrap();
+        // Once the test asks, a panel hides the cursor, and then an editor
+        // opens, for which Codex turns alternate scroll off.
+        let folder = std::path::Path::new(&path).parent().unwrap().to_path_buf();
+        std::thread::spawn(move || {
+            for (stage, modes) in [("panel", "\x1b[?25l"), ("editor", "\x1b[?1007l\x1b[?25h")] {
+                while !folder.join(stage).exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                let mut out = std::io::stdout().lock();
+                out.write_all(modes.as_bytes()).unwrap();
+                out.flush().unwrap();
+            }
+        });
     }
     out.flush().unwrap();
+    drop(out);
     let mut file = std::fs::File::create(path).unwrap();
     let mut input = std::io::stdin().lock();
     let mut bytes = [0; 256];
@@ -8851,24 +8865,64 @@ fn wheel_codex(cx: &mut TestAppContext, before_attach: bool) {
             })
         },
     );
-    let at = cx.debug_bounds("window-0").unwrap().center();
-    let wheel = |cx: &mut VisualTestContext, y| {
+    let geo = page.read_with(cx, |p, _| p.geo.borrow()[0]);
+    let cell = geo.cell.unwrap();
+    let wheel = |cx: &mut VisualTestContext, row: usize, y| {
         cx.simulate_event(gpui::ScrollEvent {
-            position: at,
+            position: geo.origin.unwrap()
+                + gpui::point(cell.width * 4.5, cell.height * (row as f32 + 0.5)),
             delta: gpui::ScrollDelta::Lines(gpui::point(0., y)),
             modifiers: Modifiers::none(),
             touch_phase: gpui::TouchPhase::Moved,
             source: gpui::ScrollSource::Pointer,
         });
     };
-    wheel(cx, 3.);
-    until(cx, "page up reaches Codex", |_| {
-        std::fs::read(&received).is_ok_and(|b| b == b"\x1b[5~")
-    });
-    wheel(cx, -3.);
-    until(cx, "page down reaches Codex", |_| {
-        std::fs::read(&received).is_ok_and(|b| b == b"\x1b[5~\x1b[6~")
-    });
+    let mut want = Vec::new();
+    let mut got = |cx: &mut VisualTestContext, what: &str, report: &str, n: usize| {
+        want.extend(report.repeat(n).into_bytes());
+        until(cx, what, |_| {
+            std::fs::read(&received).is_ok_and(|b| b == want)
+        });
+    };
+    // A notch is three lines of gpui's, and nine of a terminal's.
+    wheel(cx, 8, 3.);
+    got(cx, "a notch up scrolls by lines", "\x1b[<64;5;2M", 9);
+    wheel(cx, 8, -3.);
+    got(cx, "a notch down", "\x1b[<65;5;2M", 9);
+    // Over the composer, on the last rows, it scrolls the transcript too.
+    wheel(cx, geo.rows - 1, 3.);
+    got(cx, "a notch over the composer", "\x1b[<64;5;2M", 9);
+    // A touchpad's small steps add up to single lines.
+    for _ in 0..4 {
+        wheel(cx, 8, 0.125);
+    }
+    got(cx, "small steps", "\x1b[<64;5;2M", 1);
+    // A wheel set to a whole screen sends a huge step.
+    wheel(cx, 8, -1e9);
+    got(cx, "a huge step", "\x1b[<65;5;2M", 27);
+    // A panel in the composer's place hides the cursor: the pointer says
+    // what is scrolled.
+    let stage = |cx: &mut VisualTestContext, name: &str, off| {
+        std::fs::write(running.fixture.join(name), "").unwrap();
+        until(cx, name, |cx| {
+            page.read_with(cx, |p, _| {
+                let at = p.slot_pane(0).unwrap();
+                let screen = p.fleet.screen(&at.node, at.pane).unwrap();
+                let mode = screen.lock().mode();
+                !mode.contains(off)
+            })
+        });
+    };
+    use alacritty_terminal::term::TermMode;
+    stage(cx, "panel", TermMode::SHOW_CURSOR);
+    wheel(cx, 8, -3.);
+    got(cx, "a notch over a panel", "\x1b[<65;5;9M", 9);
+    // An editor Codex opens in its pane would take reports as typed text.
+    // The key after the notch is all that comes.
+    stage(cx, "editor", TermMode::ALTERNATE_SCROLL);
+    wheel(cx, 8, -3.);
+    cx.simulate_keystrokes("x");
+    got(cx, "a key after a notch over an editor", "x", 1);
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 

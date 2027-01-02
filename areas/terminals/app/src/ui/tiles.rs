@@ -2852,7 +2852,8 @@ impl Terminals {
             && let Some((screen, Some(pane))) = self.shown_screen(i)
         {
             let mode = screen.lock().mode();
-            if mode.contains(TermMode::ALT_SCREEN)
+            let alternate = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
+            if mode.contains(alternate)
                 && self
                     .fleet
                     .session_of_pane(&pane.node, pane.pane)
@@ -2860,27 +2861,41 @@ impl Terminals {
                         sessions::pane_program(session, pane.pane) == Some("codex")
                     })
             {
-                // Codex owns its transcript on the alternate screen. Page keys
-                // scroll it without changing the command being composed.
-                let rest = match &self.codex_scroll_rest {
-                    Some((previous, rest)) if *previous == pane && rest.signum() == n.signum() => {
-                        *rest
-                    }
-                    _ => 0,
+                // Codex owns its transcript on the alternate screen and takes
+                // wheel reports there, though it does not ask for the mouse
+                // under tmux: a line each, leaving the command being composed
+                // alone. Arrows would recall old commands. It turns alternate
+                // scroll off for an editor it opens in its pane, which would
+                // take the reports as typed text.
+                let Some((col, row, _)) = self.cell_at(i, e.position) else {
+                    return;
                 };
-                // An OS setting can report a very large wheel delta. Bound the
-                // work and discard its excess instead of overflowing or flooding.
-                let lines = rest + n.clamp(-27, 27);
-                let pages = lines / 9;
-                self.codex_scroll_rest = Some((pane.clone(), lines % 9));
-                let key: &[u8] = if pages > 0 { b"\x1b[5~" } else { b"\x1b[6~" };
-                for _ in 0..pages.unsigned_abs() {
-                    self.fleet.input(&pane.node, pane.pane, key);
-                    self.flush(cx);
-                }
+                // It drops a report over its composer, where the cursor is, or
+                // over the question pinned on the first row; the second row is
+                // the transcript's. A panel in the composer's place hides the
+                // cursor: one of text scrolls under the pointer, a list to
+                // choose from takes keys alone.
+                let row = if mode.contains(TermMode::SHOW_CURSOR) {
+                    1
+                } else {
+                    row
+                };
+                let button = if n > 0 {
+                    mouse::Button::WheelUp
+                } else {
+                    mouse::Button::WheelDown
+                };
+                let plain = (false, false, false);
+                let sgr = TermMode::SGR_MOUSE;
+                let report = mouse::report(sgr, button, true, false, col, row, plain);
+                // A wheel set to scroll a whole screen gives a huge delta: its
+                // excess is dropped.
+                let reports = report.repeat(n.unsigned_abs().min(27) as usize);
+                self.fleet.input(&pane.node, pane.pane, &reports);
+                self.flush(cx);
                 return;
             }
-            if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+            if mode.contains(alternate) {
                 let app = mode.contains(TermMode::APP_CURSOR);
                 let key = match (n > 0, app) {
                     (true, true) => b"\x1bOA".as_slice(),
