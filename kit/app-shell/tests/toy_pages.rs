@@ -1689,6 +1689,24 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
     cx.run_until_parked();
     let taller = place(cx, "issue").size.height - even;
     assert!((f32::from(taller) - 120.).abs() < 2., "{taller}");
+
+    // At its end in a lower window, a drag further moves nothing, and the
+    // shares are as they were with the height back.
+    let down = |cx: &mut VisualTestContext, by: f32| {
+        let from = ahjo_testkit::app::held_still(cx, &line).center();
+        let to = gpui::point(from.x, from.y + px(by));
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        cx.run_until_parked();
+    };
+    down(cx, 2000.);
+    let least = place(cx, "other").size.height;
+    cx.simulate_resize(gpui::size(high.width, px(600.)));
+    down(cx, 40.);
+    cx.simulate_resize(high);
+    cx.run_until_parked();
+    assert_eq!(place(cx, "other").size.height, least);
     let on_line = ahjo_testkit::app::held_still(cx, &line).center();
     for click_count in [1, 2] {
         cx.simulate_event(gpui::MouseDownEvent {
@@ -2153,6 +2171,16 @@ fn sizes_saved_before_outlive_a_press_in_a_small_window(cx: &mut TestAppContext)
         cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
         cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
         assert_eq!(sizes(cx), before, "a press on {name}");
+    }
+    // Nor does a drag that finds no room change them.
+    for (name, x, y) in [("panel-grip", -40., 0.), ("panel-under-line", 0., -40.)] {
+        let from = ahjo_testkit::app::held_still(cx, name).center();
+        let to = from + gpui::point(px(x), px(y));
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        assert_eq!(sizes(cx), before, "a drag of {name}");
     }
     cx.simulate_resize(gpui::size(px(1800.), px(1100.)));
     assert!(is_near(drawn(cx, 1800., 1100.), chosen));

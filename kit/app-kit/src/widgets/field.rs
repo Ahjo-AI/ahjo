@@ -312,6 +312,12 @@ impl TextField {
         self
     }
 
+    /// Whether a text area had more lines than it showed, as last drawn.
+    pub fn has_more(&self) -> bool {
+        let shown = self.bounds.map_or(self.content_h, |b| b.size.height);
+        self.content_h - shown > px(0.5)
+    }
+
     /// Where the field was last drawn, in window coordinates.
     pub fn bounds(&self) -> Option<Bounds<Pixels>> {
         self.bounds

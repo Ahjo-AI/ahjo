@@ -759,6 +759,9 @@ fn a_full_screen_window_gives_the_list_more_room_and_the_item_a_second_column(
     cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
     cx.simulate_mouse_up(from, gpui::MouseButton::Left, none);
     assert_eq!(work.read_with(cx, |w, _| w.list_w), Some(800.));
+    // So does a drag past the room it has.
+    drag(cx, from, 40.);
+    assert_eq!(work.read_with(cx, |w, _| w.list_w), Some(800.));
     let to = from - gpui::point(gpui::px(60.), gpui::px(0.));
     cx.simulate_mouse_move(from, None, none);
     cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
@@ -769,6 +772,38 @@ fn a_full_screen_window_gives_the_list_more_room_and_the_item_a_second_column(
         (moved - gpui::px(60.)).abs() < gpui::px(2.),
         "moved {moved:?}"
     );
+}
+
+/// Drags the list's edge at `from` by `by`.
+fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, by: f32) {
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    let to = from + gpui::point(gpui::px(by), gpui::px(0.));
+    cx.simulate_mouse_move(from, None, none);
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_up(to, left, none);
+    cx.run_until_parked();
+}
+
+/// The list is dragged wider from a width that is no whole number of pixels,
+/// its first or one he chose, and by as much as the pointer went
+/// (ahjo-s8on4.1).
+#[gpui::test]
+fn the_list_is_dragged_wider_at_any_width_of_the_window(cx: &mut TestAppContext) {
+    let (work, cx) = page(cx);
+    for wide in [1900., 1897., 1860., 1851., 1703.] {
+        cx.simulate_resize(gpui::size(gpui::px(wide), gpui::px(1000.)));
+        for chosen in [None, Some(543.3), Some(543.7)] {
+            cx.update(|_, cx| work.update(cx, |w, cx| w.size_list(chosen, false, cx)));
+            cx.run_until_parked();
+            let first = crate::view::open_width(wide - crate::tokens::FACETS_W);
+            let from = cx.debug_bounds("issue-grip").expect("drawn").center();
+            drag(cx, from, 60.);
+            let now = work.read_with(cx, |w, _| w.list_w).expect("chosen");
+            let by = now - chosen.unwrap_or(first);
+            assert!((by - 60.).abs() < 1.5, "{chosen:?} in {wide}: by {by}");
+        }
+    }
 }
 
 /// An item's menu and Start name it by key, looked up when used: after

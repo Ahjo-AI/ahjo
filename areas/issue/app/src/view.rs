@@ -330,7 +330,11 @@ impl Issue {
                     |_, _, _, _| {},
                 )
                 .absolute()
-                .size_full(),
+                .top_0()
+                .bottom_0()
+                .left_0()
+                // Over the border too, which is part of the width.
+                .right(px(-1.)),
             )
             .child(self.grip(t, width, window, cx))
     }
@@ -345,12 +349,16 @@ impl Issue {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let drawn = width.min(self.list_drawn.get().1);
-        let is_held_in = drawn < width - 1.;
+        // The width as drawn is rounded to whole pixels of the screen.
+        let seen = self.list_drawn.get().1;
+        let (drawn, most) = match seen < width - 1. {
+            true => (seen, seen),
+            false => (width, LIST_MAX),
+        };
         let sizing = Sizing {
             drawn,
             kept: self.list_w,
-            range: (LIST_MIN, if is_held_in { drawn } else { LIST_MAX }),
+            range: (LIST_MIN, most),
         };
         let page = cx.weak_entity();
         let (id, edge) = ("issue-grip", grip::Edge::Right);

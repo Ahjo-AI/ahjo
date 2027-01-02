@@ -41,6 +41,9 @@ fn the_answers_top_edge_drags_it_shorter_and_a_double_click_puts_it_back(cx: &mu
         "the answer's top moved from {tall:?} to {short:?}"
     );
     assert!(app.read_with(cx, |a, _| a.config.answer_h.is_some()));
+    // And back up, it shows more of them again.
+    drag(cx, "grip-answer", point(px(0.), px(-60.)));
+    assert!(top(cx) < short - px(30.), "{:?} from {short:?}", top(cx));
 
     // A double click on its edge puts it back at its share of the window.
     let at = centre(cx, "grip-answer");
@@ -56,6 +59,18 @@ fn the_answers_top_edge_drags_it_shorter_and_a_double_click_puts_it_back(cx: &mu
     assert!(app.read_with(cx, |a, _| a.config.answer_h.is_none()));
     assert!((top(cx) - tall).abs() < px(2.), "back where it stood");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Drags the edge `name` by `by`, the pointer over it first.
+fn drag(cx: &mut gpui::VisualTestContext, name: &'static str, by: gpui::Point<gpui::Pixels>) {
+    cx.run_until_parked();
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    let from = centre(cx, name);
+    cx.simulate_mouse_move(from, None, none);
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(from + by, left, none);
+    cx.simulate_mouse_up(from + by, left, none);
+    cx.run_until_parked();
 }
 
 /// Sizes the Desk saved before are those it opens with, and a press on an
@@ -96,5 +111,23 @@ fn sizes_saved_before_outlive_a_press_in_a_small_window(cx: &mut TestAppContext)
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
         assert_eq!(sizes(cx), chosen, "a press on {name}");
     }
+
+    // Nor does a drag of the answer that shows nothing more: with nothing
+    // written, and with more than the window has room for.
+    let up = point(px(0.), px(-40.));
+    drag(cx, "grip-answer", up);
+    assert_eq!(sizes(cx), chosen, "empty in a small window");
+    cx.simulate_resize(gpui::size(px(1900.), px(1100.)));
+    drag(cx, "grip-answer", up);
+    assert_eq!(sizes(cx), chosen, "empty in a large one");
+    for n in 0..20 {
+        cx.simulate_input(&format!("Line {n}"));
+        cx.simulate_keystrokes("enter");
+    }
+    drag(cx, "grip-answer", up);
+    assert_eq!(sizes(cx), chosen, "at the most lines it shows");
+    cx.simulate_resize(gpui::size(px(1000.), px(520.)));
+    drag(cx, "grip-answer", up);
+    assert_eq!(sizes(cx), chosen, "at the most of a low window");
     let _ = std::fs::remove_dir_all(dir);
 }

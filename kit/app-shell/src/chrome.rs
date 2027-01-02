@@ -762,6 +762,11 @@ impl Shell {
                 cx,
                 move |height, _, _, cx| {
                     let height = height.unwrap_or(both / 2.);
+                    // Held at its end, the shares stay as they are for a
+                    // higher window.
+                    if (height - heights[at].1).abs() < 1. {
+                        return;
+                    }
                     let mut heights = heights.clone();
                     heights[above].1 = both - height;
                     heights[at].1 = height;

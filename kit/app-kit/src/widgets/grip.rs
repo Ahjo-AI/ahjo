@@ -32,7 +32,9 @@ pub struct Sizing {
     pub drawn: f32,
     /// As the user chose it; `None` while it has its first size.
     pub kept: Option<f32>,
-    /// The least and the most it is dragged to now.
+    /// The least and the most it is dragged to now. Where it is drawn
+    /// outside them, as a small window may have it, it is not dragged
+    /// further out of them, nor made to jump into them.
     pub range: (f32, f32),
 }
 
@@ -40,7 +42,7 @@ impl Sizing {
     /// The size chosen with the edge dragged `by` outwards.
     fn dragged(&self, by: f32) -> Option<f32> {
         let (least, most) = self.range;
-        let to = (self.drawn + by).clamp(least, most.max(least));
+        let to = (self.drawn + by).clamp(least.min(self.drawn), most.max(self.drawn));
         // The pointer back where it began, or the edge held at its end.
         let is_as_before = by.abs() < 1. || (to - self.drawn).abs() < 1.;
         if is_as_before { self.kept } else { Some(to) }
@@ -266,7 +268,7 @@ mod what_a_drag_chooses {
 
     impl Render for List {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let drawn = self.kept.unwrap_or(200.).min(self.room);
+            let drawn = self.kept.map_or(200., |kept| kept.min(self.room));
             let sizing = Sizing {
                 drawn,
                 kept: self.kept,
@@ -348,8 +350,11 @@ mod what_a_drag_chooses {
         // Small for what was chosen: out past the room, and back.
         assert_eq!(dragged(Some(600.), 400., &[80.], cx), [Some(600.)]);
         assert_eq!(dragged(Some(600.), 400., &[-80., 0.], cx), [Some(600.)]);
-        // Smaller than its least, where a press is not yet a drag.
-        assert_eq!(dragged(Some(600.), 100., &[0.5], cx), [Some(600.)]);
+        // Drawn under its least, and its first size over its most.
+        for by in [0.5, 30., -30., 90.] {
+            assert_eq!(dragged(Some(600.), 100., &[by], cx), [Some(600.)], "{by}");
+        }
+        assert_eq!(dragged(None, 195., &[30.], cx), [None]);
     }
 
     #[gpui::test]

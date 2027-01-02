@@ -1013,10 +1013,12 @@ impl DeskApp {
         }
         let (marks_h, _) = self.answer_split(window, t);
         Some(
-            div()
-                .border_b_1()
-                .border_color(t.rule())
-                .child(pane::scroll("answer-marks").max_h(px(marks_h)).child(rows)),
+            div().border_b_1().border_color(t.rule()).child(
+                pane::scroll("answer-marks")
+                    .track_scroll(&self.marks_scroll)
+                    .max_h(px(marks_h))
+                    .child(rows),
+            ),
         )
     }
 
@@ -1027,6 +1029,11 @@ impl DeskApp {
     pub(crate) fn answer_split(&self, window: &Window, t: &Theme) -> (f32, usize) {
         let tall = f32::from(window.viewport_size().height);
         let room = tokens::answer_room(tall, self.config.answer_h, t.ty.read);
+        self.answer_split_of(room, t)
+    }
+
+    /// The same for an answer that has `room`.
+    fn answer_split_of(&self, room: f32, t: &Theme) -> (f32, usize) {
         let marks = self.numbered().iter().any(|(_, m)| !m.on_text());
         tokens::answer_split(room, marks, t.ty.read)
     }
@@ -1086,10 +1093,23 @@ impl DeskApp {
         cx: &mut Context<Self>,
     ) -> gpui::Deferred {
         let tall = f32::from(window.viewport_size().height);
+        let (least, most) = tokens::answer_range(tall, t.ty.read);
+        // More room shows more only of what scrolls, and only up to what
+        // the most gives it.
+        let (marks_h, lines) = self.answer_split(window, t);
+        let (marks_most, lines_most) = self.answer_split_of(most, t);
+        let is_more_of_marks =
+            marks_most - marks_h >= 1. && self.marks_scroll.max_offset().y >= px(1.);
+        let is_more_of_words = lines_most > lines && self.words.read(cx).has_more();
+        let drawn = self.answer_seen.get();
+        let most = match is_more_of_marks || is_more_of_words {
+            true => most,
+            false => drawn,
+        };
         let sizing = Sizing {
-            drawn: self.answer_seen.get(),
+            drawn,
             kept: self.config.answer_h,
-            range: tokens::answer_range(tall, t.ty.read),
+            range: (least, most),
         };
         let keeps = Self::on_sized(cx, |config| &mut config.answer_h);
         let edge = grip::Edge::Top;

@@ -588,6 +588,8 @@ pub struct DeskApp {
     /// How tall his marks and words in the answer were last drawn, where
     /// a drag of its top edge starts.
     pub answer_seen: Rc<Cell<f32>>,
+    /// Where his marks in the answer are scrolled.
+    pub(crate) marks_scroll: gpui::ScrollHandle,
     /// How tall each question's field was last drawn.
     pub(crate) fields_seen: Rc<RefCell<HashMap<usize, f32>>>,
     /// How tall he dragged the fields under a round's questions, for this
@@ -902,6 +904,7 @@ impl DeskApp {
             grading: Default::default(),
             paper_width: Rc::default(),
             answer_seen: Rc::default(),
+            marks_scroll: Default::default(),
             fields_seen: Rc::default(),
             fields_dragged: HashMap::new(),
             pen,

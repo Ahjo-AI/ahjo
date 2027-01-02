@@ -7194,7 +7194,8 @@ fn sends_buttons_stay_in_view_in_the_least_panel(cx: &mut TestAppContext) {
             h.set_size(false, cx, |settings| {
                 settings.panel_width = size::PANEL_MIN;
                 let heights = &mut settings.passing_heights;
-                heights.insert("sessions/send".into(), size::PASSING_LEAST);
+                // Saved under the least, which it is drawn at all the same.
+                heights.insert("sessions/send".into(), 0.);
             });
         })
     });
