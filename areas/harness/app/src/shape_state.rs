@@ -55,6 +55,9 @@ pub struct ShapeView {
     pub saving: bool,
     /// A hook's or a setting's form is.
     pub sending: bool,
+    /// The hooks whose switch is on its way, by file and place: pressed
+    /// again it would reach whatever stands there by then.
+    pub switching: Vec<(String, HookAt)>,
     /// The editor leaves editing at the next draw, after a save.
     pub close_editor: bool,
     /// The skills list shows only those the agent does not see.
@@ -95,10 +98,9 @@ impl ShapeView {
     /// hook is known by its place alone, so another one there is not it: its
     /// form would mix the two.
     pub fn stays_open(&self, shape: &Shape) -> bool {
-        let filled = |h: &Hook| (h.kind.clone(), h.matcher.clone(), h.run.clone(), h.timeout);
         let same = |open: &Hook| {
             let now = |h: &&Hook| h.file == open.file && h.at == open.at;
-            shape.hooks.iter().find(now).map(filled) == Some(filled(open))
+            shape.hooks.iter().find(now).map(said) == Some(said(open))
         };
         // After a failed read there is nothing to tell the open hook by.
         let hook = || !matches!(self.pick, Pick::Hook(..)) || self.hook().is_some_and(same);
@@ -126,6 +128,11 @@ impl ShapeView {
             .iter()
             .find(|s| &s.key == key && &s.file == file)
     }
+}
+
+/// What a hook's form shows of it, beside its event.
+fn said(h: &Hook) -> (&str, Option<&str>, &str, Option<u64>) {
+    (&h.kind, h.matcher.as_deref(), &h.run, h.timeout)
 }
 
 /// About how many tokens a file of `bytes` costs: four bytes a token.
@@ -281,6 +288,29 @@ pub fn by_event<'a>(harness: &str, hooks: &'a [Hook]) -> Vec<(String, Vec<&'a Ho
             (!mine.is_empty()).then_some((e, mine))
         })
         .collect()
+}
+
+/// The hooks just `read`, in the order they are `shown`: one that is
+/// switched moves in its file, or to those kept aside, and its row stays
+/// under the pointer all the same. What is new comes last.
+pub fn in_place(shown: &[Hook], read: Vec<Hook>) -> Vec<Hook> {
+    fn same(a: &Hook, b: &Hook) -> bool {
+        (&a.file, &a.event, &a.at.name) == (&b.file, &b.event, &b.at.name) && said(a) == said(b)
+    }
+    type Rule = fn(&Hook, &Hook) -> bool;
+    // Of two that are alike, the one that is on is told by that. One that
+    // was edited is told by its place.
+    let as_on: Rule = |a, b| same(a, b) && a.on == b.on;
+    let at: Rule = |a, b| a.file == b.file && a.at == b.at;
+    let mut read: Vec<Option<Hook>> = read.into_iter().map(Some).collect();
+    let mut rows: Vec<Option<Hook>> = vec![None; shown.len()];
+    for rule in [as_on, same, at] {
+        for (row, was) in rows.iter_mut().zip(shown).filter(|(row, _)| row.is_none()) {
+            let is_it = |h: &&mut Option<Hook>| h.as_ref().is_some_and(|h| rule(was, h));
+            *row = read.iter_mut().find(is_it).and_then(Option::take);
+        }
+    }
+    rows.into_iter().chain(read).flatten().collect()
 }
 
 /// What happens when, in words: `before a tool runs`.
@@ -617,6 +647,37 @@ mod tests {
             ),
             ["/c", "/a", "/b"]
         );
+    }
+
+    #[test]
+    fn a_hook_keeps_its_row_when_it_moves_in_its_file() {
+        let hook = |run: &str, index: usize, parked: bool| Hook {
+            run: run.into(),
+            on: !parked,
+            at: HookAt {
+                index,
+                parked,
+                ..HookAt::default()
+            },
+            ..Hook::default()
+        };
+        let (on, off) = (
+            |run: &str, index| hook(run, index, false),
+            |run: &str, index| hook(run, index, true),
+        );
+        let shown = [on("a", 0), on("b", 1)];
+        // The first switched off, and on again: it goes last in the file.
+        let after = in_place(&shown, vec![on("b", 0), off("a", 0)]);
+        assert_eq!(after, [off("a", 0), on("b", 0)]);
+        let back = in_place(&after, vec![on("b", 0), on("a", 1)]);
+        assert_eq!(back, [on("a", 1), on("b", 0)]);
+        // Of two alike, the one switched off is the one that stays off.
+        let twins = [off("a", 0), on("a", 1)];
+        let read = in_place(&twins, vec![on("a", 0), off("a", 0)]);
+        assert_eq!(read, [off("a", 0), on("a", 0)]);
+        // One edited keeps its row, one gone leaves, a new one comes last.
+        let read = in_place(&back, vec![on("new", 2), on("b2", 0)]);
+        assert_eq!(read, [on("b2", 0), on("new", 2)]);
     }
 
     #[test]

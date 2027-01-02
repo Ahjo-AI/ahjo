@@ -353,6 +353,7 @@ impl HarnessPage {
         // while it is read.
         if v.dir != dir || v.node != node || other_harness {
             v.shape = None;
+            v.switching.clear();
         }
         if v.dir != dir || v.node != node {
             v.pick = Pick::None;
@@ -400,7 +401,10 @@ impl HarnessPage {
             v.asking = None;
             match answer {
                 Ok(answer) => {
-                    let shape = answer.result;
+                    let mut shape = answer.result;
+                    if let Some(shown) = &v.shape {
+                        shape.hooks = sh::in_place(&shown.hooks, shape.hooks);
+                    }
                     v.dir = shape.dir.clone();
                     // Only a folder that could be read is offered again.
                     sh::remember(&mut page.kept.recent, &shape.dir);
@@ -645,8 +649,17 @@ impl HarnessPage {
         if from_form && std::mem::replace(&mut self.shape.sending, true) {
             return;
         }
+        let mut switched = None;
         let closes = match &change {
-            sh::HookChange::Switch { at, .. } => Pick::Hook(file.clone(), at.clone()),
+            sh::HookChange::Switch { at, on, .. } => {
+                let hook = (file.clone(), at.clone());
+                if self.shape.switching.contains(&hook) {
+                    return;
+                }
+                self.shape.switching.push(hook.clone());
+                switched = Some((hook, *on));
+                Pick::Hook(file.clone(), at.clone())
+            }
             _ => self.shape.pick.clone(),
         };
         let harness = self.shape.harness.clone();
@@ -658,8 +671,22 @@ impl HarnessPage {
             if from_form {
                 page.shape.sending = false;
             }
+            if let Some((hook, _)) = &switched {
+                page.shape.switching.retain(|asked| asked != hook);
+            }
             match answer {
                 Ok(_) => {
+                    if let Some(((file, at), on)) = &switched
+                        && let Some(shape) = &mut page.shape.shape
+                        && let Some(hook) =
+                            (shape.hooks.iter_mut()).find(|h| h.file == *file && h.at == *at)
+                    {
+                        // Now, not once the folder is read again: a press
+                        // before that asks for the other state, and the read
+                        // rows find their places by it where two hooks are
+                        // otherwise alike.
+                        hook.on = *on;
+                    }
                     page.shape.close(&closes);
                     page.shape_load(cx);
                 }

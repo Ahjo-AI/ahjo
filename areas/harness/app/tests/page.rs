@@ -794,6 +794,42 @@ fn a_hooks_switch_changes_its_own_file_alone(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(settings).unwrap();
 }
 
+/// A hook that is switched keeps its row, so a second press in the same place
+/// is its own and not the next hook's (ahjo-s3kcz).
+#[gpui::test]
+fn a_switched_hook_stays_under_the_pointer(cx: &mut TestAppContext) {
+    let running = start();
+    let settings = fresh_dir("ahjo-harness-page-two-presses");
+    let file = running.home.join(".claude/settings.json");
+    let hook = |run: &str| serde_json::json!({"type": "command", "command": run});
+    let hooks = serde_json::json!({"hooks": {"Stop": [
+        {"hooks": [hook("echo one"), hook("echo two")]},
+    ]}});
+    std::fs::write(&file, hooks.to_string()).unwrap();
+    let cx = on_the_project(&running, &settings, cx);
+    let row = |at: &str| format!("shape-hook-~/.claude/settings.json-Stop-{at}");
+    let at = app::held_still(cx, &format!("{}-switch", row("0-0"))).center();
+    let has = |run: &str| std::fs::read_to_string(&file).unwrap().contains(run);
+    // Off, its place in the file is the next one's; on again, it is last.
+    for (off, mine, next) in [(true, "0-0-off", "0-0"), (false, "0-1", "0-0")] {
+        cx.simulate_click(at, Modifiers::none());
+        until(cx, "the folder read again", |cx| {
+            bounds(cx, &row(mine)).is_some() && bounds(cx, &row(next)).is_some()
+        });
+        assert_eq!((has("echo one"), has("echo two")), (!off, true));
+        let switch = bounds(cx, &format!("{}-switch", row(mine))).unwrap();
+        assert!(switch.contains(&at), "its switch is still there");
+    }
+    // Pressed again before the first is answered, it is switched once.
+    let switch = format!("{}-switch", row("0-1"));
+    let press = app::Gesture::Click(&switch);
+    app::in_one_turn(cx, &[press, app::Gesture::Click(&switch)]);
+    until(cx, "it off", |cx| bounds(cx, &row("0-0-off")).is_some());
+    assert!(has("echo two"));
+    assert!(bounds(cx, "status-text").is_none(), "nothing failed");
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
 /// The list beside the detail is dragged wider by its edge, keeps that width,
 /// and takes its first one back with a double press (ahjo-e7re).
 #[gpui::test]
