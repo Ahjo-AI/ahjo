@@ -9,7 +9,7 @@ use ahjo_app_kit::Host;
 use ahjo_app_kit::panel::Kept;
 use ahjo_core::NodeId;
 use ahjo_files_contract::commands::{FileList, ListContent};
-use gpui::{App, AppContext, Context, Entity, SharedString, WeakEntity, Window};
+use gpui::{App, AppContext, Context, Entity, Focusable, SharedString, WeakEntity, Window};
 
 /// A file to open in the panel; merely clicked, unless said otherwise.
 #[derive(Clone, Default)]
@@ -54,10 +54,10 @@ pub(crate) struct PanelTab {
 }
 
 impl FilesPage {
-    /// This is the panel's list, or a tab of another file than `path`: what
+    /// This is the panel's list, or a tab of another file than `key`: what
     /// it opens goes to a tab of its own.
-    pub(super) fn opens_apart(&self, path: &str) -> bool {
-        let is_shown = |o: &super::Opened| o.node == self.tree.node && o.path == path;
+    pub(super) fn opens_apart(&self, key: &Key) -> bool {
+        let is_shown = |o: &super::Opened| o.key() == *key;
         match &self.panel_tab {
             Some(_) => self.opened.as_ref().is_some_and(|o| !is_shown(o)),
             None => self.is_panel,
@@ -74,11 +74,7 @@ impl FilesPage {
         if std::mem::take(&mut self.palette) {
             self.clear_find(cx);
         }
-        let to = ToOpen {
-            node: self.tree.node.clone(),
-            focus: true,
-            ..to
-        };
+        let to = ToOpen { focus: true, ..to };
         window.defer(cx, move |window, cx| {
             let _ = owner.update(cx, |page, cx| page.open_panel_tab(to, window, cx));
         });
@@ -150,7 +146,7 @@ impl FilesPage {
         };
         view.update(cx, |p, cx| {
             p.unasked = to.unasked;
-            p.open_at(to.path, to.line, to.column, window, cx);
+            p.open_at((to.node, to.path), to.line, to.column, window, cx);
             p.unasked = false;
             p.edit_due = to.edit;
             p.watch(window, cx);
@@ -270,7 +266,7 @@ impl FilesPage {
                     p.on_node(node.as_str(), cx);
                     let folder = content.place.clone().filter(|f| !f.is_empty());
                     if let Some(folder) = folder {
-                        p.show_folder(folder, cx);
+                        p.show_folder((node.0.clone(), folder), cx);
                     }
                 }
                 p.refresh_recent(cx);
@@ -437,13 +433,22 @@ impl FilesPage {
 
     /// What waited until this was drawn.
     pub(crate) fn do_what_waited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The list went to another node under a name being given: its field
+        // is gone, and the keyboard goes on in the list.
+        if self.naming.is_none()
+            && (self.name_field.read(cx).is_focused(window)
+                || self.name_edit.focus_handle(cx).is_focused(window))
+        {
+            window.focus(&self.focus, cx);
+        }
         // A file's tab was given a folder: the list shows it, and the tab,
         // which has no file, closes.
         if let Some(folder) = self.folder_due.take() {
             let (host, name) = (self.host.clone(), self.panel_name());
             let has_keys = host.panel_has_keys(&name, window, cx);
+            let node = folder.0.clone();
             let show: InList = Box::new(move |p, _, cx| p.show_folder(folder, cx));
-            self.list_does(show, has_keys, window, cx);
+            self.list_does(node, show, has_keys, window, cx);
             window.defer(cx, move |_, cx| host.close_panel(&name, cx));
         }
         if !self.tree.roots.is_empty()
@@ -465,29 +470,32 @@ impl FilesPage {
     }
 
     /// Shows a folder in the list a file's tab goes with.
-    pub(super) fn show_in_list(&self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.in_list(move |p, _, cx| p.show_folder(folder, cx), window, cx);
+    pub(super) fn show_in_list(&self, folder: Key, window: &mut Window, cx: &mut Context<Self>) {
+        let node = folder.0.clone();
+        self.in_list(node, move |p, _, cx| p.show_folder(folder, cx), window, cx);
     }
 
-    /// Does `act` in the list a file's tab goes with, shown and with the
+    /// Does `act` on `node` in the list a file's tab goes with, shown and with the
     /// keyboard: the panel's, or the page's while that is what shows.
     pub(super) fn in_list(
         &self,
+        node: String,
         act: impl FnOnce(&mut FilesPage, &mut Window, &mut Context<FilesPage>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.list_does(Box::new(act), true, window, cx);
+        self.list_does(node, Box::new(act), true, window, cx);
     }
 
     fn list_does(
         &self,
+        node: String,
         act: InList,
         takes_keys: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (owner, node) = (self.owner.clone(), self.tree.node.clone());
+        let owner = self.owner.clone();
         window.defer(cx, move |window, cx| {
             let Some(owner) = owner.as_ref().and_then(WeakEntity::upgrade) else {
                 return;
@@ -508,7 +516,7 @@ impl FilesPage {
     }
 
     /// The list's: does `act` on `node`, once its roots are known.
-    fn list_act(
+    pub(super) fn list_act(
         &mut self,
         node: &str,
         act: InList,

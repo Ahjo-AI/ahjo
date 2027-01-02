@@ -3,6 +3,7 @@ mod edit;
 mod nav;
 mod panel;
 mod theirs;
+use crate::store::tabs::Key;
 use crate::{
     open::{self, Draft, OnDisk, Opened, Show},
     store::{self, Side, find::Find, paths, tree::Tree},
@@ -163,6 +164,8 @@ pub struct FilesPage {
     pub naming: Option<Naming>,
     /// Where the name being renamed is edited.
     pub naming_in: Option<RenameIn>,
+    /// The node what is named is on: the list may go to another meanwhile.
+    pub(crate) naming_on: String,
     /// A new file's or folder's name.
     pub name_field: Entity<TextField>,
     /// A name renamed where it is shown.
@@ -204,7 +207,10 @@ pub struct FilesPage {
     shown_newest: bool,
     /// The pick, the list's place and the file open when a find began, to
     /// go back to.
-    before_find: Option<(Option<Pick>, gpui::Point<gpui::Pixels>, Option<String>)>,
+    before_find: Option<(Option<Pick>, gpui::Point<gpui::Pixels>, Option<Key>)>,
+    /// The roots of each node, as last answered: also of one the list does
+    /// not show.
+    roots_known: HashMap<String, Vec<ahjo_files_contract::Root>>,
     /// A path to open the tree down to once the roots are known.
     reveal_pending: Option<String>,
     /// Folders asked for and not answered yet.
@@ -238,17 +244,13 @@ pub struct FilesPage {
     side_chosen: Side,
     /// The breadcrumb menu that waits for its folder's listing: the folder,
     /// where the menu stands and which it is.
-    pub(crate) crumb_due: Option<(
-        String,
-        ahjo_app_kit::popup::Spot,
-        ahjo_app_kit::popup::PopupId,
-    )>,
+    pub(crate) crumb_due: Option<(Key, ahjo_app_kit::popup::Spot, ahjo_app_kit::popup::PopupId)>,
     side_before: Side,
     /// Reader: the find lies open over the file.
     pub palette: bool,
     /// A file's tab in the panel was given a folder: the list shows it once
     /// this is drawn.
-    pub(crate) folder_due: Option<String>,
+    pub(crate) folder_due: Option<Key>,
     /// The device of a file's tab came back: it reads again once drawn.
     pub(crate) link_due: bool,
     /// What a file's tab asked of the list on a device whose roots are on
@@ -260,7 +262,7 @@ pub struct FilesPage {
     travelling: bool,
     /// The files open in tabs, and each tab not shown as it was left.
     pub tabs: store::tabs::Tabs,
-    tab_kept: HashMap<store::tabs::Key, nav::TabKept>,
+    tab_kept: HashMap<Key, nav::TabKept>,
     pub tabs_scroll: gpui::ScrollHandle,
     /// The find box has the keyboard or shows what it found: the list
     /// takes the room its lines need. Set as the page is drawn.
@@ -288,9 +290,9 @@ pub struct FilesPage {
     pub(crate) repos: HashMap<String, Vec<ahjo_files_contract::FileState>>,
     no_repo: std::collections::HashSet<String>,
     /// The folders, each on its node, whose repository is being read.
-    status_asked: std::collections::HashSet<store::tabs::Key>,
+    status_asked: std::collections::HashSet<Key>,
     /// Those that changed while they were being read: read again.
-    status_due: std::collections::HashSet<store::tabs::Key>,
+    status_due: std::collections::HashSet<Key>,
     pub states: HashMap<String, char>,
     pub(crate) renames: HashMap<String, Rename>,
     pub holding: std::collections::HashSet<String>,
@@ -307,6 +309,8 @@ pub struct FilesPage {
     /// Review and Reader: a folder shown as a place (its sessions, what
     /// changed in it, its documents) instead of a file.
     pub place: Option<String>,
+    /// The node that folder is on.
+    pub(crate) place_on: String,
     /// What changed under the place, once read.
     pub place_recent: Option<Changes>,
     /// The rendered Markdown's scroll and where each block was laid out,
@@ -568,8 +572,19 @@ impl Page for FilesPage {
         cx: &mut Context<Self>,
     ) {
         if state != Some(LinkState::Open) {
-            if self.tree.node == node.as_str() {
-                self.tree.away = true;
+            self.node_away(node.as_str(), cx);
+            for view in self.other_views() {
+                view.update(cx, |view, cx| view.node_away(node.as_str(), cx));
+            }
+            if state == Some(LinkState::Refused) {
+                // What it is asked it answers all the same.
+                self.node_back(node.as_str(), cx);
+                for view in self.other_views() {
+                    view.update(cx, |view, cx| view.node_back(node.as_str(), cx));
+                }
+            }
+            if matches!(state, Some(LinkState::Lost | LinkState::Refused)) {
+                self.restore_kept(Some(node.as_str()), window, cx);
             }
             if state.is_none() {
                 self.leave_node(node.as_str(), cx);
@@ -589,6 +604,7 @@ impl Page for FilesPage {
             list.update(cx, |list, cx| {
                 list.start(cx);
                 list.refresh_recent(cx);
+                list.node_back(node.as_str(), cx);
             });
         }
         for tab in self.panel_tabs() {
@@ -603,25 +619,11 @@ impl Page for FilesPage {
             self.start(cx);
             self.refresh_recent(cx);
         }
-        let kept: store::Kept = self.host.setting(cx).unwrap_or_default();
-        // The files kept are of the node they were open on.
-        let of = match kept.tree.node.is_empty() {
-            true => self.host.here(cx).map(|n| n.0).unwrap_or_default(),
-            false => kept.tree.node.clone(),
-        };
-        if !self.restored && of == node.as_str() {
-            self.restored = true;
-            self.on_node(node.as_str(), cx);
-            let here = self.tree.node.clone();
-            for tab in &kept.tabs {
-                self.tabs.show((here.clone(), tab.clone()), true, None);
-            }
-            if let Some(file) = kept.file.clone() {
-                self.show_in_tree(&file, cx);
-                self.open_unasked(file, true, window, cx);
-                self.tab_into_view_soon(window, cx);
-            }
+        self.node_back(node.as_str(), cx);
+        if let Some(split) = self.split.clone() {
+            split.update(cx, |split, cx| split.node_back(node.as_str(), cx));
         }
+        self.restore_kept(Some(node.as_str()), window, cx);
     }
     fn answer(&mut self, ask: Ask, _: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         match ask {
@@ -629,9 +631,10 @@ impl Page for FilesPage {
                 if beside {
                     self.open_in_panel(node, path, None, None, window, cx);
                 } else {
-                    self.on_node(node.as_str(), cx);
-                    self.show_in_tree(&path, cx);
-                    self.open(path, window, cx)
+                    self.restore_kept(None, window, cx);
+                    let key = (node.0, path);
+                    self.show_in_tree(&key, cx);
+                    self.open(key, window, cx)
                 }
             }
             // A file revealed at a part of it, its line and maybe column
@@ -649,18 +652,17 @@ impl Page for FilesPage {
                     let node = node.unwrap_or_else(|| NodeId(self.tree.node.clone()));
                     self.open_in_panel(node, id, Some(line), column, window, cx);
                 } else {
-                    if let Some(n) = node {
-                        self.on_node(n.as_str(), cx);
-                    }
-                    self.show_in_tree(&id, cx);
-                    self.open_at(id, Some(line), column, window, cx);
+                    self.restore_kept(None, window, cx);
+                    let key = (node.map_or_else(|| self.tree.node.clone(), |n| n.0), id);
+                    self.show_in_tree(&key, cx);
+                    self.open_at(key, Some(line), column, window, cx);
                 }
             }
             Ask::Reveal { what, id, node, .. } if what == "path" => {
-                if let Some(n) = node {
-                    self.on_node(n.as_str(), cx);
-                }
-                self.reveal(id, window, cx);
+                self.restore_kept(None, window, cx);
+                let node = node.map_or_else(|| self.tree.node.clone(), |n| n.0);
+                self.on_node(&node, cx);
+                self.reveal((node, id), window, cx);
             }
             _ => {}
         }
@@ -668,6 +670,57 @@ impl Page for FilesPage {
 }
 
 impl FilesPage {
+    /// Puts back the tabs and the file open when the app last closed, once:
+    /// when the node they are of (`heard`) first says whether it is there,
+    /// or before the list goes to another node, which would forget them.
+    fn restore_kept(&mut self, heard: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.restored {
+            return;
+        }
+        let kept: store::Kept = self.host.setting(cx).unwrap_or_default();
+        // The files kept are of the node they were open on.
+        let of = match kept.tree.node.is_empty() {
+            // Of the first node, which is waited for.
+            true if heard.is_none_or(|node| {
+                self.host.link(&NodeId(node.into()), cx) != Some(LinkState::Open)
+            }) =>
+            {
+                return;
+            }
+            true => self.host.here(cx).map(|n| n.0).unwrap_or_default(),
+            false => kept.tree.node.clone(),
+        };
+        if heard.is_some_and(|node| node != of) || self.host.link(&NodeId(of.clone()), cx).is_none()
+        {
+            return;
+        }
+        self.restored = true;
+        self.on_node(&of, cx);
+        for tab in &kept.tabs {
+            self.tabs.show((of.clone(), tab.clone()), true, None);
+        }
+        if let Some(file) = kept.file.clone() {
+            let key = (of, file);
+            self.show_in_tree(&key, cx);
+            self.open_unasked(key, true, window, cx);
+            self.tab_into_view_soon(window, cx);
+        }
+    }
+    /// The user chose `node` over the list.
+    pub(crate) fn choose_node(&mut self, node: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_panel {
+            self.restore_kept(None, window, cx);
+        }
+        // The press ends a rename as one anywhere else does: with the name
+        // typed, where it was begun.
+        if matches!(self.naming, Some(Naming::Rename(_))) && self.name_edit.read(cx).is_editing() {
+            let name = self.name_edit.read(cx).text(cx);
+            self.give_name(name.trim(), window, cx);
+        }
+        self.on_node(node, cx);
+        self.keep(cx);
+        cx.notify();
+    }
     pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kept: store::Kept = host.setting(cx).unwrap_or_default();
         let (said, heard) = async_channel::unbounded::<String>();
@@ -847,6 +900,7 @@ impl FilesPage {
             drafts: HashMap::new(),
             naming: None,
             naming_in: None,
+            naming_on: String::new(),
             name_field,
             name_edit: name_edit.clone(),
             name_refused: None,
@@ -866,6 +920,7 @@ impl FilesPage {
             search_inside: false,
             shown_newest: false,
             before_find: None,
+            roots_known: HashMap::new(),
             reveal_pending: None,
             listing: Default::default(),
             is_panel: false,
@@ -929,6 +984,7 @@ impl FilesPage {
             diff_left: Default::default(),
             diff_inline: false,
             place: None,
+            place_on: String::new(),
             place_recent: None,
             md_scroll: gpui::ScrollHandle::new(),
             md_blocks: Default::default(),
@@ -1001,10 +1057,10 @@ impl FilesPage {
             page.tree.open.extend(self.tree.open.iter().cloned());
             page.read_unread(cx);
             if let Some(o) = &self.opened {
-                page.show_in_tree(&o.path, cx);
-                page.open_as(o.path.clone(), false, window, cx);
+                page.show_in_tree(&o.key(), cx);
+                page.open_as(o.key(), false, window, cx);
             } else if let Some(path) = &self.tree.selected {
-                page.show_in_tree(path, cx);
+                page.show_in_tree(&self.here(path), cx);
             }
             if !query.is_empty() {
                 page.search_inside = self.search_inside;
@@ -1064,13 +1120,9 @@ impl FilesPage {
             self.host
                 .panel_has_keys(&t.read(cx).panel_name(), window, cx)
         });
-        let folder = self.session_folder(cx).filter(|(_, f)| {
-            !is_from_file
-                && (self.tree.roots.is_empty() || paths::root_of(&self.tree.roots, f).is_some())
-        });
+        let folder = (self.session_folder(cx)).filter(|f| !is_from_file && self.in_roots(f));
         panel.update(cx, |p, cx| {
-            if let Some((node, folder)) = folder {
-                p.on_node(&node, cx);
+            if let Some(folder) = folder {
                 p.show_folder(folder, cx);
             }
             p.refresh_recent(cx);
@@ -1100,7 +1152,7 @@ impl FilesPage {
     }
 
     /// The node and folder of the session in the focused terminal tile.
-    fn session_folder(&self, cx: &App) -> Option<(String, String)> {
+    fn session_folder(&self, cx: &App) -> Option<Key> {
         let list = self.sessions.as_ref()?.read(cx);
         let focused = list.focused.as_ref()?;
         list.sessions
@@ -1164,13 +1216,40 @@ impl FilesPage {
         })
         .detach();
     }
-    fn node(&self) -> NodeId {
-        NodeId(self.tree.node.clone())
+    /// `path` on the node the list shows: what a row of the list, or a key
+    /// pressed on it, is about. Taken as the action begins: it goes on with
+    /// the two together, wherever the list goes meanwhile.
+    pub fn here(&self, path: impl Into<String>) -> Key {
+        (self.tree.node.clone(), path.into())
+    }
+    /// The roots of `node`, once it has said them.
+    pub(crate) fn roots_of(&self, node: &str) -> Option<&Vec<ahjo_files_contract::Root>> {
+        match self.tree.node == node && !self.tree.roots.is_empty() {
+            true => Some(&self.tree.roots),
+            false => self.roots_known.get(node),
+        }
+    }
+    /// Whether `key` is in the roots of its node, as far as they are known.
+    pub(crate) fn in_roots(&self, key: &Key) -> bool {
+        self.roots_of(&key.0)
+            .is_none_or(|roots| roots.is_empty() || paths::root_of(roots, &key.1).is_some())
     }
     /// Shows `node`'s files from here on.
     pub(crate) fn on_node(&mut self, node: &str, cx: &mut Context<Self>) {
         if self.tree.node != node {
             self.tree.choose_node(node);
+            // Nothing begun on a row goes on over the other node's: not the
+            // name being given, the row picked, nor what waits for a folder.
+            self.drop_naming(cx);
+            self.pick = None;
+            if let Some((pick, ..)) = &mut self.before_find {
+                *pick = None;
+            }
+            self.reveal_pending = None;
+            self.step_due = None;
+            self.crumb_due = None;
+            self.listing.clear();
+            self.recent_asked = false;
             self.recent = None;
             // What git said is by path, and of the node shown before.
             self.repos.clear();
@@ -1178,6 +1257,11 @@ impl FilesPage {
             self.mark_states();
             self.roots(cx);
             self.refresh_recent(cx);
+            // What was found is the other node's: looked for again on this.
+            if self.find.is_some() {
+                let query = self.query.read(cx).text.clone();
+                self.typed(query, cx);
+            }
         }
     }
     pub fn start(&mut self, cx: &mut Context<Self>) {
@@ -1188,7 +1272,10 @@ impl FilesPage {
             self.tree.node = node;
         } else if self.panel_tab.is_none()
             && self.split_of.is_none()
-            && self.host.link(&self.node(), cx).is_none()
+            && self
+                .host
+                .link(&NodeId(self.tree.node.clone()), cx)
+                .is_none()
         {
             // Kept from when the app still followed it.
             self.on_node(&node, cx);
@@ -1197,16 +1284,66 @@ impl FilesPage {
         }
         self.roots(cx);
     }
+    /// The page's: the second group, the panel's list and its files.
+    fn other_views(&self) -> Vec<Entity<FilesPage>> {
+        let beside = self.split.clone().into_iter().chain(self.panel.clone());
+        beside.chain(self.panel_tabs()).collect()
+    }
+    /// `node` does not answer now: what is shown of it stays, as last read.
+    fn node_away(&mut self, node: &str, cx: &mut Context<Self>) {
+        if self.tree.node == node {
+            self.tree.away = true;
+        }
+        cx.notify();
+    }
+    /// `node` answers again: the file open from it is read again there, also
+    /// while the list shows another node.
+    fn node_back(&mut self, node: &str, cx: &mut Context<Self>) {
+        if self.tree.node == node {
+            self.tree.away = false;
+            // What it could not look for while it was away.
+            if self
+                .find
+                .as_ref()
+                .is_some_and(store::find::Find::has_failed)
+            {
+                let query = self.query.read(cx).text.clone();
+                self.typed(query, cx);
+            }
+        }
+        // The folder shown as a place, not read while it was away.
+        if self.place_on == node
+            && matches!(self.place_recent, Some(Err(_)))
+            && let Some(folder) = self.place.take()
+        {
+            self.show_place((node.to_owned(), folder), cx);
+        }
+        let of_it = self.opened.as_ref().filter(|o| {
+            o.node == node
+                && o.saving.is_none()
+                && !matches!(o.show, Show::Reading | Show::Media(_))
+        });
+        if let Some(o) = of_it {
+            let ((node, path), again) = (o.key(), !matches!(o.show, Show::Failed(_)));
+            self.read(node, path, again, cx);
+        }
+        cx.notify();
+    }
+    /// That `node` is offline, while it is.
+    pub(crate) fn offline(&self, node: &str, cx: &App) -> Option<String> {
+        let is_offline = self.host.is_offline(node, cx);
+        is_offline.then(|| format!("{} is offline", self.host.node_name(node, cx)))
+    }
     /// The app follows `node` no more: its files close, but not one with
     /// unsaved changes, and the list goes to a node that is there.
     fn leave_node(&mut self, node: &str, cx: &mut Context<Self>) {
-        let its: Vec<store::tabs::Key> = (self.tabs.open.iter().map(|t| t.key.clone()))
+        let its: Vec<Key> = (self.tabs.open.iter().map(|t| t.key.clone()))
             .filter(|key| key.0 == node && !self.drafts.contains_key(key))
             .collect();
         for key in its {
             self.close_now(key, cx);
         }
-        if self.tree.node == node {
+        if self.place_on == node {
             self.place = None;
             self.place_recent = None;
             self.place_readme = None;
@@ -1220,6 +1357,12 @@ impl FilesPage {
     }
     fn roots(&mut self, cx: &mut Context<Self>) {
         let node = self.tree.node.clone();
+        // Read once it is back; the list says it is away.
+        if self.host.is_offline(&node, cx) {
+            self.tree.away = true;
+            cx.notify();
+            return;
+        }
         self.call(
             NodeId(node.clone()),
             FileList::default(),
@@ -1229,6 +1372,7 @@ impl FilesPage {
                 }
                 match answer.map(|answer| answer.content) {
                     Ok(ListContent::Roots { roots }) => {
+                        p.roots_known.insert(node, roots.clone());
                         p.tree.rooted(roots);
                         if let Some(path) = p.reveal_pending.take() {
                             p.tree.reveal(&path);
@@ -1265,7 +1409,10 @@ impl FilesPage {
         if self.side == Side::Changes && !self.is_panel {
             self.ask_session_status(cx);
         }
-        if self.recent_asked || self.tree.node.is_empty() {
+        if self.recent_asked
+            || self.tree.node.is_empty()
+            || self.host.is_offline(&self.tree.node, cx)
+        {
             return;
         }
         self.recent_asked = true;
@@ -1324,7 +1471,7 @@ impl FilesPage {
     /// Opens the file an Enter pressed before any answer waited for.
     pub(crate) fn open_first_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.find.as_mut().and_then(|f| f.take_first()) {
-            self.open_as(path, true, window, cx);
+            self.open_as(self.here(path), true, window, cx);
             cx.notify();
         }
     }
@@ -1341,18 +1488,18 @@ impl FilesPage {
         if let Some(path) = newest.map(|c| c.path.clone()) {
             self.pick = Some(Pick::Recent(path.clone()));
             // Shown unasked, so a preview the next file takes the place of.
-            self.open_unasked(path, false, window, cx);
+            self.open_unasked(self.here(path), false, window, cx);
             self.shown_newest = true;
             self.keep(cx);
         }
     }
     /// A path asked for from elsewhere: a folder opens in the tree, a file
     /// opens.
-    fn reveal(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn reveal(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         let task = self.host.call(
-            self.node(),
+            NodeId(key.0.clone()),
             FileList {
-                path: Some(path.clone()),
+                path: Some(key.1.clone()),
                 ..FileList::default()
             },
             cx,
@@ -1361,10 +1508,10 @@ impl FilesPage {
             let answer = task.await;
             let _ = this.update_in(cx, |page, window, cx| {
                 match answer {
-                    Ok(_) => page.show_folder(path, cx),
+                    Ok(_) => page.show_folder(key, cx),
                     Err(error) if error.code == ahjo_files_contract::NOT_FOLDER => {
-                        page.show_in_tree(&path, cx);
-                        page.open(path, window, cx);
+                        page.show_in_tree(&key, cx);
+                        page.open(key, window, cx);
                     }
                     Err(error) => page.fail(error.message, cx),
                 }
@@ -1374,7 +1521,8 @@ impl FilesPage {
         .detach();
     }
     /// Opens the tree down to `folder`, opens it and picks it.
-    pub fn show_folder(&mut self, folder: String, cx: &mut Context<Self>) {
+    pub fn show_folder(&mut self, (node, folder): Key, cx: &mut Context<Self>) {
+        self.on_node(&node, cx);
         self.clear_find(cx);
         self.reveal_in_tree(&paths::join(&folder, "x"), cx);
         self.tree.select(&folder);
@@ -1387,21 +1535,22 @@ impl FilesPage {
     }
     /// A breadcrumb's folder: in the list when the side is the folders,
     /// otherwise as a place. Over a file in the panel, in the list there.
-    pub fn show_crumb(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_crumb(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel_tab.is_some() {
-            self.show_in_list(path.to_owned(), window, cx);
+            self.show_in_list(key, window, cx);
         } else if self.side == Side::Folders {
-            self.show_in_tree(path, cx);
+            self.show_in_tree(&key, cx);
         } else {
-            self.show_place(path.to_owned(), cx);
+            self.show_place(key, cx);
         }
     }
-    /// Opens the tree down to `path` and picks its row: what was asked
-    /// for from elsewhere shows where it is.
-    pub fn show_in_tree(&mut self, path: &str, cx: &mut Context<Self>) {
+    /// Opens the tree down to a path on its node and picks its row: what
+    /// was asked for from elsewhere shows where it is.
+    pub fn show_in_tree(&mut self, (node, path): &Key, cx: &mut Context<Self>) {
+        self.on_node(node, cx);
         self.clear_find(cx);
         self.reveal_in_tree(path, cx);
-        self.set_pick(Pick::Node(path.to_owned()), cx);
+        self.set_pick(Pick::Node(path.clone()), cx);
         self.scroll_pending = !self.scroll_to_pick();
     }
     /// Opens the folders down to `path`, now or once the roots are known.
@@ -1507,7 +1656,7 @@ impl FilesPage {
         }
         if self.find.is_none() && self.jump.is_none() {
             let place = self.list_scroll.0.borrow().base_handle.offset();
-            let open = self.opened.as_ref().map(|o| o.path.clone());
+            let open = self.opened.as_ref().map(|o| o.key());
             self.before_find = Some((self.pick.take(), place, open));
         }
         if let Some(jump) = jump {
@@ -1571,8 +1720,10 @@ impl FilesPage {
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
-            let found = task.await.map_err(|error| error.message);
+            let found = task.await;
             let _ = this.update(cx, |p, cx| {
+                let offline = p.offline(&p.tree.node, cx);
+                let found = found.map_err(|error| offline.unwrap_or(error.message));
                 if let Some(find) = p.find.as_mut() {
                     match part {
                         Part::Beside => find.answer_beside(revision, found),
@@ -1626,7 +1777,7 @@ impl FilesPage {
         let first = find.matches().len();
         self.pick = Some(Pick::Hit(first));
         let task = self.host.call(
-            self.node(),
+            NodeId(self.tree.node.clone()),
             FileSearch {
                 path: folder,
                 query,
@@ -1671,10 +1822,11 @@ impl FilesPage {
         };
         self.pick = pick;
         self.list_scroll.0.borrow().base_handle.set_offset(place);
-        if let Some(path) = self.opened.as_ref().map(|o| o.path.clone())
-            && open.as_ref() != Some(&path)
+        if let Some(key) = self.opened.as_ref().map(|o| o.key())
+            && open.as_ref() != Some(&key)
+            && key.0 == self.tree.node
         {
-            self.follow_open(&path);
+            self.follow_open(&key.1);
         }
     }
 
@@ -1742,7 +1894,9 @@ impl FilesPage {
                     self.read_recent_inside(path, cx);
                 }
             }
-            Pick::Recent(path) => self.open_as(path, keep, window, cx),
+            Pick::Recent(path) | Pick::HitFile(path) => {
+                self.open_as(self.here(path), keep, window, cx)
+            }
             Pick::More => {
                 self.recent_more = true;
                 cx.notify();
@@ -1754,15 +1908,18 @@ impl FilesPage {
                     }
                     self.keep(cx);
                 }
-                Some(_) => self.open_as(path, keep, window, cx),
+                Some(_) => self.open_as(self.here(path), keep, window, cx),
                 None => {}
             },
             Pick::Hit(i) => {
                 let hit = self.find.as_ref().and_then(|f| f.matches().get(i).cloned());
-                let is_apart = hit.as_ref().is_some_and(|h| self.opens_apart(&h.path));
+                let node = self.tree.node.clone();
+                let is_apart = (hit.as_ref())
+                    .is_some_and(|h| self.opens_apart(&(node.clone(), h.path.clone())));
                 match (hit, self.find.as_mut()) {
                     (Some(hit), _) if is_apart => {
                         let to = panel::ToOpen {
+                            node,
                             path: hit.path,
                             line: hit.line,
                             keep,
@@ -1770,7 +1927,7 @@ impl FilesPage {
                         };
                         self.open_apart(to, window, cx);
                     }
-                    (Some(hit), _) => self.open_at(hit.path, hit.line, None, window, cx),
+                    (Some(hit), _) => self.open_at((node, hit.path), hit.line, None, window, cx),
                     // Enter before any answer: the first file found opens.
                     (None, Some(find)) if i == 0 && find.widening => find.open_first = true,
                     _ => {}
@@ -1779,10 +1936,9 @@ impl FilesPage {
             Pick::InText => self.find_in_text(cx),
             Pick::Group(folder) => {
                 self.remember(cx);
-                self.show_place(folder, cx)
+                self.show_place(self.here(folder), cx)
             }
             Pick::Go(line) | Pick::Symbol(line) => self.go_to(line, None, window, cx),
-            Pick::HitFile(path) => self.open_as(path, keep, window, cx),
         }
         cx.notify();
     }
@@ -1792,31 +1948,31 @@ impl FilesPage {
     /// was left), else once it is read.
     pub fn open_at(
         &mut self,
-        path: String,
+        key: Key,
         line: Option<usize>,
         column: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.opens_apart(&path) {
+        if self.opens_apart(&key) {
             let to = panel::ToOpen {
-                path,
+                node: key.0,
+                path: key.1,
                 line,
                 column,
                 ..Default::default()
             };
             return self.open_apart(to, window, cx);
         }
-        let key = (self.tree.node.clone(), path.clone());
         // At a line it opens to its source, from its first frame: a page
         // asked for at a line never runs.
         if line.is_some() {
-            self.open_unasked(path, true, window, cx);
+            self.open_unasked(key.clone(), true, window, cx);
             if let Some(opened) = self.opened.as_mut().filter(|o| o.key() == key) {
                 opened.source = true;
             }
         } else {
-            self.open(path, window, cx);
+            self.open(key.clone(), window, cx);
         }
         let shown = self
             .opened
@@ -1836,7 +1992,7 @@ impl FilesPage {
             }
         }
     }
-    pub(crate) fn media_neighbor(&self, forward: bool) -> Option<String> {
+    pub(crate) fn media_neighbor(&self, forward: bool) -> Option<Key> {
         let o = self.opened.as_ref()?;
         if self.place.is_some()
             || o.diff_open
@@ -1856,43 +2012,35 @@ impl FilesPage {
         } else {
             media.rev().skip_while(|e| e.name != o.name).nth(1)
         }?;
-        Some(paths::join(&folder, &neighbor.name))
+        Some((o.node.clone(), paths::join(&folder, &neighbor.name)))
     }
 
     /// Opens a file in a tab of its own, and shows it in the tree. From
     /// the panel it was merely clicked: the next one takes its tab.
-    pub fn open(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_as(path, !self.is_panel, window, cx)
+    pub fn open(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_as(key, !self.is_panel, window, cx)
     }
     /// Opens a file the user did not ask to see as a page now.
-    fn open_unasked(
-        &mut self,
-        path: String,
-        keep: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_unasked(&mut self, key: Key, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.unasked = true;
-        self.open_as(path, keep, window, cx);
+        self.open_as(key, keep, window, cx);
         self.unasked = false;
     }
     /// Opens a file in a tab, kept or (`keep` false) a preview the next
-    /// one previewed replaces; a tab left before comes back as it was.
-    pub fn open_as(
-        &mut self,
-        path: String,
-        keep: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.opens_apart(&path) {
+    /// one previewed replaces; a tab left before comes back as it was. The
+    /// list goes to its node.
+    pub fn open_as(&mut self, key: Key, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opens_apart(&key) {
             let to = panel::ToOpen {
-                path,
+                node: key.0,
+                path: key.1,
                 keep,
                 ..Default::default()
             };
             return self.open_apart(to, window, cx);
         }
+        self.on_node(&key.0, cx);
+        let (node, path) = key.clone();
         if store::kinds::browsable(&path) {
             let folder = paths::parent(&path);
             if !self.tree.listings.contains_key(&folder) && !self.listing.contains(&folder) {
@@ -1904,7 +2052,6 @@ impl FilesPage {
         }
         // Also for a tab that comes back: another node may have been shown.
         self.ask_status(&paths::parent(&path), cx);
-        let key = (self.tree.node.clone(), path.clone());
         let same = self.opened.as_ref().is_some_and(|o| o.key() == key);
         if !same {
             self.remember(cx);
@@ -1943,7 +2090,6 @@ impl FilesPage {
         self.shown_newest = false;
         self.code
             .update(cx, |code, cx| code.edit(false, window, cx));
-        let node = self.tree.node.clone();
         let name = paths::base_name(&path).to_string();
         self.seen.remove(&path);
         self.symbols.clear();
@@ -1990,6 +2136,11 @@ impl FilesPage {
                     // It cannot be said what a question about it waits for.
                     o.see_due = None;
                 }
+                // The node did not answer: what was read of it stays.
+                if s == 0 && again && !matches!(o.show, Show::Failed(_)) {
+                    cx.notify();
+                    return;
+                }
                 let edited = p.drafts.contains_key(&(node.clone(), path.clone()))
                     || p.opened.as_ref().is_some_and(|o| o.editing);
                 if s != 200 {
@@ -2009,14 +2160,15 @@ impl FilesPage {
                     if code_of(&b).as_deref() == Some(ahjo_files_contract::NOT_FILE) {
                         p.opened = None;
                         if p.panel_tab.is_some() {
-                            p.folder_due = Some(path);
+                            p.folder_due = Some((node, path));
                             cx.notify();
                         } else {
-                            p.show_folder(path, cx);
+                            p.show_folder((node, path), cx);
                         }
                         return;
                     }
                     let size = p.tree.row(&path).map(|r| r.size);
+                    let offline = p.offline(&node, cx).filter(|_| s == 0);
                     if let Some(o) = p.opened.as_mut() {
                         // Too large to read here: still the file's own
                         // program, or a download, a press away.
@@ -2028,7 +2180,7 @@ impl FilesPage {
                                 None => "Too large to show here".into(),
                             })
                         } else {
-                            Show::Failed(message(s, &b))
+                            Show::Failed(offline.unwrap_or_else(|| message(s, &b)))
                         };
                     }
                     // A file deleted since the last commit still has what
@@ -2261,8 +2413,8 @@ impl FilesPage {
             && key.modifiers == Default::default()
             && matches!(key.key.as_str(), "left" | "right")
         {
-            if let Some(path) = self.media_neighbor(key.key == "right") {
-                self.open_as(path, false, window, cx);
+            if let Some(next) = self.media_neighbor(key.key == "right") {
+                self.open_as(next, false, window, cx);
             }
             cx.stop_propagation();
             return;
@@ -2421,9 +2573,16 @@ impl FilesPage {
         }
     }
 
-    /// Opens the name field for a new file or folder in `folder`.
-    pub fn start_naming(&mut self, naming: Naming, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tree.writable() {
+    /// Opens the name field for a new file or folder, or a rename, on
+    /// `node`, whose list shows.
+    fn start_naming(
+        &mut self,
+        node: String,
+        naming: Naming,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tree.node != node || !self.tree.writable() {
             return;
         }
         self.end_naming(cx);
@@ -2443,6 +2602,7 @@ impl FilesPage {
             ahjo_app_kit::widgets::field::focus(&self.name_field, window, cx);
         }
         self.naming = Some(naming);
+        self.naming_on = node;
         cx.notify();
     }
     pub fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2451,13 +2611,13 @@ impl FilesPage {
             .filter(|p| self.tree.row(p).is_some_and(|r| r.depth > 0))
         {
             let picked = self.pick.clone().map(RenameIn::Line);
-            self.start_rename_in(path, picked, window, cx);
+            self.start_rename_in(self.here(path), picked, window, cx);
         }
     }
-    /// Renames `path` where `place` shows its name.
+    /// Renames a file or folder where `place` shows its name.
     fn start_rename_in(
         &mut self,
-        path: String,
+        (node, path): Key,
         place: Option<RenameIn>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2468,12 +2628,12 @@ impl FilesPage {
             self.host.close_layer(crate::media::LAYER, cx);
             cx.defer_in(window, move |page, window, cx| {
                 page.naming_in = place;
-                page.start_naming(Naming::Rename(path), window, cx);
+                page.start_naming(node, Naming::Rename(path), window, cx);
             });
             return;
         }
         self.naming_in = place;
-        self.start_naming(Naming::Rename(path), window, cx);
+        self.start_naming(node, Naming::Rename(path), window, cx);
     }
     /// The field the name is typed in.
     fn naming_field(&self, naming: &Naming, cx: &App) -> FocusHandle {
@@ -2486,12 +2646,13 @@ impl FilesPage {
     /// if it was `typing` there and has not gone elsewhere since.
     fn resume_naming(
         &mut self,
+        on: &str,
         naming: &Naming,
         typing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.naming.as_ref() != Some(naming) {
+        if !self.is_naming(on, naming) {
             return;
         }
         if matches!(naming, Naming::Rename(_)) {
@@ -2519,6 +2680,21 @@ impl FilesPage {
                 }
             }
     }
+    /// Whether that is what is being named: a name given goes on by itself,
+    /// and another may have begun since.
+    fn is_naming(&self, node: &str, naming: &Naming) -> bool {
+        self.naming_on == node && self.naming.as_ref() == Some(naming)
+    }
+    /// What was typed for a name is dropped, as Esc drops it. One given
+    /// already is on its way, and goes on.
+    fn drop_naming(&mut self, cx: &mut Context<Self>) {
+        if self.naming.is_some() {
+            self.end_naming(cx);
+            self.name_edit.update(cx, |edit, cx| edit.revert(cx));
+            self.name_field
+                .update(cx, |field, cx| field.set("", false, cx));
+        }
+    }
     /// Nothing is being named, and nothing said of a name refused.
     fn end_naming(&mut self, cx: &mut Context<Self>) {
         self.naming = None;
@@ -2527,18 +2703,15 @@ impl FilesPage {
         }
     }
     /// Says why the name typed for `naming` was refused.
-    fn refuse_name(&mut self, naming: &Naming, why: String, cx: &mut Context<Self>) {
+    fn refuse_name(&mut self, on: &str, naming: &Naming, why: String, cx: &mut Context<Self>) {
         let status = Status::failure(why);
-        if self.naming.as_ref() == Some(naming) {
+        if self.is_naming(on, naming) {
             self.name_refused = Some(status.at);
         }
         self.host.report(status, cx);
     }
     pub fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_naming(cx);
-        self.name_edit.update(cx, |edit, cx| edit.revert(cx));
-        self.name_field
-            .update(cx, |field, cx| field.set("", false, cx));
+        self.drop_naming(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -2572,12 +2745,12 @@ impl FilesPage {
             cx.notify();
             return;
         }
+        let node = self.naming_on.clone();
         if let Some(reason) = paths::bad_name(&name) {
-            self.refuse_name(&naming, reason.into(), cx);
-            self.resume_naming(&naming, typing, window, cx);
+            self.refuse_name(&node, &naming, reason.into(), cx);
+            self.resume_naming(&node, &naming, typing, window, cx);
             return;
         }
-        let node = self.tree.node.clone();
         let folder = match &naming {
             Naming::File(folder) | Naming::Folder(folder) => folder.clone(),
             Naming::Rename(from) => paths::parent(from),
@@ -2620,8 +2793,8 @@ impl FilesPage {
             let answer = task.await;
             let _ = this.update_in(cx, |p, window, cx| {
                 if let Err(error) = answer {
-                    p.refuse_name(&naming, error.message, cx);
-                    p.resume_naming(&naming, typing, window, cx);
+                    p.refuse_name(&node, &naming, error.message, cx);
+                    p.resume_naming(&node, &naming, typing, window, cx);
                     cx.notify();
                     return;
                 }
@@ -2630,9 +2803,16 @@ impl FilesPage {
                     let (at, from, to) = (node.clone(), from.clone(), made.clone());
                     p.tell_others(move |p, cx| p.moved(&at, &from, &to, cx), cx);
                 }
-                p.end_naming(cx);
-                p.name_field
-                    .update(cx, |field, cx| field.set("", false, cx));
+                if p.is_naming(&node, &naming) {
+                    p.end_naming(cx);
+                    p.name_field
+                        .update(cx, |field, cx| field.set("", false, cx));
+                }
+                // The list went to another node meanwhile.
+                if p.tree.node != node {
+                    cx.notify();
+                    return;
+                }
                 p.tree.open.insert(folder.clone());
                 p.list(folder.clone(), cx);
                 p.tree.select(&made);
@@ -2642,16 +2822,18 @@ impl FilesPage {
                 p.keep(cx);
                 // A new file opens, to be written.
                 if file {
+                    let made = (node.clone(), made.clone());
                     if p.opens_apart(&made) {
                         let to = panel::ToOpen {
-                            path: made.clone(),
+                            node: made.0,
+                            path: made.1,
                             keep: true,
                             edit: true,
                             ..Default::default()
                         };
                         p.open_apart(to, window, cx);
                     } else {
-                        p.open(made.clone(), window, cx);
+                        p.open(made, window, cx);
                         p.edit_due = true;
                     }
                 }
@@ -2665,21 +2847,21 @@ impl FilesPage {
     }
     /// The names of the files at or under `path` with edits not saved: a
     /// delete takes the edits along.
-    fn unsaved_inside(&self, path: &str) -> Vec<String> {
+    fn unsaved_inside(&self, (node, path): &Key) -> Vec<String> {
         let mut names: Vec<String> = self
             .drafts
             .keys()
-            .filter(|k| k.0 == self.tree.node && paths::inside(path, &k.1))
+            .filter(|k| k.0 == *node && paths::inside(path, &k.1))
             .map(|k| paths::base_name(&k.1).to_owned())
             .collect();
         names.sort();
         names
     }
-    pub fn delete(&mut self, path: String, cx: &mut Context<Self>) {
-        if !self.tree.writable() {
+    pub fn delete(&mut self, (node, path): Key, cx: &mut Context<Self>) {
+        if let Some(offline) = self.offline(&node, cx) {
+            self.fail(format!("Not deleted: {offline}"), cx);
             return;
         }
-        let node = self.tree.node.clone();
         self.call(
             NodeId(node.clone()),
             FileDelete {
@@ -2693,9 +2875,11 @@ impl FilesPage {
                     p.gone(&node, &path, cx);
                     let (at, gone) = (node.clone(), path.clone());
                     p.tell_others(move |p, cx| p.gone_elsewhere(&at, &gone, cx), cx);
-                    p.list(paths::parent(&path), cx);
-                    p.refresh_status(cx);
-                    p.refresh_recent(cx);
+                    if p.tree.node == node {
+                        p.list(paths::parent(&path), cx);
+                        p.refresh_status(cx);
+                        p.refresh_recent(cx);
+                    }
                 }
                 cx.notify()
             },
@@ -2704,39 +2888,28 @@ impl FilesPage {
     }
     pub(crate) fn pick_uploads(
         &mut self,
-        folder: String,
+        folder: Key,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let node = self.node();
         ahjo_app_kit::widgets::path_picker::pick(
             self.host.clone(),
             "Upload files",
             window,
             cx,
-            move |page, paths, cx| page.queue_uploads(node, folder, &paths, cx),
+            move |page, paths, cx| page.upload_paths(folder, &paths, cx),
         );
     }
     pub(crate) fn upload_paths(
         &mut self,
-        folder: String,
-        paths: &[PathBuf],
-        cx: &mut Context<Self>,
-    ) {
-        let node = self.node();
-        self.queue_uploads(node, folder, paths, cx);
-    }
-    fn queue_uploads(
-        &mut self,
-        node: NodeId,
-        folder: String,
+        (node, folder): Key,
         paths: &[PathBuf],
         cx: &mut Context<Self>,
     ) {
         self.uploads
             .extend(paths.iter().cloned().map(|source| Upload {
                 source,
-                node: node.clone(),
+                node: NodeId(node.clone()),
                 folder: folder.clone(),
             }));
         self.next_upload(cx);
@@ -2864,19 +3037,19 @@ impl FilesPage {
     /// The menu on a row: what can be done with that file or folder.
     pub fn row_menu(
         &mut self,
-        path: String,
+        key: Key,
         folder: bool,
         spot: ahjo_app_kit::popup::Spot,
         from: Option<Pick>,
         cx: &mut Context<Self>,
     ) {
-        let rows = self.menu_rows(path, folder, from.map(RenameIn::Line));
+        let rows = self.menu_rows(key, folder, from.map(RenameIn::Line));
         self.host.menu_on(rows, spot, cx);
     }
 
     /// The viewer's "…": how long lines show, then the file's own menu.
     pub fn file_menu(&self, cx: &mut Context<Self>) -> Vec<MenuRow> {
-        let Some(path) = self.opened.as_ref().map(|o| o.path.clone()) else {
+        let Some(key) = self.opened.as_ref().map(|o| o.key()) else {
             return vec![];
         };
         let me = self.me.clone();
@@ -2895,7 +3068,7 @@ impl FilesPage {
             .key("w"),
             MenuRow::rule(),
         ];
-        rows.extend(self.menu_rows(path, false, Some(RenameIn::Viewer)));
+        rows.extend(self.menu_rows(key, false, Some(RenameIn::Viewer)));
         rows
     }
 
@@ -2908,28 +3081,31 @@ impl FilesPage {
         cx.notify();
     }
 
-    /// A file's or folder's rows; its Rename edits the name `rename_in`.
+    /// The rows of a file or folder; its Rename edits the name `rename_in`.
+    /// What writes is offered only while the list shows its node, which
+    /// says whether it can be written to. Each is done on that node,
+    /// wherever the list is when it is chosen.
     pub(crate) fn menu_rows(
         &self,
-        path: String,
+        key: Key,
         folder: bool,
         rename_in: Option<RenameIn>,
     ) -> Vec<MenuRow> {
         let me = self.me.clone();
-        let node = self.node();
+        let path = key.1.clone();
         let root = self.tree.roots.iter().any(|r| r.path == path);
-        let writable = self.tree.writable();
-        let with = |f: fn(&mut FilesPage, String, &mut Window, &mut Context<FilesPage>)| {
+        let writable = self.tree.writable() && key.0 == self.tree.node;
+        let with = |f: fn(&mut FilesPage, Key, &mut Window, &mut Context<FilesPage>)| {
             let me = me.clone();
-            let path = path.clone();
+            let key = key.clone();
             move |window: &mut Window, cx: &mut App| {
-                let _ = me.update(cx, |p, cx| f(p, path.clone(), window, cx));
+                let _ = me.update(cx, |p, cx| f(p, key.clone(), window, cx));
             }
         };
         let mut rows = vec![
             MenuRow::new(
                 "Send to session",
-                with(|p, path, _, cx| p.send_path(path, cx)),
+                with(|p, key, _, cx| p.send_path(key.1, cx)),
             )
             .key("s"),
             MenuRow::new("Copy path", {
@@ -2937,40 +3113,34 @@ impl FilesPage {
                 move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()))
             })
             .key("cp"),
-            MenuRow::new("Show in tree", {
-                with(|p, path, window, cx| {
+            MenuRow::new(
+                "Show in tree",
+                with(|p, key, window, cx| {
                     if p.panel_tab.is_some() {
-                        p.in_list(move |p, _, cx| p.show_in_tree(&path, cx), window, cx)
-                    } else if p.tree.row(&path).is_some_and(|r| r.folder) {
-                        p.show_folder(path, cx)
+                        let node = key.0.clone();
+                        p.in_list(node, move |p, _, cx| p.show_in_tree(&key, cx), window, cx)
+                    } else if p.tree.node == key.0 && p.tree.row(&key.1).is_some_and(|r| r.folder) {
+                        p.show_folder(key, cx)
                     } else {
-                        p.show_in_tree(&path, cx);
+                        p.show_in_tree(&key, cx);
                     }
-                })
-            })
+                }),
+            )
             .key("t"),
         ];
         if !folder {
             rows.push(
-                MenuRow::new("Download", {
-                    let path = path.clone();
-                    let me = me.clone();
-                    let node = node.clone();
-                    move |_, cx| {
-                        let _ =
-                            me.update(cx, |p, cx| p.download_path(node.clone(), path.clone(), cx));
-                    }
-                })
+                MenuRow::new(
+                    "Download",
+                    with(|p, (node, path), _, cx| p.download_path(NodeId(node), path, cx)),
+                )
                 .key("d"),
             );
             rows.push(
-                MenuRow::new(crate::outside::OPEN_HERE, {
-                    let path = path.clone();
-                    let me = me.clone();
-                    move |_, cx| {
-                        let _ = me.update(cx, |p, cx| p.open_here(node.clone(), path.clone(), cx));
-                    }
-                })
+                MenuRow::new(
+                    crate::outside::OPEN_HERE,
+                    with(|p, (node, path), _, cx| p.open_here(NodeId(node), path, cx)),
+                )
                 .key("o"),
             );
         }
@@ -2980,21 +3150,23 @@ impl FilesPage {
             } else {
                 paths::parent(&path)
             };
-            rows.extend(self.new_rows(here));
+            rows.extend(self.new_menu((key.0.clone(), here)));
             if !root {
                 rows.push(
                     MenuRow::new("Rename", {
-                        let (me, path) = (me.clone(), path.clone());
+                        let (me, key) = (me.clone(), key.clone());
                         move |w, cx| {
-                            let _ = me.update(cx, |p, cx| {
-                                p.start_rename_in(path.clone(), rename_in.clone(), w, cx)
-                            });
+                            let (key, place) = (key.clone(), rename_in.clone());
+                            let node = key.0.clone();
+                            let rename: panel::InList =
+                                Box::new(move |p, w, cx| p.start_rename_in(key, place, w, cx));
+                            let _ = me.update(cx, |p, cx| p.list_act(&node, rename, false, w, cx));
                         }
                     })
                     .key("r"),
                 );
-                let lost = self.unsaved_inside(&path);
-                let mut delete = MenuRow::new("Delete", with(|p, path, _, cx| p.delete(path, cx)))
+                let lost = self.unsaved_inside(&key);
+                let mut delete = MenuRow::new("Delete", with(|p, key, _, cx| p.delete(key, cx)))
                     .danger()
                     .delete_key();
                 if let Some(line) = paths::loses(&lost) {
@@ -3006,30 +3178,35 @@ impl FilesPage {
         rows
     }
 
-    /// What can be made in `folder`: a file, a folder, an upload.
-    fn new_rows(&self, folder: String) -> Vec<MenuRow> {
+    /// What can be made in `folder`: a file, a folder, an upload. It is the
+    /// whole of New, over the list.
+    pub fn new_menu(&self, folder: Key) -> Vec<MenuRow> {
         let me = self.me.clone();
-        let in_folder = |f: fn(&mut FilesPage, String, &mut Window, &mut Context<FilesPage>)| {
+        let in_folder = |f: fn(&mut FilesPage, Key, &mut Window, &mut Context<FilesPage>)| {
             let me = me.clone();
             let folder = folder.clone();
             move |window: &mut Window, cx: &mut App| {
                 let folder = folder.clone();
+                let node = folder.0.clone();
                 let _ = me.update(cx, |p, cx| match p.panel_tab.is_some() {
                     // The list has the name's field, and outlives the tab.
-                    true => p.in_list(move |p, w, cx| f(p, folder, w, cx), window, cx),
-                    false => f(p, folder, window, cx),
+                    true => p.in_list(node, move |p, w, cx| f(p, folder, w, cx), window, cx),
+                    false => {
+                        let make: panel::InList = Box::new(move |p, w, cx| f(p, folder, w, cx));
+                        p.list_act(&node, make, false, window, cx)
+                    }
                 });
             }
         };
         vec![
             MenuRow::new(
                 "New file",
-                in_folder(|p, here, w, cx| p.start_naming(Naming::File(here), w, cx)),
+                in_folder(|p, (on, here), w, cx| p.start_naming(on, Naming::File(here), w, cx)),
             )
             .key("n"),
             MenuRow::new(
                 "New folder",
-                in_folder(|p, here, w, cx| p.start_naming(Naming::Folder(here), w, cx)),
+                in_folder(|p, (on, here), w, cx| p.start_naming(on, Naming::Folder(here), w, cx)),
             )
             .key("f"),
             MenuRow::new(
@@ -3038,11 +3215,6 @@ impl FilesPage {
             )
             .key("u"),
         ]
-    }
-    /// New, over the list: what can be made in the folder picked, and
-    /// nothing done to that folder itself.
-    pub fn new_menu(&self, folder: String) -> Vec<MenuRow> {
-        self.new_rows(folder)
     }
 
     pub(crate) fn download_path(&mut self, node: NodeId, path: String, cx: &mut Context<Self>) {
@@ -3206,11 +3378,11 @@ impl FilesPage {
             return;
         }
         let link = link.split('#').next().unwrap_or_default();
-        if link.is_empty() || self.tree.node != node {
+        if link.is_empty() {
             return;
         }
-        let at = resolve(folder, link);
-        if !self.tree.roots.is_empty() && paths::root_of(&self.tree.roots, &at).is_none() {
+        let at = (node.to_owned(), resolve(folder, link));
+        if !self.in_roots(&at) {
             self.fail("That link is outside the roots.".into(), cx);
             return;
         }
@@ -3325,6 +3497,7 @@ impl FilesPage {
         if let Some(o) = self
             .opened
             .as_ref()
+            .filter(|o| o.node == self.tree.node)
             .filter(|o| !matches!(o.show, Show::Reading | Show::Media(_)) && o.saving.is_none())
         {
             asked.push(o.path.clone());
@@ -3362,7 +3535,11 @@ impl FilesPage {
                         continue;
                     }
                     any = true;
-                    if let Some(o) = p.opened.as_ref().filter(|o| o.path == path) {
+                    if let Some(o) = p
+                        .opened
+                        .as_ref()
+                        .filter(|o| o.key() == (node.clone(), path.clone()))
+                    {
                         // Gone matters only to an edit that would be lost.
                         if time.is_some() || o.editing || p.drafts.contains_key(&o.key()) {
                             let node = o.node.clone();
@@ -3541,19 +3718,22 @@ impl FilesPage {
 
     /// Shows a folder as a place: who works there, what changed in it, its
     /// documents.
-    pub fn show_place(&mut self, folder: String, cx: &mut Context<Self>) {
-        if self.place.as_deref() == Some(folder.as_str()) {
+    pub fn show_place(&mut self, (node, folder): Key, cx: &mut Context<Self>) {
+        if self.place.as_deref() == Some(folder.as_str()) && self.place_on == node {
             return;
         }
         self.place = Some(folder.clone());
+        self.place_on = node.clone();
         self.place_recent = None;
         self.place_readme = None;
         self.palette = false;
         let readme = paths::join(&folder, "README.md");
+        let of = node.clone();
         self.request(
-            Request::get(self.node(), bytes_uri(&readme)),
+            Request::get(NodeId(node.clone()), bytes_uri(&readme)),
             move |p, s, b, cx| {
-                if s == 200 && p.place.as_deref() == Some(paths::parent(&readme).as_str()) {
+                let is_it = p.place.as_deref() == Some(paths::parent(&readme).as_str());
+                if s == 200 && is_it && p.place_on == of {
                     let text = String::from_utf8_lossy(&b);
                     p.place_readme = Some(ahjo_app_kit::widgets::markdown::parse(&text));
                     cx.notify();
@@ -3561,20 +3741,21 @@ impl FilesPage {
             },
             cx,
         );
-        if !self.tree.listings.contains_key(&folder) {
+        if self.tree.node == node && !self.tree.listings.contains_key(&folder) {
             self.list(folder.clone(), cx);
         }
-        let node = self.tree.node.clone();
         self.call(
             NodeId(node.clone()),
             FileListRecent {
                 path: Some(folder.clone()),
             },
             move |p, answer, cx| {
-                if p.tree.node != node || p.place.as_deref() != Some(folder.as_str()) {
+                if p.place_on != node || p.place.as_deref() != Some(folder.as_str()) {
                     return;
                 }
-                p.place_recent = Some(answer.map(|r| r.files).map_err(|error| error.message));
+                let offline = p.offline(&node, cx);
+                let files = answer.map(|r| r.files);
+                p.place_recent = Some(files.map_err(|error| offline.unwrap_or(error.message)));
                 cx.notify();
             },
             cx,
@@ -3582,9 +3763,9 @@ impl FilesPage {
         cx.notify();
     }
 
-    /// The live sessions on this node working where `path` is.
-    pub fn sessions_at(&self, path: &str) -> Vec<&ahjo_terminals_contract::Session> {
-        store::who::working_at(&self.live, &self.tree.node, path)
+    /// The live sessions on its node working where `path` is.
+    pub fn sessions_at(&self, (node, path): &Key) -> Vec<&ahjo_terminals_contract::Session> {
+        store::who::working_at(&self.live, node, path)
     }
 
     /// Peeks at a session over this page.
@@ -3603,10 +3784,10 @@ impl FilesPage {
     }
 
     /// Starts a session in `folder`.
-    pub fn launch_in(&self, folder: &str, cx: &mut Context<Self>) {
+    pub fn launch_in(&self, (node, folder): Key, cx: &mut Context<Self>) {
         let ask = Ask::Launch {
-            node: self.node(),
-            folder: folder.to_owned(),
+            node: NodeId(node),
+            folder,
             issue: None,
         };
         if let Err(e) = self.host.ask(ask, cx) {

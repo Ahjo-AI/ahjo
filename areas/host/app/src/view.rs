@@ -173,6 +173,7 @@ mod tests {
             id: NodeId(format!("{device}-{environment}")),
             device: device.into(),
             environment: environment.into(),
+            trouble: None,
         }
     }
 

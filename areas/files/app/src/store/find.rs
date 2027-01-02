@@ -38,6 +38,12 @@ impl Find {
         }
     }
 
+    /// The node did not look: for names, or inside the files.
+    pub fn has_failed(&self) -> bool {
+        let inside = self.inside.as_ref().and_then(|i| i.found.as_ref());
+        matches!(self.found, Some(Err(_))) || matches!(inside, Some(Err(_)))
+    }
+
     /// An answer for names: dropped when it answers a find no longer asked.
     pub fn answer(&mut self, revision: u64, found: Result<Matches, String>) {
         if self.revision == revision {

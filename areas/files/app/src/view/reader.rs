@@ -108,7 +108,7 @@ pub(super) fn review_lines(p: &FilesPage) -> Vec<Line> {
         }
     }
     for (folder, newest, files) in groups {
-        let open = p.place.as_deref() == Some(folder.as_str()) || p.recent_more;
+        let open = p.shows_place(&folder) || p.recent_more;
         out.push(Line::Group(folder, newest));
         let shown = if open { files.len() } else { PER_GROUP };
         for c in files.iter().take(shown) {
@@ -136,6 +136,11 @@ pub(super) fn review_lines(p: &FilesPage) -> Vec<Line> {
 const CRUMB_ROWS: usize = 40;
 
 impl FilesPage {
+    /// The place shown is `folder` on the node listed.
+    fn shows_place(&self, folder: &str) -> bool {
+        self.place.as_deref() == Some(folder) && self.place_on == self.tree.node
+    }
+
     /// A group's line in Review: the folder, who works there, its newest
     /// change.
     pub(super) fn group_row(
@@ -147,8 +152,8 @@ impl FilesPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = paths::shown(&self.tree.roots, &folder);
-        let here = self.place.as_deref() == Some(folder.as_str());
-        let working = self.sessions_at(&folder);
+        let here = self.shows_place(&folder);
+        let working = self.sessions_at(&self.here(&folder));
         let who = match working.as_slice() {
             [] => None,
             [one] => Some(one.name.clone()),
@@ -208,19 +213,23 @@ impl FilesPage {
             ))
             .on_popup(
                 MouseButton::Right,
-                self.menu_at(Pick::Group(path.clone()), path.clone(), true, cx),
+                self.menu_at(Pick::Group(path.clone()), self.here(&path), true, cx),
             )
-            .on_click(cx.listener(move |p, _, w, cx| {
-                p.set_pick(Pick::Group(path.clone()), cx);
-                p.activate(w, cx);
-            }))
+            .on_click(self.on_row(
+                move |p, _, w, cx| {
+                    p.set_pick(Pick::Group(path.clone()), cx);
+                    p.activate(w, cx);
+                },
+                cx,
+            ))
             .into_any_element()
     }
 
     /// The path over the file (or place) as steps: each opens its folder's
     /// menu. A long path keeps its root and its nearest folders.
-    pub(super) fn crumbs(&self, folder: &str, t: &Theme) -> Div {
-        let trail = match paths::root_of(&self.tree.roots, folder) {
+    pub(super) fn crumbs(&self, (node, folder): &Key, t: &Theme) -> Div {
+        let roots = self.roots_of(node).map_or(&[][..], |roots| roots);
+        let trail = match paths::root_of(roots, folder) {
             Some(root) => paths::crumbs(root, folder),
             None => vec![paths::Crumb {
                 name: folder.to_owned(),
@@ -253,8 +262,8 @@ impl FilesPage {
             }
             last = i;
             let crumb = &trail[i];
-            let path = crumb.path.clone();
-            let of = path.clone();
+            let key = (node.clone(), crumb.path.clone());
+            let of = key.clone();
             row = row.child(
                 div()
                     .id(SharedString::from(format!("crumb-{}", crumb.path)))
@@ -276,7 +285,7 @@ impl FilesPage {
                         let me = self.me.clone();
                         move |spot, _, cx| {
                             cx.stop_propagation();
-                            let _ = me.update(cx, |p, cx| p.open_crumb(path.clone(), spot, cx));
+                            let _ = me.update(cx, |p, cx| p.open_crumb(key.clone(), spot, cx));
                         }
                     })
                     .on_popup(MouseButton::Right, self.path_menu(of, true)),
@@ -290,21 +299,22 @@ impl FilesPage {
     /// names, Copy path among it.
     pub(super) fn path_menu(
         &self,
-        path: String,
+        key: Key,
         folder: bool,
     ) -> impl Fn(Spot, &mut gpui::Window, &mut gpui::App) + 'static {
         let me = self.me.clone();
         move |spot, _, cx| {
             cx.stop_propagation();
-            let _ = me.update(cx, |p, cx| p.row_menu(path.clone(), folder, spot, None, cx));
+            let _ = me.update(cx, |p, cx| p.row_menu(key.clone(), folder, spot, None, cx));
         }
     }
 
     /// Opens a step's menu; a folder not read yet is asked for, and the
     /// menu fills when it answers.
-    fn open_crumb(&mut self, folder: String, spot: Spot, cx: &mut Context<Self>) {
+    fn open_crumb(&mut self, folder: Key, spot: Spot, cx: &mut Context<Self>) {
         self.crumb_due = None;
-        if self.tree.listings.contains_key(&folder) {
+        self.on_node(&folder.0, cx);
+        if self.tree.listings.contains_key(&folder.1) {
             self.host.menu_on(self.crumb_menu(folder, None), spot, cx);
             return;
         }
@@ -314,19 +324,21 @@ impl FilesPage {
             .host
             .popup(menu, cx)
             .map(|id| (folder.clone(), spot, id));
-        self.list(folder, cx);
+        self.list(folder.1, cx);
     }
 
     /// `folder` answered: its menu, if it still stands, says what is in it
     /// or why it could not be read.
     pub(crate) fn crumb_listed(&mut self, folder: &str, cx: &mut Context<Self>) {
-        let Some((folder, spot, id)) = self.crumb_due.take_if(|due| due.0 == folder) else {
+        let Some((folder, spot, id)) =
+            (self.crumb_due).take_if(|due| due.0.1 == folder && due.0.0 == self.tree.node)
+        else {
             return;
         };
         if !self.host.is_popup_top(id, cx) {
             return;
         }
-        let why = self.tree.failed.get(&folder).cloned();
+        let why = self.tree.failed.get(&folder.1).cloned();
         let rows = self.crumb_menu(
             folder,
             Some(why.unwrap_or_else(|| "It could not be read".into())),
@@ -339,12 +351,12 @@ impl FilesPage {
     /// where it has no listing.
     fn crumb_menu(
         &self,
-        folder: String,
+        (node, folder): Key,
         unread: Option<String>,
     ) -> Vec<ahjo_app_kit::menu::MenuRow> {
         use ahjo_app_kit::menu::MenuRow;
         let me = self.me.clone();
-        let here = folder.clone();
+        let here = (node.clone(), folder.clone());
         let tree = self.side == Side::Folders;
         let mut rows = vec![
             MenuRow::new(
@@ -354,7 +366,7 @@ impl FilesPage {
                     "Show this folder"
                 },
                 move |w, cx| {
-                    let _ = me.update(cx, |p, cx| p.show_crumb(&here, w, cx));
+                    let _ = me.update(cx, |p, cx| p.show_crumb(here.clone(), w, cx));
                 },
             ),
             MenuRow::rule(),
@@ -368,7 +380,7 @@ impl FilesPage {
                 }
                 let more = shown.len().saturating_sub(CRUMB_ROWS);
                 for e in shown.into_iter().take(CRUMB_ROWS) {
-                    let path = paths::join(&folder, &e.name);
+                    let key = (node.clone(), paths::join(&folder, &e.name));
                     let me = self.me.clone();
                     let is_folder = e.folder;
                     let label = if is_folder {
@@ -377,14 +389,15 @@ impl FilesPage {
                         e.name.clone()
                     };
                     rows.push(MenuRow::new(label, move |w, cx| {
+                        let key = key.clone();
                         let _ = me.update(cx, |p, cx| {
                             if !is_folder {
-                                p.open(path.clone(), w, cx);
+                                p.open(key, w, cx);
                             } else if p.side == Side::Folders && p.panel_tab.is_none() {
                                 // Open it, so the list shows what is in it.
-                                p.show_folder(path.clone(), cx);
+                                p.show_folder(key, cx);
                             } else {
-                                p.show_crumb(&path, w, cx);
+                                p.show_crumb(key, w, cx);
                             }
                         });
                     }));
@@ -404,7 +417,9 @@ impl FilesPage {
         if o.editing {
             return None;
         }
-        if let Some((prefix, other)) = self.rename_detail(&o.path) {
+        let rename = self.rename_detail(&o.path);
+        // What git said is of the node listed.
+        if let Some((prefix, other)) = rename.filter(|_| o.node == self.tree.node) {
             let words = format!("{prefix}{other}");
             let selector = format!("files-{words}");
             return Some(
@@ -428,7 +443,7 @@ impl FilesPage {
         if matches!(o.show, Show::Gone) {
             return Some(said("Deleted, not committed", "files-gone-file"));
         }
-        if self.states.get(&o.path) == Some(&'C') {
+        if o.node == self.tree.node && self.states.get(&o.path) == Some(&'C') {
             return Some(said("Merge conflict", "files-conflict-file"));
         }
         if c.new_file {
@@ -471,11 +486,11 @@ impl FilesPage {
     /// away.
     pub(super) fn provenance(
         &self,
-        path: &str,
+        key: &Key,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let working = self.sessions_at(path);
+        let working = self.sessions_at(key);
         let first = (*working.first()?).clone();
         let more = working.len() - 1;
         let tip = format!(
@@ -848,6 +863,7 @@ impl FilesPage {
         let Some(folder) = self.place.clone() else {
             return div();
         };
+        let key = (self.place_on.clone(), folder.clone());
         let name = paths::base_name(&folder).to_owned();
         let parent = paths::parent(&folder);
         let head = pane::head(t)
@@ -864,10 +880,10 @@ impl FilesPage {
                     .items_center()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .on_popup(MouseButton::Right, self.path_menu(folder.clone(), true))
+                    .on_popup(MouseButton::Right, self.path_menu(key.clone(), true))
                     .child(measure(self.name_room.clone()))
                     .when(!parent.is_empty() && parent != folder, |d| {
-                        d.child(self.crumbs(&parent, t))
+                        d.child(self.crumbs(&(key.0.clone(), parent.clone()), t))
                     })
                     .child(
                         div()
@@ -877,11 +893,11 @@ impl FilesPage {
                     ),
             )
             .child({
-                let here = folder.clone();
+                let here = key.clone();
                 pane::act(t, "place-launch", "New session here")
                     .debug_selector(|| "place-launch".into())
                     .tooltip(kit::tip(format!("Start a session in {folder}")))
-                    .on_click(cx.listener(move |p, _, _, cx| p.launch_in(&here, cx)))
+                    .on_click(cx.listener(move |p, _, _, cx| p.launch_in(here.clone(), cx)))
             });
         let section = |title: &str| {
             div()
@@ -899,7 +915,7 @@ impl FilesPage {
             .flex_col();
 
         // Who works here.
-        let working = self.sessions_at(&folder);
+        let working = self.sessions_at(&key);
         body = body.child(section(if working.is_empty() {
             "No session works here"
         } else {
@@ -943,7 +959,7 @@ impl FilesPage {
             }
             Some(Ok(files)) => {
                 for c in files.iter().take(PLACE_RECENT) {
-                    let path = c.path.clone();
+                    let file = (key.0.clone(), c.path.clone());
                     let inner = paths::relative(&folder, &c.path).to_owned();
                     body = body.child(
                         pane::row(
@@ -958,17 +974,16 @@ impl FilesPage {
                         })
                         .child(pane::cell(inner))
                         .child(pane::meta(t, format::ago(c.modified), None))
-                        .on_click(cx.listener(move |p, _, w, cx| p.open(path.clone(), w, cx))),
+                        .on_click(cx.listener(move |p, _, w, cx| p.open(file.clone(), w, cx))),
                     );
                 }
             }
         }
 
         // Its documents.
-        let docs: Vec<String> = self
-            .tree
-            .listings
-            .get(&folder)
+        let listing = self.tree.listings.get(&folder);
+        let docs: Vec<String> = listing
+            .filter(|_| self.tree.node == key.0)
             .map(|entries| {
                 KEY_DOCS
                     .iter()
@@ -984,10 +999,10 @@ impl FilesPage {
                     .flex_wrap()
                     .gap(px(size::HEAD_GAP))
                     .children(docs.into_iter().map(|d| {
-                        let path = paths::join(&folder, &d);
+                        let file = (key.0.clone(), paths::join(&folder, &d));
                         pane::act(t, SharedString::from(format!("place-doc-{d}")), d.clone())
                             .debug_selector(move || format!("place-doc-{d}"))
-                            .on_click(cx.listener(move |p, _, w, cx| p.open(path.clone(), w, cx)))
+                            .on_click(cx.listener(move |p, _, w, cx| p.open(file.clone(), w, cx)))
                     })),
             );
         }

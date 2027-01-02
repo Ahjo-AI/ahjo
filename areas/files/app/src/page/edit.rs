@@ -184,6 +184,15 @@ impl FilesPage {
         } else {
             return;
         };
+        // What is asked about the edit stays asked: nothing was saved.
+        if let Some(offline) = self.offline(&key.0, cx) {
+            let name = paths::base_name(&key.1);
+            self.fail(
+                format!("{name} was not saved: {offline}. Your edit is kept here."),
+                cx,
+            );
+            return;
+        }
         let Some(opened) = self.file_mut(key).filter(|o| o.saving.is_none()) else {
             return;
         };

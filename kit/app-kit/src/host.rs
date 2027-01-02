@@ -41,6 +41,29 @@ pub struct Node {
     pub name: String,
     pub device: String,
     pub environment: String,
+    /// What keeps it from being linked: only [`Host::followed`] lists such
+    /// a node.
+    pub trouble: Option<Trouble>,
+}
+
+/// Why a node followed is not linked now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// It stopped answering.
+    Offline,
+    /// It answers, but this app and it cannot link (another version, say):
+    /// what is asked of it alone may still be done.
+    Refused,
+}
+
+impl Trouble {
+    /// What is said of it beside the node's name.
+    pub fn word(self) -> &'static str {
+        match self {
+            Trouble::Offline => "offline",
+            Trouble::Refused => "refused",
+        }
+    }
 }
 
 /// What the window shows and runs, as a report names it.
@@ -277,6 +300,20 @@ impl Host {
     /// The nodes that answer now, in the settings' order.
     pub fn nodes(&self, cx: &App) -> Vec<Node> {
         self.read(cx, Hub::live_nodes).unwrap_or_default()
+    }
+
+    /// Every node the app follows, in the settings' order, also one that is
+    /// away or still being dialled; not one the user hid, nor an address no
+    /// node has answered at yet.
+    pub fn followed(&self, cx: &App) -> Vec<Node> {
+        self.read(cx, Hub::followed).unwrap_or_default()
+    }
+
+    /// Whether `node` is followed and stopped answering. One that was
+    /// refused is not offline: it may still do what it is asked.
+    pub fn is_offline(&self, node: &str, cx: &App) -> bool {
+        self.read(cx, |h| h.fleet.get(node).is_some_and(|c| c.is_offline()))
+            .unwrap_or(false)
     }
 
     /// The node a page starts on, or makes something on, until the user

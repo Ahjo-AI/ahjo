@@ -1364,7 +1364,7 @@ fn an_edit_outlives_its_file_and_saves_it_back(cx: &mut TestAppContext) {
     assert_eq!(text(cx), "mine");
     let open = |cx: &mut VisualTestContext, name: &str| {
         let path = root.join(name).to_string_lossy().into_owned();
-        page.update_in(cx, |p, w, cx| p.open(path, w, cx));
+        page.update_in(cx, |p, w, cx| p.open(p.here(path), w, cx));
     };
     open(cx, "other.txt");
     until(cx, "the other file", |cx| text(cx) == "other");
@@ -2064,7 +2064,7 @@ fn media_and_other_files_open_in_their_own_program_whole(cx: &mut TestAppContext
 
     let linked = root.canonicalize().unwrap().join("desk/linked.docx");
     let linked = linked.to_str().unwrap().to_owned();
-    page.update_in(cx, |p, w, cx| p.open(linked, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(linked), w, cx));
     until(cx, "the linked file, with its program", |cx| {
         cx.debug_bounds("empty-937 B of binary, not shown here")
             .is_some()
@@ -3058,7 +3058,7 @@ fn a_save_answered_before_its_file_is_read_again_keeps_the_edit(cx: &mut TestApp
             p.save(cx);
             p.opened = None;
             p.code.update(cx, |c, cx| c.set("", cx));
-            p.open(note.1.clone(), w, cx);
+            p.open(p.here(note.1.clone()), w, cx);
         });
     };
     let settled = |cx: &mut VisualTestContext| {
@@ -3211,7 +3211,7 @@ fn a_read_answered_late_does_not_put_the_old_text_back(cx: &mut TestAppContext) 
     late.armed.store(true, SeqCst);
     page.update_in(cx, |p, w, cx| {
         p.opened = None;
-        p.open(note, w, cx);
+        p.open(p.here(note), w, cx);
     });
     late.holds(cx, 1);
     page.update(cx, |p, cx| p.save(cx));
@@ -3467,7 +3467,7 @@ fn a_files_tab_leaves_folders_and_new_files_to_the_list(cx: &mut TestAppContext)
 
     let deep = page.read_with(cx, |p, _| p.panel_tabs()[1].clone());
     let new_file = deep.read_with(cx, |p, _| {
-        let rows = p.new_menu(root.join("inner").to_string_lossy().into_owned());
+        let rows = p.new_menu(p.here(root.join("inner").to_string_lossy()));
         rows.into_iter().next().expect("New file")
     });
     cx.update(|window, cx| new_file.run.clone().unwrap()(window, cx));
@@ -3584,7 +3584,7 @@ fn only_the_file_shown_in_the_panel_follows_the_disk(cx: &mut TestAppContext) {
     for name in &names {
         let key = key_of(&running, &root, name);
         let list = page.read_with(cx, |p, _| p.panel.clone().unwrap());
-        list.update_in(cx, |p, w, cx| p.open_as(key.1, true, w, cx));
+        list.update_in(cx, |p, w, cx| p.open_as(p.here(key.1), true, w, cx));
         cx.run_until_parked();
     }
     assert_eq!(panel_labels(&shell, cx).len(), 31);
@@ -3606,7 +3606,7 @@ fn only_the_file_shown_in_the_panel_follows_the_disk(cx: &mut TestAppContext) {
     assert!(tabs[..29].iter().all(|t| text_of(cx, t) == "before"));
     let first = key_of(&running, &root, "00.txt");
     let list = page.read_with(cx, |p, _| p.panel.clone().unwrap());
-    list.update_in(cx, |p, w, cx| p.open_as(first.1, true, w, cx));
+    list.update_in(cx, |p, w, cx| p.open_as(p.here(first.1), true, w, cx));
     until(cx, "the first, once it shows", |cx| {
         cx.executor().advance_clock(Duration::from_secs(1));
         text_of(cx, &tabs[0]) == "changed on disk"
@@ -3631,7 +3631,7 @@ fn the_panels_open_files_follow_what_the_list_does(cx: &mut TestAppContext) {
     let list = page.read_with(cx, |p, _| p.panel.clone().unwrap());
     for folder in ["a", "b"] {
         let key = key_of(&running, &root, &format!("{folder}/note.txt"));
-        list.update_in(cx, |p, w, cx| p.open_as(key.1, true, w, cx));
+        list.update_in(cx, |p, w, cx| p.open_as(p.here(key.1), true, w, cx));
         cx.run_until_parked();
     }
     until(cx, "told apart", |cx| {
@@ -4107,7 +4107,7 @@ fn the_find_is_a_key_away_after_an_edit_or_a_tab_ends(cx: &mut TestAppContext) {
     };
     let open = |cx: &mut VisualTestContext, name: &str| {
         let path = root.join(name).to_string_lossy().into_owned();
-        page.update_in(cx, |p, w, cx| p.open(path, w, cx));
+        page.update_in(cx, |p, w, cx| p.open(p.here(path), w, cx));
         let name = name.to_owned();
         until(cx, "open", |cx| {
             cx.debug_bounds("files-edit").is_some()
@@ -4159,7 +4159,7 @@ fn a_save_answered_after_switching_files_lands_on_its_tab(cx: &mut TestAppContex
     // Saved and left in one step, so the answer can only come after.
     page.update_in(cx, |p, w, cx| {
         p.save(cx);
-        p.open(other, w, cx);
+        p.open(p.here(other), w, cx);
     });
     until(cx, "first saved", |_| {
         std::fs::read(root.join("note.txt")).ok().as_deref() == Some(b"first")
@@ -5438,7 +5438,7 @@ fn a_staged_rename_has_one_changes_row_and_both_paths_say_where_it_moved(cx: &mu
     });
     assert!(cx.debug_bounds("files-new-file").is_none());
 
-    page.update_in(cx, |p, w, cx| p.open(old, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(old), w, cx));
     until(cx, "the old path names the destination", |cx| {
         cx.debug_bounds("files-Renamed to after.rs").is_some()
             && (cx.debug_bounds("files-diff-inline").is_some()
@@ -5523,7 +5523,7 @@ fn a_breadcrumb_menu_fills_when_its_folder_answers(cx: &mut TestAppContext) {
     tree(cx, "file-row-many");
     let folder = root.join("many").to_string_lossy().into_owned();
     let path = root.join("many/00.txt").to_string_lossy().into_owned();
-    page.update_in(cx, |p, w, cx| p.open(path, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(path), w, cx));
     until(cx, "the breadcrumb", |cx| {
         cx.debug_bounds("file-view-00.txt").is_some() && cx.debug_bounds("crumb-many").is_some()
     });
@@ -5599,7 +5599,7 @@ fn markdown_opened_at_a_line_goes_back_to_its_page(cx: &mut TestAppContext) {
     let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
     tree(cx, "file-row-guide.md");
     let path = root.join("guide.md").to_string_lossy().into_owned();
-    page.update_in(cx, |p, w, cx| p.open_at(path, Some(3), None, w, cx));
+    page.update_in(cx, |p, w, cx| p.open_at(p.here(path), Some(3), None, w, cx));
     let source = |cx: &mut VisualTestContext| {
         page.read_with(cx, |p, _| p.opened.as_ref().is_some_and(|o| o.source))
     };
@@ -5679,7 +5679,7 @@ fn a_find_inside_files_searches_the_open_files_repository(cx: &mut TestAppContex
     let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
     tree(cx, "file-row-top.md");
     let deep = root.join("src/deep/x.rs").to_string_lossy().into_owned();
-    page.update_in(cx, |p, w, cx| p.open(deep, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(deep), w, cx));
     until(cx, "x.rs open", |cx| {
         cx.debug_bounds("file-view-x.rs").is_some()
     });
@@ -5706,7 +5706,7 @@ fn a_find_inside_files_searches_the_open_files_repository(cx: &mut TestAppContex
     // A folder picked in the tree is where the next find looks.
     cx.simulate_keystrokes("escape");
     let folder = root.join("src/deep").to_string_lossy().into_owned();
-    page.update_in(cx, |p, _, cx| p.show_in_tree(&folder, cx));
+    page.update_in(cx, |p, _, cx| p.show_in_tree(&p.here(&folder), cx));
     until(cx, "deep picked", |cx| {
         cx.debug_bounds("picked-deep").is_some()
     });
@@ -5848,7 +5848,9 @@ fn a_web_page_runs_once_and_its_source_is_a_switch_away(cx: &mut TestAppContext)
     let other = root.canonicalize().unwrap().join("other.html");
     let other_path = other.to_str().unwrap().to_string();
     cx.update(|window, cx| {
-        page.update(cx, |p, cx| p.open_at(other_path, Some(2), None, window, cx));
+        page.update(cx, |p, cx| {
+            p.open_at(p.here(other_path), Some(2), None, window, cx)
+        });
         // Its source from the first frame, before the file is read.
         page.read_with(cx, |p, _| {
             let o = p.opened.as_ref().expect("the file opening");
@@ -6160,12 +6162,12 @@ fn every_open_tab_is_reached_by_a_key_however_alike_their_names(cx: &mut TestApp
     };
     for i in 0..6 {
         let p = path(i);
-        page.update_in(cx, |page, w, cx| page.open(p.clone(), w, cx));
+        page.update_in(cx, |page, w, cx| page.open(page.here(p.clone()), w, cx));
         until(cx, "the tab shown", |cx| {
             shown(cx).as_deref() == Some(p.as_str())
         });
     }
-    page.update_in(cx, |page, w, cx| page.open(path(0), w, cx));
+    page.update_in(cx, |page, w, cx| page.open(page.here(path(0)), w, cx));
     until(cx, "the first again", |cx| shown(cx) == Some(path(0)));
     click(cx, "files-open-list");
     until(cx, "the open list", |cx| {
@@ -6271,7 +6273,7 @@ fn a_file_renamed_while_it_is_read_shows_its_text(cx: &mut TestAppContext) {
     let (page, cx) = with_edits(cx, &running, &["other.txt"]);
     let note = root.join("note.txt").to_string_lossy().into_owned();
     late.armed.store(true, SeqCst);
-    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(note), w, cx));
     late.holds(cx, 1);
     menu_on(cx, "file-row-note.txt");
     menu(cx, "Rename");
@@ -6464,7 +6466,7 @@ fn undone_and_left_while_save_both_is_on_its_way_still_asks(cx: &mut TestAppCont
     // On disk is not yet answered: the answer is to come while it is left.
     shows(cx, "toast-Saved note.txt");
     let note = root.join("note.txt").to_string_lossy().into_owned();
-    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(note), w, cx));
     // The text was never taken away, so it does not show the file is read.
     until(cx, "read again", |cx| {
         page.read_with(cx, |p, _| p.opened.as_ref().unwrap().whole())
@@ -6492,10 +6494,10 @@ fn leaving_the_view_leaves_nothing_out_of_date_behind(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-s");
     shows(cx, "keep-theirs-0");
     let path = |name: &str| root.join(name).to_string_lossy().into_owned();
-    page.update_in(cx, |p, w, cx| p.open(path("other.txt"), w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(path("other.txt")), w, cx));
     until(cx, "the other", |cx| text_of(cx, &page) == "other");
     put("one\ntwo\nthree\r\nlater\r\n");
-    page.update_in(cx, |p, w, cx| p.open(path("note.txt"), w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(path("note.txt")), w, cx));
     until(cx, "the edit", |cx| {
         text_of(cx, &page) == format!("my {NOTE}")
     });
@@ -6561,7 +6563,7 @@ fn an_edit_opened_again_after_a_change_still_saves_both(cx: &mut TestAppContext)
     page.update_in(cx, |p, w, cx| {
         p.opened = None;
         p.code.update(cx, |c, cx| c.set("", cx));
-        p.open(path, w, cx);
+        p.open(p.here(path), w, cx);
     });
     until(cx, "the edit", |cx| {
         text_of(cx, &page) == format!("my {NOTE}")
@@ -6694,7 +6696,7 @@ fn a_read_from_before_a_refused_save_leaves_its_question(cx: &mut TestAppContext
     late.armed.store(true, SeqCst);
     page.update_in(cx, |p, w, cx| {
         p.opened = None;
-        p.open(note, w, cx);
+        p.open(p.here(note), w, cx);
     });
     late.holds(cx, 1);
     std::fs::write(root.join("note.txt"), "one\ntwo\ntheirs\n").unwrap();
@@ -6817,7 +6819,7 @@ fn what_git_says_stays_with_its_node(cx: &mut TestAppContext) {
             page.read_with(cx, |p, _| p.states.contains_key(&here.1))
         });
     };
-    page.update_in(cx, |p, w, cx| p.open(here.1.clone(), w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(here.1.clone()), w, cx));
     until(cx, "read", |cx| text_of(cx, &page) == "after\n");
     marked(cx);
     let there = ("elsewhere".to_owned(), here.1.clone());
@@ -6926,7 +6928,7 @@ fn an_edit_is_saved_back_with_the_folder_that_went(cx: &mut TestAppContext) {
     let (page, cx) = with_edits(cx, &running, &[]);
     tree(cx, "file-row-sub");
     let note = folder.join("note.txt").to_string_lossy().into_owned();
-    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(note), w, cx));
     begin_edit(cx, &page, "note.txt");
     std::fs::remove_dir_all(root.join("sub")).unwrap();
     late.armed.store(true, SeqCst);
@@ -6960,7 +6962,7 @@ fn saving_back_with_the_folder_goes_on_with_another_file_shown(cx: &mut TestAppC
     let (page, cx) = with_edits(cx, &running, &[]);
     tree(cx, "file-row-sub");
     let note = folder.join("note.txt").to_string_lossy().into_owned();
-    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(note), w, cx));
     begin_edit(cx, &page, "note.txt");
     std::fs::remove_dir_all(root.join("sub")).unwrap();
     cx.simulate_keystrokes("ctrl-s");
@@ -6996,7 +6998,7 @@ fn an_edit_undone_while_it_is_saved_back_is_still_saved_back(cx: &mut TestAppCon
     let (page, cx) = with_edits(cx, &running, &[]);
     tree(cx, "file-row-sub");
     let note = folder.join("note.txt").to_string_lossy().into_owned();
-    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(note), w, cx));
     begin_edit(cx, &page, "note.txt");
     std::fs::remove_dir_all(root.join("sub")).unwrap();
     cx.simulate_keystrokes("ctrl-s");
@@ -7035,7 +7037,7 @@ fn an_edit_discarded_while_it_is_saved_back_writes_nothing(cx: &mut TestAppConte
     let (page, cx) = with_edits(cx, &running, &[]);
     tree(cx, "file-row-sub");
     let note = folder.join("note.txt").to_string_lossy().into_owned();
-    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    page.update_in(cx, |p, w, cx| p.open(p.here(note), w, cx));
     begin_edit(cx, &page, "note.txt");
     std::fs::remove_dir_all(root.join("sub")).unwrap();
     cx.simulate_keystrokes("ctrl-s");
@@ -7172,4 +7174,750 @@ fn a_file_brought_back_is_told_from_one_still_waiting(cx: &mut TestAppContext) {
     assert_eq!(panel_labels(&shell, cx), ["a/same.txt", waiting]);
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// What a [`Door`] does with what comes to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Open,
+    /// The node is out of reach, its links cut.
+    Shut,
+    /// Taken, and never answered.
+    Hung,
+    /// The node was upgraded past this app: its link is refused, and what it
+    /// is asked over HTTP still done.
+    Newer,
+}
+
+/// The way to a node from the app, which runs on whatever the door does and
+/// answers at the same address once it opens again.
+struct Door {
+    url: String,
+    way: tokio::sync::watch::Sender<Way>,
+    /// What the app asked the node to do, each by its address.
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+    _runtime: tokio::runtime::Runtime,
+}
+impl Door {
+    fn to(node: &str) -> Door {
+        let node = node.trim_start_matches("http://").to_owned();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (way, watched) = tokio::sync::watch::channel(Way::Open);
+        let asked = Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let heard = asked.clone();
+        runtime.spawn(async move {
+            while let Ok((mut from, _)) = listener.accept().await {
+                let (node, mut watched) = (node.clone(), watched.clone());
+                let heard = heard.clone();
+                tokio::spawn(async move {
+                    let way = *watched.borrow_and_update();
+                    let pass = async {
+                        match way {
+                            Way::Shut => return,
+                            Way::Hung => std::future::pending().await,
+                            Way::Open | Way::Newer => {}
+                        }
+                        let Ok(mut to) = tokio::net::TcpStream::connect(node).await else {
+                            return;
+                        };
+                        let ((mut asks, mut answers), (mut node, mut to)) =
+                            (from.split(), to.split());
+                        let said = async {
+                            if way == Way::Open {
+                                let _ = tokio::io::copy(&mut node, &mut answers).await;
+                            } else {
+                                as_newer(&mut node, &mut answers).await;
+                            }
+                        };
+                        tokio::select! {
+                            _ = hears(&mut asks, &mut to, &heard) => {}
+                            _ = said => {}
+                        }
+                    };
+                    tokio::select! {
+                        _ = pass => {}
+                        _ = watched.changed() => {}
+                    }
+                });
+            }
+        });
+        Door {
+            url,
+            way,
+            asked,
+            _runtime: runtime,
+        }
+    }
+    fn set(&self, way: Way) {
+        self.way.send(way).unwrap();
+    }
+    /// Whether the app asked the node for `what`.
+    fn was_asked(&self, what: &str) -> bool {
+        self.asked.lock().unwrap().iter().any(|a| a.contains(what))
+    }
+}
+
+/// Passes on what the app asks, and keeps the address of each thing done.
+async fn hears(
+    app: &mut (impl tokio::io::AsyncRead + Unpin),
+    node: &mut (impl tokio::io::AsyncWrite + Unpin),
+    heard: &std::sync::Mutex<Vec<String>>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = vec![0; 65536];
+    while let Ok(n @ 1..) = app.read(&mut buf).await {
+        let said = String::from_utf8_lossy(&buf[..n]);
+        let done = said.lines().next().filter(|l| l.starts_with('P'));
+        heard.lock().unwrap().extend(done.map(str::to_owned));
+        if node.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Passes on what a node says, its hello naming the next protocol.
+async fn as_newer(
+    node: &mut (impl tokio::io::AsyncRead + Unpin),
+    app: &mut (impl tokio::io::AsyncWrite + Unpin),
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let said = |protocol: u32| format!("\"protocol\":{protocol}").into_bytes();
+    let (own, next) = (said(ahjo_core::PROTOCOL), said(ahjo_core::PROTOCOL + 1));
+    assert_eq!(own.len(), next.len());
+    let mut buf = vec![0; 65536];
+    while let Ok(n @ 1..) = node.read(&mut buf).await {
+        if let Some(at) = buf[..n].windows(own.len()).position(|w| w == own) {
+            buf[at..at + own.len()].copy_from_slice(&next);
+        }
+        if app.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
+fn redial(shell: &gpui::Entity<ahjo_app_shell::Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| s.hub().update(cx, |hub, cx| hub.redial(cx)));
+}
+
+/// The device shown goes offline: the other is a click away and works, and
+/// what was open and typed on the first is saved there, and only there, once
+/// it is back (ahjo-rb77). Whichever of the two it is.
+fn one_of_two_goes_offline(cx: &mut TestAppContext, name: &str, first_goes: bool) {
+    let roots = ["a", "b"].map(|n| ahjo_testkit::fresh_dir(&format!("{name}-{n}")));
+    let nodes = roots.clone().map(start);
+    let doors = [Door::to(&nodes[0].url), Door::to(&nodes[1].url)];
+    for (root, text) in roots.iter().zip(["of a\n", "of b\n"]) {
+        std::fs::write(root.join("note.txt"), text).unwrap();
+    }
+    let (goes, stays) = if first_goes { (0, 1) } else { (1, 0) };
+    let settings = roots[0].join("settings.json");
+    let mut saved = serde_json::json!({"node": doors[0].url, "others": [doors[1].url]});
+    // Without names of their own, two nodes of one device are called by more
+    // than the list has room for: each can be pressed all the same.
+    if !first_goes {
+        for (n, name) in ["desk", "the laptop in the study upstairs"]
+            .into_iter()
+            .enumerate()
+        {
+            saved["nodes"][&nodes[n].id] = serde_json::json!({"name": name, "device": name, "environment": "linux", "address": doors[n].url});
+        }
+    }
+    std::fs::write(&settings, saved.to_string()).unwrap();
+
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], None, Some(settings), w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    let choice = |n: usize| leak(format!("files-node-{}", nodes[n].id));
+    let offline = leak(format!("{}-offline", choice(goes)));
+    let note = |n: usize| key_of(&nodes[n], &roots[n], "note.txt");
+    let on_disk = |n: usize| std::fs::read_to_string(roots[n].join("note.txt")).unwrap();
+
+    until(cx, "both devices", |cx| {
+        cx.debug_bounds(choice(goes)).is_some() && cx.debug_bounds(choice(stays)).is_some()
+    });
+    // Both stand in the list's column, a short name whole beside a long one.
+    let stand = |cx: &mut VisualTestContext| {
+        let list = cx.debug_bounds("files-list").unwrap();
+        let [a, b] = [0, 1].map(|n| cx.debug_bounds(choice(n)).unwrap());
+        assert!(a.right() <= b.left() + gpui::px(1.) && b.right() <= list.right());
+        assert!(first_goes || a.size.width > gpui::px(56.), "{a:?}");
+    };
+    stand(cx);
+    click(cx, choice(goes));
+    until(cx, "its files", |cx| {
+        page.read_with(cx, |p, _| p.tree.row(&note(goes).1).is_some())
+    });
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    begin_edit(cx, &page, "note.txt");
+
+    doors[goes].set(Way::Shut);
+    until(cx, "said to be offline", |cx| {
+        cx.debug_bounds(offline).is_some()
+    });
+    assert!(cx.debug_bounds(choice(stays)).is_some(), "the other one");
+    assert!(cx.debug_bounds("files-kept-here").is_some());
+    assert!(cx.debug_bounds("file-row-note.txt").is_some(), "its list");
+    stand(cx);
+    // Dialled again and not answered, it is as offline as it was.
+    doors[goes].set(Way::Hung);
+    redial(&shell, cx);
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(offline).is_some());
+    assert!(cx.debug_bounds("files-kept-here").is_some());
+    doors[goes].set(Way::Shut);
+    assert_eq!(text_of(cx, &page), "edited");
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "why it is not saved", |cx| {
+        status(&shell, cx).contains("is offline. Your edit is kept here.")
+    });
+    assert!(page.read_with(cx, |p, _| p.drafts.contains_key(&note(goes))));
+
+    // What is being found is looked for on the device chosen.
+    page.update_in(cx, |p, w, cx| {
+        ahjo_app_kit::widgets::field::focus(&p.query, w, cx)
+    });
+    cx.simulate_input("note");
+    click(cx, choice(stays));
+    until(cx, "found on the other", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        page.read_with(cx, |p, _| {
+            let found = p.find.as_ref().map(|f| f.matches());
+            found.is_some_and(|m| m.iter().any(|m| m.path == note(stays).1))
+        })
+    });
+    cx.simulate_keystrokes("enter");
+    until(cx, "the other one's file", |cx| {
+        page.read_with(cx, |p, _| {
+            p.opened.as_ref().is_some_and(|o| o.key() == note(stays))
+        })
+    });
+    begin_edit(cx, &page, "note.txt");
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "saved on the other", |_| on_disk(stays) == "edited");
+
+    // Its tab shows the edit again while it is away, and it stays its own.
+    page.update_in(cx, |p, w, cx| p.show_tab(note(goes), w, cx));
+    cx.run_until_parked();
+    assert_eq!(text_of(cx, &page), "edited");
+    assert!(cx.debug_bounds("files-kept-here").is_some());
+    until(cx, "nothing found of the other's", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let why = shell.read_with(cx, |s, cx| {
+            let host = ahjo_app_kit::Host::new(s.hub());
+            format!("{} is offline", host.node_name(&nodes[goes].id, cx))
+        });
+        cx.debug_bounds(leak(format!("files-note-{why}"))).is_some()
+    });
+    cx.simulate_input(" later");
+    std::fs::write(roots[stays].join("note.txt"), "of the other\n").unwrap();
+
+    doors[goes].set(Way::Open);
+    redial(&shell, cx);
+    until(cx, "it back", |cx| {
+        cx.debug_bounds(offline).is_none() && cx.debug_bounds("files-kept-here").is_none()
+    });
+    assert!(on_disk(goes).starts_with("of "), "nothing saved unasked");
+    until(cx, "found there now", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        page.read_with(cx, |p, _| {
+            let found = p.find.as_ref().map(|f| f.matches());
+            found.is_some_and(|m| m.iter().any(|m| m.path == note(goes).1))
+        })
+    });
+    let typed = text_of(cx, &page);
+    assert!(typed.contains("later"), "{typed}");
+    page.update(cx, |p, cx| p.save(cx));
+    until(cx, "saved where it was opened", |_| on_disk(goes) == typed);
+    assert_eq!(on_disk(stays), "of the other\n");
+
+    // One the user hides is not offered, nor said to be offline.
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |hub, cx| {
+            hub.settings.off.insert(doors[1].url.clone());
+            hub.connect(cx);
+        })
+    });
+    until(cx, "no choice", |cx| {
+        cx.debug_bounds(choice(0)).is_none() && cx.debug_bounds(choice(1)).is_none()
+    });
+    drop(nodes);
+    for root in roots {
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[gpui::test]
+fn the_second_device_goes_offline_and_the_first_is_a_click_away(cx: &mut TestAppContext) {
+    one_of_two_goes_offline(cx, "files-offline-second", false);
+}
+
+#[gpui::test]
+fn the_first_device_goes_offline_and_the_second_is_a_click_away(cx: &mut TestAppContext) {
+    one_of_two_goes_offline(cx, "files-offline-first", true);
+}
+
+/// A file read before its device went offline stays to be read, also left
+/// and come back to; one not read yet says why, and shows once it is back.
+#[gpui::test]
+fn files_of_a_device_gone_offline_stay_as_last_read(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-offline-read");
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        std::fs::write(root.join(name), format!("text of {name}\n")).unwrap();
+    }
+    let running = start(root.clone());
+    let door = Door::to(&running.url);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = door.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    for name in ["one.txt", "two.txt"] {
+        let row = leak(format!("file-row-{name}"));
+        tree(cx, row);
+        // In a tab that stays.
+        let path = key_of(&running, &root, name).1;
+        page.update_in(cx, |p, w, cx| p.open(p.here(path), w, cx));
+        until(cx, "its text", |cx| {
+            text_of(cx, &page) == format!("text of {name}\n")
+        });
+    }
+    door.set(Way::Shut);
+    until(cx, "kept here", |cx| {
+        cx.debug_bounds("files-kept-here").is_some()
+    });
+    page.update_in(cx, |p, w, cx| {
+        p.show_tab(key_of(&running, &root, "one.txt"), w, cx)
+    });
+    // Long enough for the read it asks for to fail.
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(text_of(cx, &page), "text of one.txt\n");
+    assert!(cx.debug_bounds("files-failed").is_none());
+    assert!(cx.debug_bounds("files-kept-here").is_some());
+
+    click(cx, "file-row-three.txt");
+    until(cx, "why it does not show", |cx| {
+        page.read_with(cx, |p, _| {
+            let o = p.opened.as_ref().unwrap();
+            matches!(&o.show, ahjo_files_app::open::Show::Failed(why) if why.ends_with("is offline"))
+        })
+    });
+    door.set(Way::Open);
+    redial(&shell, cx);
+    until(cx, "its text", |cx| {
+        text_of(cx, &page) == "text of three.txt\n"
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The app on two devices, each behind its door; `kept` is what Files keeps
+/// from before.
+fn on_two<'a>(
+    cx: &'a mut TestAppContext,
+    settings: &std::path::Path,
+    nodes: &[Served<()>; 2],
+    doors: &[Door; 2],
+    kept: serde_json::Value,
+) -> (
+    gpui::Entity<ahjo_app_shell::Shell>,
+    gpui::Entity<ahjo_files_app::FilesPage>,
+    &'a mut VisualTestContext,
+) {
+    let mut saved =
+        serde_json::json!({"node": doors[0].url, "others": [doors[1].url], "files": kept});
+    for (n, name) in ["desk", "laptop"].into_iter().enumerate() {
+        saved["nodes"][&nodes[n].id] = serde_json::json!({
+            "name": name, "device": name, "environment": "linux", "address": doors[n].url
+        });
+    }
+    std::fs::write(settings, saved.to_string()).unwrap();
+    let settings = settings.to_owned();
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], None, Some(settings), w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    (shell, page, cx)
+}
+
+/// A device upgraded past the app refuses its link and still takes a save:
+/// it is not offline, and the edit is not held back until the app's own
+/// update loses it (ahjo-rb77).
+#[gpui::test]
+fn a_device_that_refuses_the_link_still_takes_a_save(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-refused");
+    std::fs::write(root.join("note.txt"), "before\n").unwrap();
+    let running = start(root.clone());
+    let other = start(ahjo_testkit::fresh_dir("files-refused-other"));
+    let nodes = [other, running];
+    let doors = [Door::to(&nodes[0].url), Door::to(&nodes[1].url)];
+    let kept = serde_json::json!({});
+    let (shell, page, cx) = on_two(cx, &root.join("settings.json"), &nodes, &doors, kept);
+    let choice = leak(format!("files-node-{}", nodes[1].id));
+    shows(cx, choice);
+    click(cx, choice);
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    begin_edit(cx, &page, "note.txt");
+    doors[1].set(Way::Shut);
+    shows(cx, leak(format!("{choice}-offline")));
+    doors[1].set(Way::Newer);
+    redial(&shell, cx);
+    shows(cx, leak(format!("{choice}-refused")));
+    assert!(
+        cx.debug_bounds(leak(format!("{choice}-offline"))).is_none()
+            && cx.debug_bounds("files-kept-here").is_none()
+    );
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "saved", |_| {
+        std::fs::read_to_string(root.join("note.txt")).unwrap() == "edited"
+    });
+    drop(nodes);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Two devices with a file at the very same path: Back shows the one that
+/// was read, and nothing said or done about a file reaches the other's.
+#[gpui::test]
+fn a_file_is_told_from_the_other_devices_at_the_same_path(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-same-path");
+    std::fs::write(root.join("note.txt"), "text\n").unwrap();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    let nodes = [start(root.clone()), start(root.clone())];
+    let doors = [Door::to(&nodes[0].url), Door::to(&nodes[1].url)];
+    let kept = serde_json::json!({});
+    let (_shell, page, cx) = on_two(cx, &root.join("settings.json"), &nodes, &doors, kept);
+    for n in &nodes {
+        shows(cx, leak(format!("files-node-{}", n.id)));
+    }
+    let [a, b] = [0, 1].map(|n| key_of(&nodes[n], &root, "note.txt"));
+    let reads = |cx: &mut VisualTestContext, key: &(String, String)| {
+        until(cx, "the file", |cx| {
+            page.read_with(cx, |p, _| {
+                let o = p.opened.as_ref().filter(|o| o.key() == *key);
+                o.is_some_and(|o| o.editable()) && p.tree.node == key.0 && p.tree.writable()
+            })
+        });
+    };
+    for key in [&a, &b] {
+        page.update_in(cx, |p, w, cx| p.show_tab(key.clone(), w, cx));
+        reads(cx, key);
+    }
+    page.update_in(cx, |p, w, cx| p.travel(true, w, cx));
+    reads(cx, &a);
+    begin_edit(cx, &page, "note.txt");
+    page.read_with(cx, |p, _| {
+        assert!(p.drafts.contains_key(&a) && !p.drafts.contains_key(&b));
+    });
+
+    // The list goes to the other: what would write there is not offered
+    // for the file read here, and its folder is its own device's.
+    let labels = |cx: &mut VisualTestContext| {
+        page.update(cx, |p, cx| {
+            let rows = p.file_menu(cx);
+            rows.iter().map(|r| r.label.to_string()).collect::<Vec<_>>()
+        })
+    };
+    assert!(labels(cx).contains(&"Delete".into()));
+    click(cx, leak(format!("files-node-{}", b.0)));
+    until(cx, "the other's list", |cx| {
+        page.read_with(cx, |p, _| p.tree.node == b.0 && p.tree.writable())
+    });
+    let offered = labels(cx);
+    assert!(offered.contains(&"Download".into()));
+    assert!(!offered.contains(&"Delete".into()) && !offered.contains(&"Rename".into()));
+    page.update_in(cx, |p, w, cx| p.up(w, cx));
+    page.read_with(cx, |p, _| assert_eq!(p.tree.node, a.0));
+    drop(nodes);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Two devices whose files have the same paths, and the app on both.
+struct Alike {
+    root: std::path::PathBuf,
+    nodes: [Served<()>; 2],
+    doors: [Door; 2],
+}
+impl Alike {
+    fn new(name: &str) -> Alike {
+        let root = ahjo_testkit::fresh_dir(name);
+        for file in ["note.txt", "other.txt"] {
+            std::fs::write(root.join(file), "text\n").unwrap();
+        }
+        let nodes = [start(root.clone()), start(root.clone())];
+        let doors = [Door::to(&nodes[0].url), Door::to(&nodes[1].url)];
+        Alike { root, nodes, doors }
+    }
+    fn open<'a>(
+        &self,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        gpui::Entity<ahjo_app_shell::Shell>,
+        gpui::Entity<ahjo_files_app::FilesPage>,
+        &'a mut VisualTestContext,
+    ) {
+        let settings = self.root.join("settings.json");
+        let opened = on_two(
+            cx,
+            &settings,
+            &self.nodes,
+            &self.doors,
+            serde_json::json!({}),
+        );
+        let (shell, page, cx) = opened;
+        for n in &self.nodes {
+            shows(cx, leak(format!("files-node-{}", n.id)));
+        }
+        (shell, page, cx)
+    }
+    fn note(&self, of: usize) -> (String, String) {
+        key_of(&self.nodes[of], &self.root, "note.txt")
+    }
+    /// The list goes to a device by a press on its name.
+    fn list(
+        &self,
+        of: usize,
+        page: &gpui::Entity<ahjo_files_app::FilesPage>,
+        cx: &mut VisualTestContext,
+    ) {
+        let (node, path) = self.note(of);
+        click(cx, leak(format!("files-node-{node}")));
+        until(cx, "its list", |cx| {
+            page.read_with(cx, |p, _| {
+                p.tree.node == node && p.tree.writable() && p.tree.row(&path).is_some()
+            })
+        });
+    }
+    /// A device's file is read, its list beside it.
+    fn read(
+        &self,
+        of: usize,
+        page: &gpui::Entity<ahjo_files_app::FilesPage>,
+        cx: &mut VisualTestContext,
+    ) {
+        let key = self.note(of);
+        page.update_in(cx, |p, w, cx| p.show_tab(key.clone(), w, cx));
+        until(cx, "its file", |cx| {
+            page.read_with(cx, |p, _| {
+                let o = p.opened.as_ref().filter(|o| o.key() == key);
+                o.is_some_and(|o| o.editable()) && p.tree.writable() && p.tree.row(&key.1).is_some()
+            })
+        });
+    }
+}
+
+/// Chooses a menu's row.
+fn choose(cx: &mut VisualTestContext, rows: Vec<ahjo_app_kit::menu::MenuRow>, label: &str) {
+    let row = rows.into_iter().find(|r| r.label == label);
+    let run = row.and_then(|r| r.run).expect(label);
+    cx.update(|window, cx| run(window, cx));
+    cx.run_until_parked();
+}
+
+/// A new file's name not yet given goes with the list it stood over: nothing
+/// is made on either device by what is typed next.
+#[gpui::test]
+fn a_name_not_yet_given_ends_when_the_list_goes_to_the_other_device(cx: &mut TestAppContext) {
+    let two = Alike::new("files-name-ends");
+    let (_shell, page, cx) = two.open(cx);
+    two.list(0, &page, cx);
+    let folder = two.root.to_string_lossy().into_owned();
+    let rows = page.read_with(cx, |p, _| p.new_menu(p.here(folder)));
+    choose(cx, rows, "New file");
+    assert!(cx.debug_bounds("files-name").is_some());
+    cx.simulate_input("half");
+    two.list(1, &page, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("files-name").is_none());
+    page.read_with(cx, |p, cx| {
+        assert!(p.naming.is_none() && p.name_field.read(cx).text.is_empty())
+    });
+
+    // A menu still open from the first device's list makes it there, in its
+    // list, once that has come.
+    let folder = (two.note(0).0, two.root.to_string_lossy().into_owned());
+    let rows = page.read_with(cx, |p, _| p.new_menu(folder));
+    choose(cx, rows, "New file");
+    shows(cx, "files-name");
+    page.read_with(cx, |p, _| assert_eq!(p.tree.node, two.note(0).0));
+    cx.simulate_input("made.txt");
+    cx.simulate_keystrokes("enter");
+    until(cx, "made", |_| two.root.join("made.txt").exists());
+    assert!(two.doors[0].was_asked("/file_write ") && !two.doors[1].was_asked("/file_write "));
+    drop(two.nodes);
+    std::fs::remove_dir_all(two.root).unwrap();
+}
+
+/// A rename is given by the press that takes the list to the other device,
+/// on its own device; one refused says so and leaves no field there.
+#[gpui::test]
+fn a_press_on_the_other_device_gives_the_rename_on_its_own(cx: &mut TestAppContext) {
+    let two = Alike::new("files-rename-given");
+    let (shell, page, cx) = two.open(cx);
+    for (name, is_taken) in [("other.txt", true), ("new.txt", false)] {
+        two.list(0, &page, cx);
+        click(cx, "file-row-note.txt");
+        page.update_in(cx, |p, w, cx| p.start_rename(w, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(name);
+        if is_taken {
+            cx.simulate_keystrokes("enter");
+            until(cx, "refused", |cx| !status(&shell, cx).is_empty());
+            page.read_with(cx, |p, _| assert!(p.naming.is_some()));
+        }
+        click(cx, leak(format!("files-node-{}", two.nodes[1].id)));
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.tree.node, two.nodes[1].id);
+            assert!(p.naming.is_none());
+        });
+        assert!(cx.debug_bounds("files-name").is_none());
+        if !is_taken {
+            until(cx, "renamed", |_| two.root.join("new.txt").exists());
+        }
+    }
+    assert!(!two.doors[1].was_asked("/file_move "));
+    drop(two.nodes);
+    std::fs::remove_dir_all(two.root).unwrap();
+}
+
+/// What was begun for one device's file is done to that file, with the list
+/// on the other device by then: a menu's rows, a tab's, the folder's page.
+#[gpui::test]
+fn what_is_begun_on_a_device_is_done_there(cx: &mut TestAppContext) {
+    let two = Alike::new("files-done-there");
+    let (_shell, page, cx) = two.open(cx);
+    let [a, b] = [two.note(0), two.note(1)];
+    let listed = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.tree.node.clone());
+
+    two.read(0, &page, cx);
+    two.list(1, &page, cx);
+    let rows = page.update(cx, |p, _| p.tab_menu(a.clone()));
+    choose(cx, rows, "Show in the folders");
+    assert_eq!(listed(cx), a.0);
+
+    // Up shows the file's folder on the first press, and what it lists is
+    // its own device's.
+    two.list(1, &page, cx);
+    page.update_in(cx, |p, w, cx| p.up(w, cx));
+    page.read_with(cx, |p, _| assert_eq!(p.place.as_deref(), two.root.to_str()));
+    two.list(1, &page, cx);
+    shows(cx, "place-recent-note.txt");
+    click(cx, "place-recent-note.txt");
+    page.read_with(cx, |p, _| assert_eq!(p.opened.as_ref().unwrap().key(), a));
+
+    two.read(0, &page, cx);
+    let rows = page.update(cx, |p, cx| p.file_menu(cx));
+    two.list(1, &page, cx);
+    choose(cx, rows, "Delete");
+    until(cx, "deleted", |_| !std::path::Path::new(&a.1).exists());
+    assert!(two.doors[0].was_asked("/file_delete ") && !two.doors[1].was_asked("/file_delete "));
+    assert_eq!(listed(cx), b.0);
+    drop(two.nodes);
+    std::fs::remove_dir_all(two.root).unwrap();
+}
+
+/// Up from a file goes to its folder while its device is offline, and that
+/// is read once it is back; a file that could not be read while it was
+/// offline is read when the device answers, if only to refuse the link.
+#[gpui::test]
+fn a_device_offline_gives_what_it_can_once_it_answers(cx: &mut TestAppContext) {
+    let two = Alike::new("files-up-offline");
+    let (shell, page, cx) = two.open(cx);
+    two.read(0, &page, cx);
+    two.list(1, &page, cx);
+    two.doors[0].set(Way::Shut);
+    shows(cx, leak(format!("files-node-{}-offline", two.nodes[0].id)));
+    page.update_in(cx, |p, w, cx| p.up(w, cx));
+    until(cx, "said to be offline", |cx| {
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.place.as_deref(), two.root.to_str());
+            matches!(&p.place_recent, Some(Err(why)) if why == "desk is offline")
+        })
+    });
+    two.doors[0].set(Way::Open);
+    redial(&shell, cx);
+    shows(cx, "place-recent-note.txt");
+
+    two.doors[0].set(Way::Shut);
+    shows(cx, leak(format!("files-node-{}-offline", two.nodes[0].id)));
+    let other = key_of(&two.nodes[0], &two.root, "other.txt");
+    page.update_in(cx, |p, w, cx| p.open(other, w, cx));
+    until(cx, "not read", |cx| {
+        page.read_with(cx, |p, _| {
+            matches!(
+                p.opened.as_ref().unwrap().show,
+                ahjo_files_app::open::Show::Failed(_)
+            )
+        })
+    });
+    two.doors[0].set(Way::Newer);
+    redial(&shell, cx);
+    until(cx, "read", |cx| text_of(cx, &page) == "text\n");
+    page.read_with(cx, |p, _| assert!(p.tree.writable()));
+    drop(two.nodes);
+    std::fs::remove_dir_all(two.root).unwrap();
+}
+
+/// Started while the device last shown is away, the app has its tabs and
+/// keeps them when the list goes to the other; they read once it is back.
+#[gpui::test]
+fn the_tabs_of_a_device_away_at_the_start_are_kept(cx: &mut TestAppContext) {
+    let roots = ["a", "b"].map(|n| ahjo_testkit::fresh_dir(&format!("files-start-{n}")));
+    for root in &roots {
+        for name in ["note.txt", "other.txt"] {
+            let text = format!("{name} in {}\n", root.display());
+            std::fs::write(root.join(name), text).unwrap();
+        }
+    }
+    let nodes = roots.clone().map(start);
+    let doors = [Door::to(&nodes[0].url), Door::to(&nodes[1].url)];
+    let [note, other] = ["note.txt", "other.txt"].map(|f| key_of(&nodes[1], &roots[1], f));
+    let kept = serde_json::json!({
+        "tree": {"node": note.0, "open": [roots[1]], "selected": note.1},
+        "file": note.1, "tabs": [note.1, other.1],
+    });
+    doors[1].set(Way::Shut);
+    let (shell, page, cx) = on_two(cx, &roots[0].join("settings.json"), &nodes, &doors, kept);
+    let tabs = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| {
+            let tabs = p.tabs.open.iter().map(|t| t.key.clone());
+            tabs.filter(|k| k.0 == note.0).collect::<Vec<_>>()
+        })
+    };
+    let choice = leak(format!("files-node-{}", nodes[0].id));
+    shows(cx, choice);
+    shows(cx, leak(format!("files-node-{}-offline", nodes[1].id)));
+    click(cx, choice);
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    until(cx, "the other's file", |cx| {
+        text_of(cx, &page).contains(roots[0].to_str().unwrap())
+    });
+    assert_eq!(tabs(cx), [note.clone(), other.clone()]);
+    page.update_in(cx, |p, w, cx| p.show_tab(note.clone(), w, cx));
+    doors[1].set(Way::Open);
+    redial(&shell, cx);
+    until(cx, "its own file", |cx| {
+        text_of(cx, &page).contains(roots[1].to_str().unwrap())
+    });
+    assert_eq!(tabs(cx), [note.clone(), other.clone()]);
+    drop(nodes);
+    for root in roots {
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

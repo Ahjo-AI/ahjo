@@ -130,7 +130,7 @@ impl FilesPage {
     }
     /// The picture's or video's menu: Pop out, then the file's own rows.
     fn media_rows(&self) -> Vec<MenuRow> {
-        let Some(path) = self.opened.as_ref().map(|o| o.path.clone()) else {
+        let Some(key) = self.opened.as_ref().map(|o| o.key()) else {
             return vec![];
         };
         let me = self.me.clone();
@@ -147,7 +147,7 @@ impl FilesPage {
             }),
             MenuRow::rule(),
         ];
-        rows.extend(self.menu_rows(path, false, Some(RenameIn::Viewer)));
+        rows.extend(self.menu_rows(key, false, Some(RenameIn::Viewer)));
         rows
     }
     pub(crate) fn video_gesture(&self, message: &str) -> Option<(Action, Point<f32>)> {

@@ -204,11 +204,18 @@ pub fn joined_part(
     text: impl Into<SharedString>,
     chosen: bool,
 ) -> Stateful<Div> {
+    joined_ground(t, id, chosen)
+        .flex_none()
+        .child(text.into())
+        .child(crate::pointer::watch())
+}
+
+/// A [`joined_part`] with nothing in it yet.
+fn joined_ground(t: &Theme, id: impl Into<ElementId>, chosen: bool) -> Stateful<Div> {
     let lit = t.text;
     div()
         .id(id)
         .relative()
-        .flex_none()
         .px(px(JOINED_PAD))
         .flex()
         .items_center()
@@ -222,12 +229,13 @@ pub fn joined_part(
         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
             window.prevent_default()
         })
-        .child(text.into())
-        .child(crate::pointer::watch())
 }
 
 /// Which node a page shows or makes something on: its nodes' names joined in
-/// one row, the `chosen` one filled. None with fewer than two.
+/// one row, the `chosen` one filled, one that is not linked saying why. None
+/// with fewer than two. Where the column is too narrow for the names the
+/// longest shorten first, and say the whole name to the pointer, so that
+/// each node can be told and pressed.
 pub fn node_choice(
     t: &Theme,
     id: &str,
@@ -238,25 +246,111 @@ pub fn node_choice(
     if nodes.len() < 2 {
         return None;
     }
-    let pick = std::rc::Rc::new(pick);
-    let parts = nodes.iter().map(|node| {
-        let selector = format!("{id}-{}", node.id);
-        let (pick, node_id) = (pick.clone(), node.id.clone());
-        joined_part(
-            t,
-            SharedString::from(selector.clone()),
-            node.name.clone(),
-            node.id.as_str() == chosen,
-        )
-        .debug_selector(move || selector)
-        .on_click(move |_, window, cx| pick(&node_id, window, cx))
-    });
-    // As wide as its names, and never past the column it stands in.
-    Some(
-        div()
-            .flex()
-            .child(joined(t).flex_initial().min_w_0().children(parts)),
-    )
+    Some(div().flex().child(NodeChoice {
+        t: t.clone(),
+        id: id.to_owned(),
+        nodes: nodes.to_vec(),
+        chosen: chosen.to_owned(),
+        pick: std::rc::Rc::new(pick),
+    }))
+}
+
+type PickNode = std::rc::Rc<dyn Fn(&ahjo_core::NodeId, &mut Window, &mut App)>;
+
+/// A [`node_choice`], drawn once the width of its letters is known.
+#[derive(IntoElement)]
+struct NodeChoice {
+    t: Theme,
+    id: String,
+    nodes: Vec<crate::host::Node>,
+    chosen: String,
+    pick: PickNode,
+}
+
+impl gpui::RenderOnce for NodeChoice {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let t = &self.t;
+        let text = window.text_system().clone();
+        // As its letters are drawn: one of a wide script takes two's room.
+        let wide = |words: &str, size: f32| {
+            let run = gpui::TextRun {
+                len: words.len(),
+                font: gpui::font(crate::theme::FAMILY),
+                color: t.text,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = text.shape_line(words.to_owned().into(), px(size), &[run], None);
+            f32::from(line.width).ceil()
+        };
+        let mut whole = 0.;
+        let parts: Vec<_> = (self.nodes.iter())
+            .map(|node| {
+                let selector = format!("{}-{}", self.id, node.id);
+                let (pick, node_id) = (self.pick.clone(), node.id.clone());
+                let name_w = wide(&node.name, size::TEXT);
+                let word = node.trouble.map(|trouble| trouble.word());
+                let word_w = word.map_or(0., |word| size::HEAD_GAP + wide(word, size::SMALL));
+                // Its padding and its rule.
+                let part_w = name_w + word_w + 2. * JOINED_PAD + 1.;
+                whole += part_w;
+                let given = std::rc::Rc::new(std::cell::Cell::new(name_w));
+                let (full, room) = (tip(node.name.clone()), given.clone());
+                // Each grows alike from nothing to its own width: a short
+                // name is whole before a long one takes more.
+                joined_ground(
+                    t,
+                    SharedString::from(selector.clone()),
+                    node.id.as_str() == self.chosen,
+                )
+                .flex_grow_1()
+                .flex_basis(px(0.))
+                .min_w(px(word_w + 2. * JOINED_PAD + 1.))
+                .max_w(px(part_w))
+                .gap(px(size::HEAD_GAP))
+                .child(
+                    div()
+                        .relative()
+                        .min_w_0()
+                        .truncate()
+                        .child(node.name.clone())
+                        .child(
+                            gpui::canvas(
+                                move |bounds, _, _| given.set(bounds.size.width.into()),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        ),
+                )
+                .when_some(word, |part, word| {
+                    let said = format!("{selector}-{word}");
+                    part.text_color(t.dim).child(
+                        div()
+                            .flex_none()
+                            .text_size(px(size::SMALL))
+                            .font_weight(FontWeight::NORMAL)
+                            .debug_selector(move || said)
+                            .child(word),
+                    )
+                })
+                .child(crate::pointer::watch())
+                .tooltip(move |window, cx| match room.get() + 1. < name_w {
+                    true => full(window, cx),
+                    false => cx.new(|_| Tip(SharedString::default())).into(),
+                })
+                .debug_selector(move || selector)
+                .on_click(move |_, window, cx| pick(&node_id, window, cx))
+            })
+            .collect();
+        // As wide as its names and its outline, and never past the column.
+        joined(t)
+            .flex_shrink_1()
+            .w(px(whole + 2.))
+            .min_w_0()
+            .children(parts)
+    }
 }
 
 /// How the tab bar draws its tabs: spaced out where the window has room

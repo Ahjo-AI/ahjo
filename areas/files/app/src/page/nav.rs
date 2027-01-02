@@ -23,7 +23,10 @@ pub enum Spot {
         path: String,
         place: Option<Place>,
     },
-    Folder(String),
+    Folder {
+        node: String,
+        path: String,
+    },
 }
 
 /// A tab not shown, as it was left: the file as read, and where the
@@ -77,12 +80,13 @@ impl FilesPage {
     /// Back and Forward go to what was at or under `from` on `node` where
     /// it is now, at `to`.
     pub(super) fn spots_moved(&mut self, node: &str, from: &str, to: &str) {
-        // A folder is shown on the node the list is on.
-        let is_listed = self.tree.node == node;
         for spot in self.back.iter_mut().chain(&mut self.forward) {
             let path = match spot {
-                Spot::File { node: on, path, .. } if on == node => path,
-                Spot::Folder(path) if is_listed => path,
+                Spot::File { node: on, path, .. } | Spot::Folder { node: on, path }
+                    if on == node =>
+                {
+                    path
+                }
                 _ => continue,
             };
             if paths::inside(from, path) {
@@ -94,7 +98,10 @@ impl FilesPage {
     /// Where the reader is now.
     pub(crate) fn spot(&self, cx: &App) -> Option<Spot> {
         if let Some(folder) = &self.place {
-            return Some(Spot::Folder(folder.clone()));
+            return Some(Spot::Folder {
+                node: self.place_on.clone(),
+                path: folder.clone(),
+            });
         }
         let o = self.opened.as_ref()?;
         Some(Spot::File {
@@ -141,22 +148,23 @@ impl FilesPage {
         }
         self.travelling = true;
         match spot {
-            Spot::Folder(folder) => {
-                self.show_in_tree(&folder, cx);
-                self.show_place(folder, cx);
+            Spot::Folder { node, path: folder } => {
+                let key = (node, folder);
+                self.show_in_tree(&key, cx);
+                self.show_place(key, cx);
             }
             Spot::File { node, path, place } => {
-                self.on_node(&node, cx);
+                let key = (node, path);
                 let same =
-                    self.opened.as_ref().is_some_and(|o| o.path == path) && self.place.is_none();
-                self.show_in_tree(&path, cx);
+                    self.opened.as_ref().is_some_and(|o| o.key() == key) && self.place.is_none();
+                self.show_in_tree(&key, cx);
                 if same {
                     if let Some(place) = place {
                         self.shown_code()
                             .update(cx, |c, cx| c.set_place(&place, cx));
                     }
                 } else {
-                    self.open(path, window, cx);
+                    self.open(key, window, cx);
                     if let Some(place) = place {
                         // Restored from its tab, it is shown already.
                         if self
@@ -184,17 +192,19 @@ impl FilesPage {
     /// Up from the file to its folder shown as a place, and from a place to
     /// the folder it is in; Back comes down again.
     pub fn up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let here = match (&self.place, &self.opened) {
-            (Some(folder), _) => folder.clone(),
-            (None, Some(o)) => paths::join(&paths::parent(&o.path), "x"),
+        let (node, here) = match (&self.place, &self.opened) {
+            (Some(folder), _) => (self.place_on.clone(), folder.clone()),
+            (None, Some(o)) => (o.node.clone(), paths::join(&paths::parent(&o.path), "x")),
             (None, None) => match self.picked_path() {
-                Some(p) => p,
+                Some(p) => self.here(p),
                 None => return,
             },
         };
-        let folder = paths::parent(&here);
-        // Not above the roots: they are where Files reaches.
-        if folder.is_empty() || paths::root_of(&self.tree.roots, &folder).is_none() {
+        let folder = (node, paths::parent(&here));
+        // Not above the roots: they are where Files reaches. A file's own
+        // folder is in them, also while its node has not said them.
+        let is_known = self.roots_of(&folder.0).is_some() || self.place.is_none();
+        if folder.1.is_empty() || !is_known || !self.in_roots(&folder) {
             return;
         }
         if self.panel_tab.is_some() {
@@ -322,9 +332,8 @@ impl FilesPage {
 
     /// Shows a tab's file, keeping the tab as it is (kept or a preview).
     pub fn show_tab(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        self.on_node(&key.0, cx);
         let keep = !self.tabs.is_preview(&key);
-        self.open_as(key.1, keep, window, cx);
+        self.open_as(key, keep, window, cx);
     }
 
     /// Closes a tab; one with unsaved changes asks first.
@@ -461,8 +470,7 @@ impl FilesPage {
     /// Opens again the tab closed last.
     pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self.tabs.reopen() {
-            self.on_node(&key.0, cx);
-            self.open_as(key.1, true, window, cx);
+            self.open_as(key, true, window, cx);
         }
     }
 
@@ -557,7 +565,7 @@ impl FilesPage {
             if p.side == Side::Hidden {
                 p.side = p.side_before;
             }
-            p.show_in_tree(&k.1, cx);
+            p.show_in_tree(&k, cx);
         }));
         rows.push(row("Copy path", |_, k, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(k.1))
@@ -581,8 +589,8 @@ impl FilesPage {
         if self.side != Side::Folders {
             self.set_side(Side::Folders, window, cx);
         }
-        if let Some(path) = self.opened.as_ref().map(|o| o.path.clone()) {
-            self.show_in_tree(&path, cx);
+        if let Some(key) = self.opened.as_ref().map(|o| o.key()) {
+            self.show_in_tree(&key, cx);
         } else {
             self.set_find_aside();
         }
@@ -1259,8 +1267,7 @@ impl FilesPage {
             }
         };
         view.update(cx, |p, cx| {
-            p.on_node(&key.0, cx);
-            p.open_as(key.1, true, window, cx);
+            p.open_as(key, true, window, cx);
             p.focus_file(window, cx);
         });
         cx.notify();

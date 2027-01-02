@@ -198,6 +198,8 @@ pub mod fade {
     pub const HOVER: f32 = 0.9;
     /// A control with nothing to do now.
     pub const IDLE: f32 = 0.5;
+    /// What is shown of a device that is away: as last read, still legible.
+    pub const AWAY: f32 = 0.7;
 }
 
 /// Toast timing in milliseconds: in, shown, out.

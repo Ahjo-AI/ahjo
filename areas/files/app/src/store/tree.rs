@@ -76,6 +76,7 @@ impl Tree {
     /// The roots arrived. Folders kept open outside them close; while no
     /// root is open the first one opens.
     pub fn rooted(&mut self, roots: Vec<Root>) {
+        self.away = false;
         self.roots = roots;
         let roots = &self.roots;
         self.open.retain(|p| paths::root_of(roots, p).is_some());

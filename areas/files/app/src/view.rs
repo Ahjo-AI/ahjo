@@ -10,10 +10,10 @@ use crate::open::ON_DISK;
 use crate::open::{OnDisk, Question, Show};
 use crate::page::{FilesPage, Naming, Pick, Rename, RenameIn};
 use crate::store::{self, Side};
-use crate::store::{format, paths, tree::Row};
+use crate::store::{format, paths, tabs::Key, tree::Row};
 use ahjo_app_kit::drag::NodeFile;
 use ahjo_app_kit::popup::{OpensPopup, Spot};
-use ahjo_app_kit::theme::{Theme, size, theme};
+use ahjo_app_kit::theme::{Theme, fade, size, theme};
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::merge;
 use ahjo_app_kit::widgets::pane;
@@ -526,21 +526,24 @@ impl FilesPage {
                     MouseButton::Right,
                     self.menu_at(
                         Pick::Recent(c.path.clone()),
-                        c.path.clone(),
+                        self.here(&c.path),
                         c.files.is_some(),
                         cx,
                     ),
                 )
-                .on_click(cx.listener(move |p, e: &gpui::ClickEvent, w, cx| {
-                    p.set_pick(Pick::Recent(path.clone()), cx);
-                    // A click opens or closes a folder; a double click's
-                    // second would shut what its first opened, as on the
-                    // tree's folders.
-                    if is_folder && e.click_count() > 1 {
-                        return;
-                    }
-                    p.activate_as(e.click_count() > 1, w, cx);
-                }))
+                .on_click(self.on_row(
+                    move |p, e: &gpui::ClickEvent, w, cx| {
+                        p.set_pick(Pick::Recent(path.clone()), cx);
+                        // A click opens or closes a folder; a double click's
+                        // second would shut what its first opened, as on the
+                        // tree's folders.
+                        if is_folder && e.click_count() > 1 {
+                            return;
+                        }
+                        p.activate_as(e.click_count() > 1, w, cx);
+                    },
+                    cx,
+                ))
                 .into_any_element()
             }
             Line::Hit(i, hit) => {
@@ -638,15 +641,18 @@ impl FilesPage {
                                 Some(_) => Pick::HitFile(hit.path.clone()),
                                 None => Pick::Hit(i),
                             },
-                            hit.path.clone(),
+                            self.here(&hit.path),
                             false,
                             cx,
                         ),
                     )
-                    .on_click(cx.listener(move |p, _, w, cx| {
-                        p.set_pick(Pick::Hit(i), cx);
-                        p.activate(w, cx);
-                    }))
+                    .on_click(self.on_row(
+                        move |p, _, w, cx| {
+                            p.set_pick(Pick::Hit(i), cx);
+                            p.activate(w, cx);
+                        },
+                        cx,
+                    ))
                     .into_any_element()
             }
             Line::InText(quoted) => pane::row(t, "files-in-text", picked)
@@ -682,12 +688,15 @@ impl FilesPage {
                 .tooltip(kit::tip(path.clone()))
                 .on_popup(
                     MouseButton::Right,
-                    self.menu_at(Pick::HitFile(path.clone()), path.clone(), false, cx),
+                    self.menu_at(Pick::HitFile(path.clone()), self.here(&path), false, cx),
                 )
-                .on_click(cx.listener(move |p, e: &gpui::ClickEvent, w, cx| {
-                    p.set_pick(Pick::HitFile(open.clone()), cx);
-                    p.activate_as(e.click_count() > 1, w, cx);
-                }))
+                .on_click(self.on_row(
+                    move |p, e: &gpui::ClickEvent, w, cx| {
+                        p.set_pick(Pick::HitFile(open.clone()), cx);
+                        p.activate_as(e.click_count() > 1, w, cx);
+                    },
+                    cx,
+                ))
                 .into_any_element()
             }
             Line::Go(line, words) => pane::row(t, "files-go-line", picked)
@@ -848,7 +857,7 @@ impl FilesPage {
                 )
             })
             .when(folder, |r| {
-                let destination = path.clone();
+                let destination = self.here(&path);
                 r.on_drop(cx.listener(move |p, dropped: &gpui::ExternalPaths, _, cx| {
                     p.upload_paths(destination.clone(), dropped.paths(), cx);
                     cx.stop_propagation();
@@ -864,26 +873,45 @@ impl FilesPage {
             });
         line.on_popup(
             MouseButton::Right,
-            self.menu_at(Pick::Node(path.clone()), path.clone(), folder, cx),
+            self.menu_at(Pick::Node(path.clone()), self.here(&path), folder, cx),
         )
-        .on_click(cx.listener(move |p, e: &gpui::ClickEvent, w, cx| {
-            w.focus(&p.focus, cx);
-            p.set_pick(Pick::Node(path.clone()), cx);
-            // A click on a folder opens or closes it; a file
-            // previews, and a second click keeps it open.
-            if folder && e.click_count() > 1 {
-                return;
-            }
-            p.activate_as(e.click_count() > 1, w, cx);
-        }))
+        .on_click(self.on_row(
+            move |p, e: &gpui::ClickEvent, w, cx| {
+                w.focus(&p.focus, cx);
+                p.set_pick(Pick::Node(path.clone()), cx);
+                // A click on a folder opens or closes it; a file
+                // previews, and a second click keeps it open.
+                if folder && e.click_count() > 1 {
+                    return;
+                }
+                p.activate_as(e.click_count() > 1, w, cx);
+            },
+            cx,
+        ))
         .into_any_element()
     }
 
-    /// The menu of `path`, from its line `from`, where a rename edits it.
+    /// What a click on a row of the list does: nothing once the list shows
+    /// another node, whose row that is not.
+    fn on_row<E: 'static>(
+        &self,
+        act: impl Fn(&mut Self, &E, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&E, &mut Window, &mut gpui::App) + 'static {
+        let node = self.tree.node.clone();
+        cx.listener(move |p, e: &E, w, cx| {
+            if p.tree.node == node {
+                act(p, e, w, cx)
+            }
+        })
+    }
+
+    /// The menu of a file or folder, from its line `from`, where a rename
+    /// edits it.
     fn menu_at(
         &self,
         from: Pick,
-        path: String,
+        key: Key,
         folder: bool,
         cx: &mut Context<Self>,
     ) -> impl Fn(Spot, &mut Window, &mut gpui::App) + 'static {
@@ -891,7 +919,7 @@ impl FilesPage {
         move |spot, window, cx| {
             let _ = me.update(cx, |p, cx| {
                 window.focus(&p.focus, cx);
-                p.row_menu(path.clone(), folder, spot, Some(from.clone()), cx);
+                p.row_menu(key.clone(), folder, spot, Some(from.clone()), cx);
             });
             cx.stop_propagation();
         }
@@ -936,7 +964,12 @@ impl FilesPage {
             Some(RenameIn::Line(
                 Pick::Node(_) | Pick::Recent(_) | Pick::HitFile(_) | Pick::Hit(_),
             )) => self.naming_in.clone(),
-            Some(RenameIn::Viewer) if self.opened.as_ref().is_some_and(|o| &o.path == path) => {
+            Some(RenameIn::Viewer)
+                if self
+                    .opened
+                    .as_ref()
+                    .is_some_and(|o| o.path == *path && o.node == self.naming_on) =>
+            {
                 Some(RenameIn::Viewer)
             }
             _ => None,
@@ -979,7 +1012,9 @@ impl FilesPage {
                     .on_popup(
                         MouseButton::Left,
                         self.host.menu_from(self.me.clone(), |p, _, _| {
-                            p.tree.folder_here().map_or(vec![], |f| p.new_menu(f))
+                            p.tree
+                                .folder_here()
+                                .map_or(vec![], |f| p.new_menu(p.here(f)))
                         }),
                     ),
             );
@@ -1019,20 +1054,17 @@ impl FilesPage {
         )
         .flex_1()
         .debug_selector(|| "files-list".into());
-        let drop_into = self.tree.folder_here();
+        let drop_into = self.tree.folder_here().map(|f| self.here(f));
+        let is_away = self.host.is_offline(&self.tree.node, cx);
         let side = (!self.is_panel && !self.palette).then(|| self.side_switch(t, cx));
         let page = cx.entity().downgrade();
         let nodes = kit::node_choice(
             t,
             "files-node",
-            &self.host.nodes(cx),
+            &self.host.followed(cx),
             &self.tree.node,
-            move |node, _, cx| {
-                let _ = page.update(cx, |page, cx| {
-                    page.on_node(node.as_str(), cx);
-                    page.keep(cx);
-                    cx.notify();
-                });
+            move |node, window, cx| {
+                let _ = page.update(cx, |page, cx| page.choose_node(node.as_str(), window, cx));
             },
         )
         .map(|row| row.px(px(size::ROW_PAD)).pb(px(size::HEAD_GAP)));
@@ -1043,7 +1075,7 @@ impl FilesPage {
             .flex_col()
             .children(nodes)
             .children(side)
-            .child(body);
+            .child(body.when(is_away, |list| list.opacity(fade::AWAY)));
         pane::list_frame(t, head, body)
             .when(self.is_panel, |l| l.flex_1().min_w_0().border_r_0())
             .on_drop(cx.listener(move |p, dropped: &gpui::ExternalPaths, _, cx| {
@@ -1096,10 +1128,10 @@ impl FilesPage {
                     move || id.clone()
                 })
                 .child(measure(self.name_room.clone()))
-                .on_popup(MouseButton::Right, self.path_menu(o.path.clone(), false))
+                .on_popup(MouseButton::Right, self.path_menu(o.key(), false))
                 .items_center()
                 .when(!folder.is_empty() && folder_fits, |d| {
-                    d.child(self.crumbs(&folder, t))
+                    d.child(self.crumbs(&(o.node.clone(), folder.clone()), t))
                 })
                 .child(if self.rename_place() == Some(RenameIn::Viewer) {
                     self.name_field(cx).flex_1().min_w_0().into_any_element()
@@ -1116,19 +1148,34 @@ impl FilesPage {
             (false, "media-prev", "‹", "Previous media (Left)"),
             (true, "media-next", "›", "Next media (Right)"),
         ] {
-            if let Some(path) = self.media_neighbor(forward) {
+            if let Some(next) = self.media_neighbor(forward) {
                 head = head.child(
                     pane::act(t, id, label)
                         .debug_selector(move || id.into())
                         .tooltip(kit::tip(tip))
                         .on_click(
-                            cx.listener(move |p, _, w, cx| p.open_as(path.clone(), false, w, cx)),
+                            cx.listener(move |p, _, w, cx| p.open_as(next.clone(), false, w, cx)),
                         ),
                 );
             }
         }
         let text = matches!(o.show, Show::Text { .. });
         let dirty = self.drafts.contains_key(&o.key());
+        let offline = self.offline(&o.node, cx);
+        let has_read = !matches!(o.show, Show::Reading | Show::Failed(_) | Show::Media(_));
+        if let Some(offline) = offline.clone().filter(|_| has_read || dirty) {
+            let (words, why) = if dirty {
+                ("Unsaved, kept here", "Save it when the device is back.")
+            } else {
+                ("Kept here", "This is the file as last read.")
+            };
+            head = head.child(
+                pane::meta(t, words, None)
+                    .id("files-kept-here")
+                    .debug_selector(|| "files-kept-here".into())
+                    .tooltip(kit::tip(format!("{offline}. {why}"))),
+            );
+        }
         match o.on_disk {
             OnDisk::Changed if o.editing || dirty => {
                 head = head.child(
@@ -1151,7 +1198,7 @@ impl FilesPage {
         if o.editing {
             if o.on_disk != OnDisk::Same {
                 // Said above.
-            } else if dirty || o.saving.is_some() {
+            } else if (dirty && offline.is_none()) || o.saving.is_some() {
                 head = head.child(
                     pane::meta(
                         t,
@@ -1165,18 +1212,20 @@ impl FilesPage {
                     .debug_selector(|| "files-unsaved".into()),
                 );
             }
-            // Save stands out only while there is something to save.
+            // Save stands out only while there is something to save, and a
+            // device to save it on.
+            let can_save = dirty && offline.is_none();
             head = head
                 .child(
                     kit::button(
                         t,
                         "files-save",
                         "Save",
-                        if dirty { Kind::Primary } else { Kind::Quiet },
+                        if can_save { Kind::Primary } else { Kind::Quiet },
                     )
                     .debug_selector(|| "files-save".into())
                     .tooltip(kit::tip("Save (Ctrl+S)"))
-                    .when(!dirty, |b| b.opacity(ahjo_app_kit::theme::fade::IDLE))
+                    .when(!can_save, |b| b.opacity(fade::IDLE))
                     .on_click(cx.listener(|p, _, w, cx| {
                         if p.sees_theirs() {
                             p.save_both(w, cx)
@@ -1199,8 +1248,7 @@ impl FilesPage {
         }
         head = head.children(self.change_count(t, cx));
         if narrow < 1 {
-            let path = o.path.clone();
-            head = head.children(self.provenance(&path, t, cx));
+            head = head.children(self.provenance(&o.key(), t, cx));
         }
         // In the panel Open in Files takes the head's end, so Send is short
         // there; a text file keeps it, which sends the lines selected.

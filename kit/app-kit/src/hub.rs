@@ -9,7 +9,7 @@ use crate::ask::{Answers, Ask};
 use crate::chords::Run;
 use crate::clock::hhmm;
 use crate::frame::{AppFrame, Status};
-use crate::host::Node;
+use crate::host::{Node, Trouble};
 use crate::link::client::{Client, LinkState, Notice};
 use crate::link::fleet::Fleet;
 use crate::link::socket::{Event, Net};
@@ -1063,17 +1063,39 @@ impl Hub {
         self.fleet
             .clients()
             .iter()
-            .filter(|c| c.state == LinkState::Open)
-            .filter_map(|c| {
-                let h = c.hello.as_ref()?;
-                Some(Node {
-                    id: NodeId(c.node()),
-                    name: settings::label(&self.settings.nodes, &c.node()),
-                    device: h.device.clone(),
-                    environment: h.environment.clone(),
-                })
-            })
+            .filter(|c| c.state == LinkState::Open && c.hello.is_some())
+            .filter_map(|c| self.node_of(c))
             .collect()
+    }
+
+    /// Every node followed that has said which it is, in the settings'
+    /// order, answering or not.
+    pub fn followed(&self) -> Vec<Node> {
+        (self.fleet.clients().iter())
+            .filter_map(|c| self.node_of(c))
+            .collect()
+    }
+
+    /// The node of `client` as it last said it is.
+    fn node_of(&self, client: &Client) -> Option<Node> {
+        let id = client.node();
+        let (device, environment) = match &client.hello {
+            Some(hello) => (hello.device.clone(), hello.environment.clone()),
+            None => {
+                let known = self.settings.nodes.get(&id)?;
+                (known.device.clone(), known.environment.clone())
+            }
+        };
+        Some(Node {
+            name: settings::label(&self.settings.nodes, &id),
+            id: NodeId(id),
+            device,
+            environment,
+            trouble: match client.state {
+                LinkState::Refused => Some(Trouble::Refused),
+                _ => client.is_offline().then_some(Trouble::Offline),
+            },
+        })
     }
 
     /// The areas every node reached has turned off; none before any hello.

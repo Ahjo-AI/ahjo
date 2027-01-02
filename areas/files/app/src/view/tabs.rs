@@ -126,8 +126,10 @@ impl FilesPage {
         let folder = twin.then(|| paths::base_name(&paths::parent(&key.1)).to_owned());
         let selector = format!("files-tab-{name}");
         let (show, close, menu, keep) = (key.clone(), key.clone(), key.clone(), key.clone());
-        let state = self.states.get(&key.1).copied();
-        kit::tab(t, SharedString::from(format!("tab-{}", key.1)), active, cx)
+        // What git said is of the node listed.
+        let state = (self.states.get(&key.1).copied()).filter(|_| key.0 == self.tree.node);
+        let id = SharedString::from(format!("tab-{}-{}", key.0, key.1));
+        kit::tab(t, id, active, cx)
             .group(group.clone())
             .debug_selector(move || selector.clone())
             .when(active, |d| d.bg(t.surface))
@@ -141,7 +143,7 @@ impl FilesPage {
             .child(
                 // Unsaved shows a dot, which a hover makes the close.
                 div()
-                    .id(SharedString::from(format!("tab-close-{}", key.1)))
+                    .id(SharedString::from(format!("tab-close-{}-{}", key.0, key.1)))
                     .debug_selector({
                         let id = format!("files-tab-close-{name}");
                         move || id.clone()

@@ -94,6 +94,16 @@ impl Client {
         self.reason = Some(why);
     }
 
+    /// Whether it stopped answering, also while it is dialled again. One
+    /// that was refused answers: only its link is not to be had.
+    pub fn is_offline(&self) -> bool {
+        match self.state {
+            LinkState::Lost => true,
+            LinkState::Connecting => self.misses > 0,
+            LinkState::Open | LinkState::Refused => false,
+        }
+    }
+
     /// Whether it was refused and nothing dials it.
     pub fn is_given_up(&self) -> bool {
         self.state == LinkState::Refused && self.link.is_none()
@@ -150,6 +160,8 @@ impl Client {
             }
             Event::Refused(_, why) => {
                 self.state = LinkState::Refused;
+                // It answered, if only to be refused.
+                self.misses = 0;
                 self.reason = Some(why);
                 vec![]
             }
