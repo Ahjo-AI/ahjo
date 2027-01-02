@@ -222,6 +222,14 @@ impl Settings {
     }
 }
 
+/// `size` under `name` among `sizes`, or none of it.
+pub fn keep_by_name(sizes: &mut BTreeMap<String, f32>, name: &str, size: Option<f32>) {
+    match size {
+        Some(size) => drop(sizes.insert(name.to_owned(), size)),
+        None => drop(sizes.remove(name)),
+    }
+}
+
 /// A panel width as kept: between the least and the most a panel takes.
 pub fn panel_width(width: f32) -> f32 {
     use crate::theme::size;

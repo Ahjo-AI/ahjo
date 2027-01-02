@@ -13,8 +13,8 @@ use crate::{Entry, Issue, Layout, Moved};
 use ahjo_app_kit::hub::now_ms;
 use ahjo_app_kit::popup::{self, OpensPopup};
 use ahjo_app_kit::theme::{FAMILY, Theme, size, theme};
+use ahjo_app_kit::widgets::grip::{self, Sizing};
 use ahjo_app_kit::widgets::kit;
-use ahjo_app_kit::widgets::kit::{GripEdge, Phase};
 use ahjo_app_kit::widgets::markdown;
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::pick::{Pick, Rows};
@@ -332,13 +332,12 @@ impl Issue {
                 .absolute()
                 .size_full(),
             )
-            // A drag starts from the width drawn, which the room may keep
-            // under the width kept.
-            .child(self.grip(t, width.min(self.list_drawn.get().1), window, cx))
+            .child(self.grip(t, width, window, cx))
     }
 
     /// The list's edge, dragged to widen or narrow it and kept; a double
-    /// click gives it back the width it has until dragged.
+    /// click gives it back the width it has until dragged. The room may
+    /// keep the list under the `width` it asks for.
     fn grip(
         &self,
         t: &Theme,
@@ -346,24 +345,24 @@ impl Issue {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let drawn = width.min(self.list_drawn.get().1);
+        let is_held_in = drawn < width - 1.;
+        let sizing = Sizing {
+            drawn,
+            kept: self.list_w,
+            range: (LIST_MIN, if is_held_in { drawn } else { LIST_MAX }),
+        };
         let page = cx.weak_entity();
-        kit::grip(
+        let (id, edge) = ("issue-grip", grip::Edge::Right);
+        grip::grip(
             t,
-            "issue-grip",
-            GripEdge::Right,
-            width,
-            (LIST_MIN, LIST_MAX),
+            id,
+            edge,
+            sizing,
             window,
             cx,
-            move |width, phase, _, cx| {
-                let _ = page.update(cx, |w, cx| match phase {
-                    Phase::Moving => w.drag_list(width, cx),
-                    Phase::Kept => {
-                        w.drag_list(width, cx);
-                        w.keep_list(cx);
-                    }
-                    Phase::Reset => w.reset_list(cx),
-                });
+            move |width, keep, _, cx| {
+                let _ = page.update(cx, |w, cx| w.size_list(width, keep, cx));
             },
         )
     }

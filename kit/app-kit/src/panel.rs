@@ -19,7 +19,8 @@ use crate::chords::Run;
 use crate::hub::SideOn;
 use crate::tabs::Tabs;
 use crate::theme::{Theme, motion};
-use crate::widgets::kit::{self, GripEdge, Phase};
+use crate::widgets::grip::{self, Sizing};
+use crate::widgets::kit;
 use crate::widgets::pane;
 use gpui::{
     AnyElement, AnyView, App, Context, Div, Entity, FocusHandle, KeyDownEvent, Render,
@@ -324,11 +325,11 @@ impl Slide {
 
 /// What a press on one of its controls does.
 pub type Act = Rc<dyn Fn(&mut Window, &mut App)>;
-type Sized = Rc<dyn Fn(f32, bool, &mut Window, &mut App)>;
+type Sized = Rc<dyn Fn(Option<f32>, bool, &mut Window, &mut App)>;
 
 /// A column at the window's edge, as the kit draws it everywhere: Swarm's
 /// panel, and a standalone app's own column (Desk's list of asks). One
-/// [`Section`] or more one above another, sized by the grip on its inner edge ([`kit::grip`]), sliding
+/// [`Section`] or more one above another, sized by the grip on its inner edge ([`grip`]), sliding
 /// in and out ([`Slide`]). Escape with the keyboard in it closes it, or
 /// does what [`EdgeColumn::escape`] says. It
 /// takes the place it is put in a row; the page beside gives way.
@@ -337,11 +338,8 @@ pub struct EdgeColumn {
     pub id: &'static str,
     /// At the window's left edge, its grip on its right.
     pub left: bool,
-    pub width: f32,
-    /// The least and most it is dragged to.
-    pub range: (f32, f32),
-    /// The width a double click on its grip puts back.
-    pub first_width: f32,
+    /// Its width.
+    pub sizing: Sizing,
     /// What stands in it from the top ([`Section::render`]), and how high
     /// each is; one without a height takes the room the others leave.
     pub body: Vec<(AnyElement, Option<f32>)>,
@@ -353,7 +351,7 @@ pub struct EdgeColumn {
     /// What Escape does where it is not Close: Swarm's panel closes content
     /// there for one act alone.
     pub escape: Option<Act>,
-    /// The width dragged, and whether to keep it (the grip let go).
+    /// Hears its grip: the width chosen, and whether to keep it.
     pub sized: Sized,
 }
 
@@ -454,9 +452,7 @@ impl EdgeColumn {
         let Self {
             id,
             left,
-            width,
-            range,
-            first_width,
+            sizing,
             body,
             focus,
             close,
@@ -502,27 +498,14 @@ impl EdgeColumn {
             }));
         // The grip lies outside the frame, which clips its column as it
         // slides, and is drawn over the page beside.
-        let grip = kit::grip(
-            t,
-            format!("{id}-grip"),
-            if left {
-                GripEdge::Right
-            } else {
-                GripEdge::Left
-            },
-            width,
-            range,
-            window,
-            cx,
-            move |width, phase, window, cx| {
-                let (width, keep) = match phase {
-                    Phase::Moving => (width, false),
-                    Phase::Kept => (width, true),
-                    Phase::Reset => (first_width, true),
-                };
-                sized(width, keep, window, cx);
-            },
-        );
+        let edge = match left {
+            true => grip::Edge::Right,
+            false => grip::Edge::Left,
+        };
+        let on =
+            move |width, keep, window: &mut Window, cx: &mut App| sized(width, keep, window, cx);
+        let grip = grip::grip(t, format!("{id}-grip"), edge, sizing, window, cx, on);
+        let width = sizing.drawn;
         let frame = div()
             .id((gpui::SharedString::from(id), left as usize))
             .debug_selector(move || format!("{id}-{}", if left { "left" } else { "right" }))

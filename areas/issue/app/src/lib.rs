@@ -1082,14 +1082,14 @@ impl Issue {
         cx.notify();
     }
 
-    /// The list's edge dragged to `width`, held between its least and the
-    /// most it may take; kept when the drag ends.
-    pub fn drag_list(&mut self, width: f32, cx: &mut Context<Self>) {
-        let width = width.clamp(tokens::LIST_MIN, tokens::LIST_MAX);
-        if Some(width) != self.list_w {
-            self.list_w = Some(width);
-            cx.notify();
+    /// The list as wide as its edge was dragged, or with none a share of
+    /// the room, as until then; `keep` writes it for the next run.
+    pub fn size_list(&mut self, width: Option<f32>, keep: bool, cx: &mut Context<Self>) {
+        self.list_w = width;
+        if keep {
+            self.keep("list_width", serde_json::json!(width.map(f32::round)), cx);
         }
+        cx.notify();
     }
 
     /// Folds the strip's chart away to one line, or shows it; kept.
@@ -1097,19 +1097,6 @@ impl Issue {
         self.chart_folded = folded;
         self.keep("chart_folded", serde_json::json!(folded), cx);
         cx.notify();
-    }
-
-    /// The list's width as it was until dragged: a share of the room.
-    pub fn reset_list(&mut self, cx: &mut Context<Self>) {
-        self.list_w = None;
-        self.keep("list_width", serde_json::Value::Null, cx);
-        cx.notify();
-    }
-
-    pub fn keep_list(&mut self, cx: &mut Context<Self>) {
-        if let Some(w) = self.list_w {
-            self.keep("list_width", serde_json::json!(w.round()), cx);
-        }
     }
 
     /// One of the page's settings, kept for the next run.

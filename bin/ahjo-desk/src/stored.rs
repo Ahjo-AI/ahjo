@@ -17,7 +17,8 @@ use ahjo_app_kit::popup::{self, OpensPopup, OpensPopupOnClick, Popup, PopupId, S
 use ahjo_app_kit::theme::{Theme, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::finder::{self, Finder, FinderEvent, Lead};
-use ahjo_app_kit::widgets::kit::{self, GripEdge, Kind, Phase};
+use ahjo_app_kit::widgets::grip::{self, Sizing};
+use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_desk_contract::Discussion;
 use gpui::{
@@ -43,33 +44,7 @@ pub struct Group {
     pub(crate) scroll: gpui::ScrollHandle,
     /// How tall it is drawn.
     seen: Rc<Cell<f32>>,
-    /// While its edge is dragged, how it stood before.
-    dragged: Option<Dragged>,
     discuss: Option<Discuss>,
-}
-
-#[derive(Clone, Copy)]
-struct Dragged {
-    /// The height kept then.
-    kept: Option<f32>,
-    /// How tall it was drawn.
-    tall: f32,
-    /// How tall it is with every row in sight.
-    whole: f32,
-}
-
-impl Dragged {
-    /// The height to keep with the edge dragged to `h`: as before where he
-    /// saw nothing change, back where it began or every row in sight all along.
-    fn to(self, h: f32) -> Option<f32> {
-        let is_back = (h - self.tall).abs() < 1.;
-        let shows_all = self.tall > self.whole - 1. && h > self.whole - 1.;
-        if is_back || shows_all {
-            self.kept
-        } else {
-            Some(h)
-        }
-    }
 }
 
 /// The popup he picks a session in, to discuss what he ticked.
@@ -1036,40 +1011,17 @@ impl DeskApp {
         cx: &mut Context<Self>,
     ) -> gpui::Deferred {
         let tall = self.group.seen.get();
-        let whole = tall + f32::from(self.group.scroll.max_offset().y);
+        let is_whole = f32::from(self.group.scroll.max_offset().y) < 1.;
         let most = tall + f32::from(self.rail.bounds().size.height) - tokens::WAITING_MIN;
-        let me = cx.entity().downgrade();
-        kit::grip(
-            t,
-            "grip-stored",
-            GripEdge::Top,
-            tall,
-            (self.stored_least(), most),
-            window,
-            cx,
-            move |h, phase, _, cx| {
-                let _ = me.update(cx, |app, cx| {
-                    let began = app.group.dragged.take();
-                    let kept = app.config.stored_h;
-                    app.config.stored_h = match (phase, began) {
-                        (Phase::Moving, began) => {
-                            let began = began.unwrap_or(Dragged { kept, tall, whole });
-                            app.group.dragged = Some(began);
-                            began.to(h)
-                        }
-                        (Phase::Kept, Some(began)) => began.to(h),
-                        // Pressed and let go where it was.
-                        (Phase::Kept, None) => kept,
-                        (Phase::Reset, _) => None,
-                    };
-                    let was = began.map_or(kept, |began| began.kept);
-                    if phase != Phase::Moving && app.config.stored_h != was {
-                        app.keep_config(cx);
-                    }
-                    cx.notify();
-                });
-            },
-        )
+        let sizing = Sizing {
+            drawn: tall,
+            kept: self.config.stored_h,
+            // With every row in sight, more room shows nothing more.
+            range: (self.stored_least(), if is_whole { tall } else { most }),
+        };
+        let keeps = Self::on_sized(cx, |config| &mut config.stored_h);
+        let edge = grip::Edge::Top;
+        grip::grip(t, "grip-stored", edge, sizing, window, cx, keeps)
     }
 
     /// What he stored for the ask in front, to read and copy: when that takes

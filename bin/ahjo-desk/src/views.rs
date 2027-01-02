@@ -10,7 +10,7 @@
 //! aid: he can lean to one, but his words are the answer.
 
 use crate::answer::Gist;
-use crate::app::{DeskApp, Grip, Key, List, Reach, Reached};
+use crate::app::{DeskApp, Key, List, Reach, Reached};
 use crate::icons::Icon;
 use crate::marks;
 use crate::menus::Target;
@@ -22,7 +22,8 @@ use ahjo_app_kit::frame;
 use ahjo_app_kit::panel::{Act, EdgeColumn, Section};
 use ahjo_app_kit::popup::{self, OpensPopup, OpensPopupOnClick};
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, rgb, theme, ty};
-use ahjo_app_kit::widgets::kit::{self, GripEdge, Kind, Phase};
+use ahjo_app_kit::widgets::grip::{self, Sizing};
+use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::select::{self, Selectable};
 use gpui::{
@@ -304,23 +305,16 @@ impl DeskApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let me = cx.entity().downgrade();
-        let grip = kit::grip(
-            t,
-            "grip-talk",
-            GripEdge::Right,
-            talk_w,
-            self.column_range(Grip::Talk, wide),
-            window,
-            cx,
-            move |width, phase, _, cx| {
-                let _ = me.update(cx, |app, cx| match phase {
-                    Phase::Moving => app.size_column(Grip::Talk, Some(width), false, cx),
-                    Phase::Kept => app.size_column(Grip::Talk, Some(width), true, cx),
-                    Phase::Reset => app.size_column(Grip::Talk, None, true, cx),
-                });
-            },
-        );
+        let (least, most) = (tokens::TALK_MIN, tokens::TALK_MAX);
+        let list_w = self.columns(wide).0;
+        let sizing = Sizing {
+            drawn: talk_w,
+            kept: self.config.talk_w,
+            range: (least, tokens::dragged(most, least, most, wide, list_w)),
+        };
+        let keeps = Self::on_sized(cx, |config| &mut config.talk_w);
+        let edge = grip::Edge::Right;
+        let grip = grip::grip(t, "grip-talk", edge, sizing, window, cx, keeps);
         div()
             .w(px(1.))
             .h_full()
@@ -344,10 +338,10 @@ impl DeskApp {
     ) -> Option<AnyElement> {
         let open = !self.config.fold_list;
         let share = self.list_slide.share(open, window)?;
-        let width = tokens::columns(wide, true, self.config.list_w, self.config.talk_w).0;
-        let range = self.column_range(Grip::List, wide);
-        let first = tokens::columns(wide, true, None, self.config.talk_w).0;
-        let (folds, sized) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let kept = self.config.list_w;
+        let (width, talk_w) = tokens::columns(wide, true, kept, self.config.talk_w);
+        let (least, most) = (tokens::LIST_MIN, tokens::LIST_MAX);
+        let folds = cx.entity().downgrade();
         let let_go = cx.entity().downgrade();
         let close: Act = Rc::new(move |_, cx| {
             let _ = folds.update(cx, |app, cx| app.toggle_fold(cx));
@@ -363,9 +357,11 @@ impl DeskApp {
         let column = EdgeColumn {
             id: "list",
             left: true,
-            width,
-            range,
-            first_width: first,
+            sizing: Sizing {
+                drawn: width,
+                kept,
+                range: (least, tokens::dragged(most, least, most, wide, talk_w)),
+            },
             body: vec![(list.render(t).into_any_element(), None)],
             close_shown: None,
             focus: self.list_focus.clone(),
@@ -382,14 +378,7 @@ impl DeskApp {
                     }
                 });
             })),
-            sized: Rc::new(move |width, keep, _, cx| {
-                let _ = sized.update(cx, |app, cx| {
-                    // A double click puts it back at its share of the
-                    // window, which follows the window as it is sized.
-                    let width = (!keep || (width - first).abs() > 0.5).then_some(width);
-                    app.size_column(Grip::List, width, keep, cx)
-                });
-            }),
+            sized: Rc::new(Self::on_sized(cx, |config| &mut config.list_w)),
         };
         Some(column.render(t, share, window, cx))
     }

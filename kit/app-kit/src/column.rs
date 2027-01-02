@@ -3,8 +3,9 @@
 //! this device by its name.
 
 use crate::hub::Hub;
+use crate::settings::keep_by_name;
 use crate::theme::{size, theme};
-use crate::widgets::kit::{self, GripEdge, Phase};
+use crate::widgets::grip::{self, Edge, Sizing};
 use gpui::{App, Div, Entity, Window, prelude::*, px};
 
 /// A column by the name its width is kept under, and how wide it is until it
@@ -16,7 +17,7 @@ pub struct Column {
     /// The least and the most it is dragged to.
     pub range: (f32, f32),
     /// The edge it is dragged by: the one towards the detail.
-    pub edge: GripEdge,
+    pub edge: Edge,
 }
 
 impl Column {
@@ -26,7 +27,7 @@ impl Column {
             name,
             first,
             range: (size::COLUMN_MIN, size::COLUMN_MAX),
-            edge: GripEdge::Right,
+            edge: Edge::Right,
         }
     }
 
@@ -55,21 +56,17 @@ impl Column {
     ) -> Div {
         let t = theme(cx).clone();
         let width = self.width(hub.read(cx), room);
-        let (name, hub) = (self.name, hub.clone());
-        let grip = kit::grip(
-            &t,
-            format!("column-grip-{name}"),
-            self.edge,
-            width,
-            (self.range.0, self.most(room)),
-            window,
-            cx,
-            move |width, phase, _, cx| {
-                let width = (phase != Phase::Reset).then_some(width);
-                let keep = phase != Phase::Moving;
-                hub.update(cx, |hub, cx| hub.set_column(name, width, keep, cx));
-            },
-        );
+        let sizing = Sizing {
+            drawn: width,
+            kept: hub.read(cx).settings.columns.get(self.name).copied(),
+            range: (self.range.0, self.most(room)),
+        };
+        let name = self.name;
+        let keeps = Hub::on_sized(hub, move |settings, width| {
+            keep_by_name(&mut settings.columns, name, width)
+        });
+        let id = format!("column-grip-{name}");
+        let grip = grip::grip(&t, id, self.edge, sizing, window, cx, keeps);
         frame.w(px(width)).flex_none().relative().child(grip)
     }
 }

@@ -369,13 +369,6 @@ pub struct Drawing {
     pub at: Option<(f64, u64)>,
 }
 
-/// A column edge he drags: the list's or the answer's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Grip {
-    List,
-    Talk,
-}
-
 /// Where the keyboard goes once the window is drawn next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Aim {
@@ -4295,61 +4288,22 @@ impl DeskApp {
         )
     }
 
-    /// The least and most a column is dragged to in a window `wide`,
-    /// leaving the surface its least beside the other column.
-    pub fn column_range(&self, grip: Grip, wide: f32) -> (f32, f32) {
-        let (list, talk) = self.columns(wide);
-        match grip {
-            Grip::List => (
-                tokens::LIST_MIN,
-                tokens::dragged(
-                    tokens::LIST_MAX,
-                    tokens::LIST_MIN,
-                    tokens::LIST_MAX,
-                    wide,
-                    talk,
-                ),
-            ),
-            Grip::Talk => (
-                tokens::TALK_MIN,
-                tokens::dragged(
-                    tokens::TALK_MAX,
-                    tokens::TALK_MIN,
-                    tokens::TALK_MAX,
-                    wide,
-                    list,
-                ),
-            ),
+    /// What a grip hands on, put in the settings' `size`; none puts it back
+    /// at its share of the window.
+    pub(crate) fn on_sized(
+        cx: &Context<Self>,
+        size: fn(&mut desk::Config) -> &mut Option<f32>,
+    ) -> impl Fn(Option<f32>, bool, &mut Window, &mut App) + use<> {
+        let me = cx.weak_entity();
+        move |to, keep, _, cx| {
+            let _ = me.update(cx, |app, cx| {
+                *size(&mut app.config) = to;
+                if keep {
+                    app.keep_config(cx);
+                }
+                cx.notify();
+            });
         }
-    }
-
-    /// A column dragged to `width` (none: back at the share of the window
-    /// it takes before he drags it); kept once let go.
-    pub fn size_column(
-        &mut self,
-        grip: Grip,
-        width: Option<f32>,
-        keep: bool,
-        cx: &mut Context<Self>,
-    ) {
-        match grip {
-            Grip::List => self.config.list_w = width,
-            Grip::Talk => self.config.talk_w = width,
-        }
-        if keep {
-            self.keep_config(cx);
-        }
-        cx.notify();
-    }
-
-    /// His marks and words in the answer as tall as he dragged them;
-    /// none puts them back at their share of the window.
-    pub fn size_answer(&mut self, tall: Option<f32>, keep: bool, cx: &mut Context<Self>) {
-        self.config.answer_h = tall;
-        if keep {
-            self.keep_config(cx);
-        }
-        cx.notify();
     }
 
     /// Question `at`'s field as tall as he dragged it; none leaves it as

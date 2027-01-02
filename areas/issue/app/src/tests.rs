@@ -749,12 +749,16 @@ fn a_full_screen_window_gives_the_list_more_room_and_the_item_a_second_column(
     );
     // However wide the list was dragged, the item keeps its share of what
     // the facets leave, and a drag starts from the edge as drawn.
-    cx.update(|_, cx| work.update(cx, |w, cx| w.drag_list(800., cx)));
+    cx.update(|_, cx| work.update(cx, |w, cx| w.size_list(Some(800.), false, cx)));
     let grip = bounds(cx, "issue-grip");
     let edge = f32::from(grip.origin.x) - crate::tokens::FACETS_W;
     let most = (900. - crate::tokens::FACETS_W) * crate::tokens::LIST_SHARE;
     assert!(edge <= most, "the list ends at {edge}, past {most}");
     let (from, none) = (grip.center(), gpui::Modifiers::default());
+    // A press alone leaves the width he chose for a larger window.
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_up(from, gpui::MouseButton::Left, none);
+    assert_eq!(work.read_with(cx, |w, _| w.list_w), Some(800.));
     let to = from - gpui::point(gpui::px(60.), gpui::px(0.));
     cx.simulate_mouse_move(from, None, none);
     cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);

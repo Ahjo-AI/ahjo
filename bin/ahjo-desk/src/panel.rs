@@ -16,7 +16,8 @@ use crate::tokens::{self, GAP_SMALL, META};
 use crate::views::{button, check_block, chip, number};
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{Theme, alpha, rgb, ty};
-use ahjo_app_kit::widgets::kit::{self, GripEdge, Kind, Phase};
+use ahjo_app_kit::widgets::grip::{self, Sizing};
+use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::select::Selectable;
 use gpui::{
@@ -1055,19 +1056,15 @@ impl DeskApp {
         let seen = self.fields_seen.clone();
         let tall = seen.borrow().get(&i).copied().unwrap_or_default();
         let least = line(t) + 2. * tokens::FIELD_PAD_Y;
-        let grip = kit::grip_within(
-            t,
-            format!("grip-words-{i}"),
-            GripEdge::Bottom,
-            tall,
-            (least, field_most(window).max(tall)),
-            window,
-            cx,
-            move |h, phase, _, cx| {
-                let h = (phase != Phase::Reset).then_some(h);
-                let _ = me.update(cx, |app, cx| app.size_field((at.clone(), i), h, cx));
-            },
-        );
+        let sizing = Sizing {
+            drawn: tall,
+            kept: self.fields_dragged.get(&(at.clone(), i)).copied(),
+            range: (least, field_most(window).max(tall)),
+        };
+        let (id, edge) = (format!("grip-words-{i}"), grip::Edge::Bottom);
+        let grip = grip::within(t, id, edge, sizing, window, cx, move |h, _, _, cx| {
+            let _ = me.update(cx, |app, cx| app.size_field((at.clone(), i), h, cx));
+        });
         div()
             .absolute()
             // Over the border too, which is part of the height.
@@ -1089,23 +1086,14 @@ impl DeskApp {
         cx: &mut Context<Self>,
     ) -> gpui::Deferred {
         let tall = f32::from(window.viewport_size().height);
-        let me = cx.entity().downgrade();
-        kit::grip(
-            t,
-            "grip-answer",
-            GripEdge::Top,
-            self.answer_seen.get(),
-            tokens::answer_range(tall, t.ty.read),
-            window,
-            cx,
-            move |h, phase, _, cx| {
-                let _ = me.update(cx, |app, cx| match phase {
-                    Phase::Moving => app.size_answer(Some(h), false, cx),
-                    Phase::Kept => app.size_answer(Some(h), true, cx),
-                    Phase::Reset => app.size_answer(None, true, cx),
-                });
-            },
-        )
+        let sizing = Sizing {
+            drawn: self.answer_seen.get(),
+            kept: self.config.answer_h,
+            range: tokens::answer_range(tall, t.ty.read),
+        };
+        let keeps = Self::on_sized(cx, |config| &mut config.answer_h);
+        let edge = grip::Edge::Top;
+        grip::grip(t, "grip-answer", edge, sizing, window, cx, keeps)
     }
 }
 

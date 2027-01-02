@@ -391,7 +391,7 @@ fn scrollbar(
                 // stands over it without hiding it, as a grip on the edge
                 // beside it does: marked in the capture phase, before any
                 // bubble listener acts, which a grip yields to
-                // ([`super::kit::grip`]). What hides the
+                // ([`super::grip`]). What hides the
                 // strip (a popup, a cover) leaves it unhovered.
                 let marked = hitbox.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {

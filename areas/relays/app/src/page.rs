@@ -33,6 +33,7 @@ use ahjo_app_kit::{
     theme::{size, theme},
     widgets::{
         field::{FieldEvent, TextField},
+        grip,
         kit::{self, Kind},
         pane,
     },
@@ -66,7 +67,7 @@ fn flow_column(room: f32) -> Column {
         name: "relays.flow",
         first: FLOW_W,
         range: (size::LIST, (room - BOARD_MIN).max(FLOW_W)),
-        edge: kit::GripEdge::Left,
+        edge: grip::Edge::Left,
     }
 }
 /// The least a detail opens with Flow beside the board in: the board keeps

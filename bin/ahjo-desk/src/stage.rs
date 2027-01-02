@@ -19,7 +19,8 @@ use crate::views::{button, icon_button};
 use ahjo_app_kit::popup::{OpensPopup, Spot};
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, rgb, theme};
 use ahjo_app_kit::web_view::{self, WebViewSetup};
-use ahjo_app_kit::widgets::kit::{self, GripEdge, Kind, Phase};
+use ahjo_app_kit::widgets::grip::{self, Sizing};
+use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::select;
 use gpui::{
@@ -1456,25 +1457,18 @@ impl DeskApp {
                     .borrow()
                     .first()
                     .map_or(0., |b| f32::from(b.size.width));
-                let grip = kit::grip_centred(
-                    t,
-                    "compare-swipe",
-                    GripEdge::Right,
-                    over.split * room,
-                    (0., room),
-                    window,
-                    cx,
-                    move |w, phase, _, cx| {
-                        let _ = me.update(cx, |app, cx| {
-                            app.view.split = match phase {
-                                Phase::Reset => 0.5,
-                                _ if room > 0. => w / room,
-                                _ => 0.5,
-                            };
-                            cx.notify();
-                        });
-                    },
-                );
+                let sizing = Sizing {
+                    drawn: over.split * room,
+                    kept: Some(over.split * room),
+                    range: (0., room),
+                };
+                let (id, edge) = ("compare-swipe", grip::Edge::Right);
+                let grip = grip::centred(t, id, edge, sizing, window, cx, move |w, _, _, cx| {
+                    let _ = me.update(cx, |app, cx| {
+                        app.view.split = w.filter(|_| room > 0.).map_or(0.5, |w| w / room);
+                        cx.notify();
+                    });
+                });
                 vec![
                     div()
                         .absolute()
@@ -1491,24 +1485,18 @@ impl DeskApp {
             }
             Compare::Fade => {
                 let bar = tokens::FADE_BAR;
-                let grip = kit::grip_centred(
-                    t,
-                    "compare-fade",
-                    GripEdge::Right,
-                    over.fade * bar,
-                    (0., bar),
-                    window,
-                    cx,
-                    move |w, phase, _, cx| {
-                        let _ = me.update(cx, |app, cx| {
-                            app.view.fade = match phase {
-                                Phase::Reset => 0.5,
-                                _ => w / bar,
-                            };
-                            cx.notify();
-                        });
-                    },
-                );
+                let sizing = Sizing {
+                    drawn: over.fade * bar,
+                    kept: Some(over.fade * bar),
+                    range: (0., bar),
+                };
+                let (id, edge) = ("compare-fade", grip::Edge::Right);
+                let grip = grip::centred(t, id, edge, sizing, window, cx, move |w, _, _, cx| {
+                    let _ = me.update(cx, |app, cx| {
+                        app.view.fade = w.map_or(0.5, |w| w / bar);
+                        cx.notify();
+                    });
+                });
                 let name = |item: &Item, takes_marks: bool| {
                     div()
                         .when(!takes_marks, |d| d.text_color(t.dim))

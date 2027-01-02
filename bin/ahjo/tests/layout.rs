@@ -528,7 +528,7 @@ const HAND_ROLLED: &[HandRolled] = &[
         what: "something drawn over the page by hand (deferred)",
         finds: |line| line.contains("deferred("),
         home: &["kit/"],
-        instead: "Host::popup or Host::layer on the frame's stack, kit::grip for an edge",
+        instead: "Host::popup or Host::layer on the frame's stack, widgets::grip for an edge",
     },
     HandRolled {
         what: "a press outside caught by hand (on_mouse_down_out)",
@@ -595,7 +595,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "areas/terminals/app/src/ui/tiles.rs",
         "something drawn over the page by hand (deferred)",
         "the divider between two tiled windows shares a split along either \
-         axis; kit::grip sizes one edge's width across, so the kit has no \
+         axis; widgets::grip sizes one edge's width across, so the kit has no \
          element for it yet",
     ),
     (

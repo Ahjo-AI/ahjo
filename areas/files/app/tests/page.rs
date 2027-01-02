@@ -240,7 +240,7 @@ fn the_files_panel_browses_sends_and_remembers_on_any_page(cx: &mut TestAppConte
     // Wide enough that the file's head holds Send.
     shell.update(cx, |s, cx| {
         s.hub()
-            .update(cx, |h, cx| h.set_panel_width(480., false, cx))
+            .update(cx, |h, cx| h.set_size(false, cx, |s| s.panel_width = 480.))
     });
     assert!(cx.debug_bounds("panel-right").is_none(), "nothing open yet");
     cx.simulate_keystrokes("ctrl-shift-o");
@@ -1079,7 +1079,7 @@ fn a_breadcrumb_menu_shows_the_folder_and_opens_what_is_in_it(cx: &mut TestAppCo
     });
     shell.update(cx, |s, cx| {
         s.hub()
-            .update(cx, |h, cx| h.set_panel_width(640., false, cx))
+            .update(cx, |h, cx| h.set_size(false, cx, |s| s.panel_width = 640.))
     });
     cx.simulate_keystrokes("ctrl-shift-o");
     slid(cx);
@@ -3360,7 +3360,7 @@ fn in_panel<'a>(
     cx.update(|window, _| window.activate_window());
     shell.update(cx, |s, cx| {
         s.hub()
-            .update(cx, |h, cx| h.set_panel_width(480., false, cx))
+            .update(cx, |h, cx| h.set_size(false, cx, |s| s.panel_width = 480.))
     });
     until(cx, "node connected", |cx| {
         shell.read_with(cx, |s, cx| {

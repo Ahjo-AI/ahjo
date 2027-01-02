@@ -91,7 +91,7 @@ pub mod size {
     /// How far a press may stray and still be a click, not a drag.
     pub const DRAG_SLOP: f32 = 3.;
     /// A grip on an edge dragged to size what it edges
-    /// ([`crate::widgets::kit::grip`]): the line it lights, centred on the
+    /// ([`crate::widgets::grip`]): the line it lights, centred on the
     /// edge, and how wide a centred grip is caught across it; a column's grip
     /// is caught half that, on one side.
     pub const GRIP: f32 = 6.;

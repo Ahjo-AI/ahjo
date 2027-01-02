@@ -7191,8 +7191,11 @@ fn sends_buttons_stay_in_view_in_the_least_panel(cx: &mut TestAppContext) {
     });
     shell.update(cx, |s, cx| {
         s.hub().update(cx, |h, cx| {
-            h.set_panel_width(size::PANEL_MIN, false, cx);
-            h.set_passing_height("sessions/send", Some(0.), false, cx);
+            h.set_size(false, cx, |settings| {
+                settings.panel_width = size::PANEL_MIN;
+                let heights = &mut settings.passing_heights;
+                heights.insert("sessions/send".into(), size::PASSING_LEAST);
+            });
         })
     });
     // Under a tab, where its height is its own; alone it fills the panel.

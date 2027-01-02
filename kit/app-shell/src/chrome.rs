@@ -4,6 +4,7 @@
 
 use crate::shell::Shell;
 use ahjo_app_kit::frame;
+use ahjo_app_kit::hub::Hub;
 use ahjo_app_kit::hub::{Edge, SideOn};
 use ahjo_app_kit::keys_file;
 use ahjo_app_kit::link::client::{Client, LinkState};
@@ -11,8 +12,9 @@ use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::offers;
 use ahjo_app_kit::panel::{self, Act, EdgeColumn, Panel, PartId, Section};
 use ahjo_app_kit::popup::OpensPopup;
+use ahjo_app_kit::settings::keep_by_name;
 use ahjo_app_kit::theme::{self, Theme, size, theme};
-use ahjo_app_kit::widgets::kit::{GripEdge, Phase};
+use ahjo_app_kit::widgets::grip::{self, Edge as GripEdge, Sizing};
 use ahjo_app_kit::widgets::{boundary, kit, marks};
 use ahjo_app_kit::zoom::Zoom;
 use gpui::{AnyElement, Context, KeyDownEvent, MouseButton, Window, deferred, div, prelude::*, px};
@@ -500,32 +502,24 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let width = hub.settings.side_width;
+        let kept = hub.settings.side_width;
         // A window too narrow for the width kept still leaves the page its
         // least; the kept width stays for a wider window.
         let room = window.viewport_size().width / px(1.);
         let most = size::SIDE_MAX
             .min(room - size::PANEL_PAGE_MIN)
             .max(size::SIDE_MIN);
-        let width = width.min(most);
-        let hub = self.hub.clone();
-        let grip = kit::grip(
-            t,
-            "side-grip",
-            kit::GripEdge::Right,
-            width,
-            (size::SIDE_MIN, most),
-            window,
-            cx,
-            move |width, phase, _, cx| {
-                let (width, keep) = match phase {
-                    kit::Phase::Moving => (width, false),
-                    kit::Phase::Kept => (width, true),
-                    kit::Phase::Reset => (size::SIDE, true),
-                };
-                hub.update(cx, |h, cx| h.set_side_width(width, keep, cx));
-            },
-        );
+        let width = kept.min(most);
+        let sizing = Sizing {
+            drawn: width,
+            kept: Some(kept),
+            range: (size::SIDE_MIN, most),
+        };
+        let keeps = Hub::on_sized(&self.hub, |settings, width| {
+            settings.side_width = width.unwrap_or(size::SIDE)
+        });
+        let edge = GripEdge::Right;
+        let grip = grip::grip(t, "side-grip", edge, sizing, window, cx, keeps);
         let mut column = column.w(px(width)).relative().child(grip);
         // Each section starts from what it holds: room left over is shared,
         // and when both overflow the longer keeps the larger share, never
@@ -607,7 +601,8 @@ impl Shell {
         let most = size::PANEL_MAX.min(view.width / px(1.) - side - size::PANEL_PAGE_MIN);
         // A window too narrow for the width kept still leaves the page its
         // least: the panel gives way, the kept width stays for a wider window.
-        let width = if wide { widths.1 } else { widths.0 }.min(most);
+        let kept = if wide { widths.1 } else { widths.0 };
+        let width = kept.min(most);
         let height = view.height / px(1.) - size::TAB_BAR;
         // Dragged, what is there for one act needs no more than it was given,
         // and the tabs over it keep a part's least height.
@@ -685,20 +680,30 @@ impl Shell {
         }
         if let Some(p) = &passing {
             let under = self.render_under(p, is_bare, close.clone(), t, window, cx);
-            let grip = (!is_bare).then(|| self.passing_grip(&p.name, low, most_low, t, window, cx));
+            let sizing = Sizing {
+                drawn: low,
+                kept: dragged,
+                range: (size::PASSING_LEAST, most_low),
+            };
+            let grip = (!is_bare).then(|| self.passing_grip(&p.name, sizing, t, window, cx));
             let under = div().relative().size_full().child(under).children(grip);
             body.push((under.into_any_element(), (!is_bare).then_some(low)));
         }
         let close_shown: Act = Rc::new(move |window, cx| {
             let _ = me.update(cx, |s, cx| s.close_shown_tab(window, cx));
         });
-        let hub = self.hub.clone();
+        let sized = Hub::on_sized(&self.hub, move |settings, width| match wide {
+            true => settings.wide_panel_width = width.unwrap_or(size::PANEL_WIDE),
+            false => settings.panel_width = width.unwrap_or(size::PANEL),
+        });
         let column = EdgeColumn {
             id: "panel",
             left: edge == Edge::Left,
-            width,
-            range: (size::PANEL_MIN.min(most), most),
-            first_width: if wide { size::PANEL_WIDE } else { size::PANEL },
+            sizing: Sizing {
+                drawn: width,
+                kept: Some(kept),
+                range: (size::PANEL_MIN, most),
+            },
             body,
             focus: self.panel_focus.clone(),
             close,
@@ -706,15 +711,7 @@ impl Shell {
             escape: Some(Rc::new(move |window, cx| {
                 let _ = escape.update(cx, |s, cx| s.panel_escape(window, cx));
             })),
-            sized: Rc::new(move |width, keep, _, cx| {
-                hub.update(cx, |h, cx| {
-                    if wide {
-                        h.set_wide_panel_width(width, keep, cx)
-                    } else {
-                        h.set_panel_width(width, keep, cx)
-                    }
-                });
-            }),
+            sized: Rc::new(sized),
         };
         Some(column.render(t, share, window, cx))
     }
@@ -751,19 +748,20 @@ impl Shell {
             let heights = place.drawn.to_vec();
             let both = heights[above].1 + height;
             let least = size::PART_MIN.min(both / 2.);
-            kit::grip(
+            let sizing = Sizing {
+                drawn: height,
+                kept: Some(height),
+                range: (least, both - least),
+            };
+            grip::grip(
                 t,
                 format!("panel-line-{id}"),
                 GripEdge::Top,
-                height,
-                (least, both - least),
+                sizing,
                 window,
                 cx,
-                move |height, phase, _, cx| {
-                    let height = match phase {
-                        Phase::Reset => both / 2.,
-                        Phase::Moving | Phase::Kept => height,
-                    };
+                move |height, _, _, cx| {
+                    let height = height.unwrap_or(both / 2.);
                     let mut heights = heights.clone();
                     heights[above].1 = both - height;
                     heights[at].1 = height;
@@ -817,51 +815,22 @@ impl Shell {
         self.passing_area(panel, section.render(t).into_any_element(), cx)
     }
 
-    /// The top edge of `name`, there for one act and `height` tall, dragged
-    /// to give it more or less of the panel; a double click puts back its
-    /// share.
+    /// The top edge of `name`, there for one act, dragged to give it more or
+    /// less of the panel; a double click puts back its share.
     fn passing_grip(
         &self,
         name: &str,
-        height: f32,
-        most: f32,
+        sizing: Sizing,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Deferred {
-        let (me, name) = (cx.weak_entity(), name.to_string());
-        kit::grip(
-            t,
-            "panel-under-line",
-            GripEdge::Top,
-            height,
-            (size::PASSING_LEAST, most),
-            window,
-            cx,
-            move |to, phase, _, cx| {
-                let _ = me.update(cx, |s, cx| {
-                    let heights = &s.hub.read(cx).settings.passing_heights;
-                    let kept = heights.get(&name).copied();
-                    let began = s.passing_drag.take();
-                    let (to, keep) = match (phase, began) {
-                        (Phase::Reset, _) => (None, true),
-                        // Pressed and let go where it was.
-                        (Phase::Kept, None) => return,
-                        (Phase::Moving | Phase::Kept, began) => {
-                            let began = began.unwrap_or((kept, height));
-                            let is_back = (to - began.1).abs() < 1.;
-                            let keep = phase == Phase::Kept;
-                            if !keep {
-                                s.passing_drag = Some(began);
-                            }
-                            (if is_back { began.0 } else { Some(to) }, keep)
-                        }
-                    };
-                    s.hub
-                        .update(cx, |h, cx| h.set_passing_height(&name, to, keep, cx));
-                });
-            },
-        )
+        let name = name.to_string();
+        let keeps = Hub::on_sized(&self.hub, move |settings, height| {
+            keep_by_name(&mut settings.passing_heights, &name, height)
+        });
+        let (id, edge) = ("panel-under-line", GripEdge::Top);
+        grip::grip(t, id, edge, sizing, window, cx, keeps)
     }
 
     /// The part of the panel that holds what is there for one act: Escape

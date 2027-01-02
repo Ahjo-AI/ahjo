@@ -2090,6 +2090,75 @@ fn what_is_there_for_one_act_is_dragged_by_its_top_edge(cx: &mut TestAppContext)
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
+/// Sizes the app saved before are those it opens with. In a window too small
+/// for them, a press on an edge, which is not a drag, leaves them as chosen
+/// (ahjo-s8on4.1).
+#[gpui::test]
+fn sizes_saved_before_outlive_a_press_in_a_small_window(cx: &mut TestAppContext) {
+    use ahjo_app_kit::hub::SideOn;
+    use ahjo_app_kit::panel::Panel;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("sizes-before");
+    let saved = r#"{
+        "side_width": 412.5,
+        "panel_width": 640.0,
+        "wide_panel_width": 930.0,
+        "passing_heights": {"toy-a/send": 560.0},
+        "columns": {"settings": 333.0}
+    }"#;
+    std::fs::write(&settings, saved).expect("written");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    let [tab, send] = ["one", "send"].map(|name| cx.new(|cx| Note::new(name, cx)));
+    cx.simulate_resize(gpui::size(px(1800.), px(1100.)));
+    cx.update(|_, cx| {
+        host.lend_side(cx.new(|_| Section("side-a")).into(), SideOn::EveryPage, cx);
+        host.show_panel(Panel::new("one", tab), cx);
+        host.show_panel(Panel::new("send", send).passing(), cx);
+    });
+    // How large each is drawn: the side column, the panel and what is under
+    // its tabs.
+    let drawn = |cx: &mut VisualTestContext, wide: f32, high: f32| {
+        let [side, panel, under] = ["side-grip", "panel-grip", "panel-under-line"]
+            .map(|name| ahjo_testkit::app::held_still(cx, name));
+        [
+            f32::from(side.left()),
+            wide - f32::from(panel.left()),
+            high - f32::from(under.top()),
+        ]
+    };
+    let whole = drawn(cx, 1800., 1100.);
+    let chosen = [412.5, 640., 560.];
+    let is_near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2.);
+    assert!(is_near(whole, chosen), "{whole:?}");
+
+    let sizes = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let s = &s.hub().read(cx).settings;
+            let heights = s.passing_heights.clone();
+            (s.side_width, s.panel_width, s.wide_panel_width, heights)
+        })
+    };
+    let before = sizes(cx);
+    cx.simulate_resize(gpui::size(px(900.), px(700.)));
+    let small = drawn(cx, 900., 700.);
+    assert!(small[1] < 600. && small[2] < 540., "{small:?}");
+    for name in ["side-grip", "panel-grip", "panel-under-line"] {
+        let at = ahjo_testkit::app::held_still(cx, name).center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(sizes(cx), before, "a press on {name}");
+    }
+    cx.simulate_resize(gpui::size(px(1800.), px(1100.)));
+    assert!(is_near(drawn(cx, 1800., 1100.), chosen));
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
 /// With three parts and Send in a window 950 high, the part Send was opened
 /// from stays in view, the one used longest ago gives way whichever other is
 /// pressed, and it is back when Send goes.

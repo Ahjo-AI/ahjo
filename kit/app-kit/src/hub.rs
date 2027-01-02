@@ -22,7 +22,7 @@ use crate::theme::{Direction, Theme};
 use ahjo_core::{Error, NodeId};
 use gpui::{
     AnyEntity, AnyView, AnyWeakEntity, App, AppContext, Context, Entity, EventEmitter,
-    SystemNotification,
+    SystemNotification, Window,
 };
 use std::any::{TypeId, type_name};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -835,35 +835,6 @@ impl Hub {
         cx.notify();
     }
 
-    /// The panel's width as dragged; `keep` writes it for the next run.
-    pub fn set_panel_width(&mut self, width: f32, keep: bool, cx: &mut Context<Self>) {
-        self.settings.panel_width = crate::settings::panel_width(width);
-        if keep {
-            self.save(cx);
-        }
-        cx.notify();
-    }
-
-    /// The height of `name`, there for one act under the panel's tabs, as
-    /// dragged, or none for its share; `keep` writes it for the next run.
-    pub fn set_passing_height(
-        &mut self,
-        name: &str,
-        height: Option<f32>,
-        keep: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let heights = &mut self.settings.passing_heights;
-        match height {
-            Some(height) => drop(heights.insert(name.to_string(), height)),
-            None => drop(heights.remove(name)),
-        }
-        if keep {
-            self.save(cx);
-        }
-        cx.notify();
-    }
-
     /// The panel's width beside page `page`: the wide one as dragged while
     /// content that shows stands in columns, else the one as dragged;
     /// `None` while it shows nothing there.
@@ -875,16 +846,6 @@ impl Hub {
                 self.settings.panel_width
             }
         })
-    }
-
-    /// The panel's width as dragged while showing columns; `keep` writes
-    /// it for the next run.
-    pub fn set_wide_panel_width(&mut self, width: f32, keep: bool, cx: &mut Context<Self>) {
-        self.settings.wide_panel_width = crate::settings::panel_width(width);
-        if keep {
-            self.save(cx);
-        }
-        cx.notify();
     }
 
     /// Content `name` stands in columns while `wide`, wherever it is in the
@@ -900,32 +861,36 @@ impl Hub {
         }
     }
 
-    /// The side panel's width as dragged; `keep` writes it for the next run.
-    pub fn set_side_width(&mut self, width: f32, keep: bool, cx: &mut Context<Self>) {
-        self.settings.side_width = crate::settings::side_width(width);
+    /// A size in the settings as `set` leaves it; `keep` writes it for the
+    /// next run.
+    pub fn set_size(
+        &mut self,
+        keep: bool,
+        cx: &mut Context<Self>,
+        set: impl FnOnce(&mut Settings),
+    ) {
+        set(&mut self.settings);
         if keep {
             self.save(cx);
         }
         cx.notify();
     }
 
-    /// The width of the column `name` as dragged, or its first again; `keep`
-    /// writes it for the next run.
-    pub fn set_column(
-        &mut self,
-        name: &str,
-        width: Option<f32>,
-        keep: bool,
-        cx: &mut Context<Self>,
-    ) {
-        match width {
-            Some(width) => self.settings.columns.insert(name.to_owned(), width),
-            None => self.settings.columns.remove(name),
-        };
-        if keep {
-            self.save(cx);
+    /// What a grip ([`crate::widgets::grip`]) hands on, put in the settings
+    /// by `set`.
+    pub fn on_sized<F>(
+        hub: &Entity<Self>,
+        set: F,
+    ) -> impl Fn(Option<f32>, bool, &mut Window, &mut App) + use<F>
+    where
+        F: Fn(&mut Settings, Option<f32>) + 'static,
+    {
+        let hub = hub.clone();
+        move |size, keep, _, cx| {
+            hub.update(cx, |h, cx| {
+                h.set_size(keep, cx, |settings| set(settings, size))
+            })
         }
-        cx.refresh_windows();
     }
 
     /// The width the side panel takes from the window: as dragged while

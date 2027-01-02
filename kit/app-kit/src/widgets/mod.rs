@@ -11,6 +11,7 @@ pub mod drag;
 pub mod field;
 pub mod finder;
 pub mod fit;
+pub mod grip;
 pub mod inline_edit;
 pub mod kit;
 pub mod markdown;

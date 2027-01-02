@@ -13,10 +13,7 @@ use ahjo_app_kit::{
     menu::MenuRow,
     popup::OpensPopup,
     theme::{self, Theme, size},
-    widgets::{
-        kit::{self, GripEdge},
-        pane,
-    },
+    widgets::{grip, kit, pane},
 };
 use ahjo_host_contract::ProcessState;
 use gpui::{
@@ -41,7 +38,7 @@ impl Render for ProcessesPage {
             name: "processes.events",
             first: tokens::EVENTS_W,
             range: (tokens::EVENTS_MIN, most),
-            edge: GripEdge::Left,
+            edge: grip::Edge::Left,
         };
         let events_w = self.host.column_width(column, window, cx);
         let room = if below { content } else { content - events_w };
