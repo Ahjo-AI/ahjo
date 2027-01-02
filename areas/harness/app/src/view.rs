@@ -19,7 +19,7 @@ impl HarnessPage {
         let t = theme(cx).clone();
         let reports = self.harness_reports();
         let several = reports.len() > 1;
-        // Every tool and checkout any place reports, once, by id and name.
+        // Every tool and checkout any place reports, once, by id and path.
         let mut tools: Vec<&Tool> = vec![];
         let mut checkouts: Vec<&Checkout> = vec![];
         for (_, r) in &reports {
@@ -29,7 +29,7 @@ impl HarnessPage {
                 }
             }
             for c in &r.checkouts {
-                if checkouts.iter().all(|x| x.name != c.name) {
+                if checkouts.iter().all(|x| x.path != c.path) {
                     checkouts.push(c);
                 }
             }
@@ -146,17 +146,17 @@ impl HarnessPage {
             rows = rows.child(pane::label(&t, "Skills from"));
             for c in &checkouts {
                 let word = worst_word(reports.iter().filter_map(|(_, r)| {
-                    let mine = r.checkouts.iter().find(|x| x.name == c.name)?;
+                    let mine = r.checkouts.iter().find(|x| x.path == c.path)?;
                     agents::checkout_word(r, mine)
                 }));
                 let meta = word.map(|(w, tone)| (w, Some(tone_colour(&t, tone))));
                 rows = rows.child(self.row(
                     &t,
-                    &format!("agents-checkout-{}", c.name),
-                    &c.name,
+                    &format!("agents-checkout-{}", c.path),
+                    agents::called(c, checkouts.iter().copied()),
                     None,
                     meta,
-                    Chosen::Checkout(c.name.clone()),
+                    Chosen::Checkout(c.path.clone()),
                     cx,
                 ));
             }
@@ -193,9 +193,13 @@ impl HarnessPage {
                 Chosen::Tool(id) if tools.iter().any(|x| x.id == id) => {
                     self.tool_detail(&t, &reports, &id, several, cx)
                 }
-                Chosen::Checkout(name) if checkouts.iter().any(|c| c.name == name) => {
-                    self.checkout_detail(&t, &reports, &name, several, cx)
-                }
+                Chosen::Checkout(path) => match checkouts.iter().find(|c| c.path == path) {
+                    Some(c) => {
+                        let name = agents::called(c, checkouts.iter().copied());
+                        self.checkout_detail(&t, &reports, name, &path, several, cx)
+                    }
+                    None => self.overview(&t, &tools, &off, several, cx),
+                },
                 _ => self.overview(&t, &tools, &off, several, cx),
             }
         };
@@ -303,20 +307,14 @@ impl HarnessPage {
             words = words.debug_selector(move || selector);
         }
         let fix: AnyElement = match &o.fix {
-            Fix::Sync { path, setup } => {
-                let name = o.checkout.clone().unwrap_or_default();
-                div()
-                    .flex()
-                    .child(self.sync_button(t, node, &name, path, *setup, cx))
-                    .into_any_element()
-            }
-            Fix::Link { path } => {
-                let name = o.checkout.clone().unwrap_or_default();
-                div()
-                    .flex()
-                    .child(self.link_button(t, node, &name, path, cx))
-                    .into_any_element()
-            }
+            Fix::Sync { path, setup } => div()
+                .flex()
+                .child(self.sync_button(t, node, path, *setup, cx))
+                .into_any_element(),
+            Fix::Link { path } => div()
+                .flex()
+                .child(self.link_button(t, node, path, cx))
+                .into_any_element(),
             Fix::Words(w) => div()
                 .text_color(t.text2)
                 .child(w.clone())
@@ -340,8 +338,8 @@ impl HarnessPage {
             )
             .child(div().flex_none().max_w(px(tokens::FIX_W)).child(fix));
         match (&o.failure, &o.checkout) {
-            (Some(_), Some(name)) => {
-                let selector = format!("agents-sync-failure-{node}-{name}");
+            (Some(_), Some(path)) => {
+                let selector = format!("agents-sync-failure-{node}-{path}");
                 row.debug_selector(move || selector)
             }
             _ => row,
@@ -352,7 +350,6 @@ impl HarnessPage {
         &self,
         t: &Theme,
         node: &str,
-        name: &str,
         path: &str,
         setup: bool,
         cx: &mut Context<Self>,
@@ -364,7 +361,7 @@ impl HarnessPage {
             "Fetch and fast-forward to its upstream, in a new session"
         };
         let (n, p) = (node.to_string(), path.to_string());
-        let selector = format!("agents-sync-{node}-{name}");
+        let selector = format!("agents-sync-{node}-{path}");
         let b = kit::button(
             t,
             SharedString::from(format!("sync-{node}-{path}")),
@@ -385,13 +382,12 @@ impl HarnessPage {
         &self,
         t: &Theme,
         node: &str,
-        name: &str,
         path: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let busy = self.state.asked(agents::Asked::Link, node, path);
         let (n, p) = (node.to_string(), path.to_string());
-        let selector = format!("agents-link-{node}-{name}");
+        let selector = format!("agents-link-{node}-{path}");
         let b = kit::button(
             t,
             SharedString::from(format!("link-{node}-{path}")),
@@ -532,22 +528,23 @@ impl HarnessPage {
         t: &Theme,
         reports: &[(&str, &Report)],
         name: &str,
+        path: &str,
         several: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let at: Vec<(&str, &Report, &Checkout)> = reports
             .iter()
-            .filter_map(|(n, r)| Some((*n, *r, r.checkouts.iter().find(|c| c.name == name)?)))
+            .filter_map(|(n, r)| Some((*n, *r, r.checkouts.iter().find(|c| c.path == path)?)))
             .collect();
         let mut head = pane::head(t).child(pane::title(t, name.to_string()));
         for (node, r, c) in &at {
             let unlinked = agents::off(r)
                 .iter()
-                .any(|o| o.checkout.as_deref() == Some(name) && matches!(o.fix, Fix::Link { .. }));
+                .any(|o| o.checkout.as_deref() == Some(path) && matches!(o.fix, Fix::Link { .. }));
             if unlinked {
-                head = head.child(self.link_button(t, node, &c.name, &c.path, cx));
+                head = head.child(self.link_button(t, node, path, cx));
             }
-            head = head.child(self.sync_button(t, node, &c.name, &c.path, c.setup.is_some(), cx));
+            head = head.child(self.sync_button(t, node, path, c.setup.is_some(), cx));
         }
         let mut body = div().flex().flex_col().gap(px(size::SECTION_GAP));
         for (node, r, c) in &at {
@@ -557,12 +554,16 @@ impl HarnessPage {
                 .child(pane::line(
                     t,
                     "Path",
-                    div().child(ahjo_app_kit::widgets::select::words(c.path.clone())),
+                    div().child(ahjo_app_kit::widgets::select::words(path.to_owned())),
                 ))
                 .child(pane::line(
                     t,
                     "At",
                     div()
+                        .debug_selector({
+                            let commit = c.commit.clone().unwrap_or_default();
+                            move || format!("agents-commit-{commit}")
+                        })
                         .flex()
                         .gap(px(size::HEAD_GAP))
                         .child(ahjo_app_kit::widgets::select::words(format!(
@@ -596,7 +597,7 @@ impl HarnessPage {
             ));
             let mine: Vec<Off> = agents::off(r)
                 .into_iter()
-                .filter(|o| o.checkout.as_deref() == Some(name))
+                .filter(|o| o.checkout.as_deref() == Some(path))
                 .collect();
             // What is off, first; its Link and Sync are in the head.
             for o in &mine {
@@ -613,7 +614,7 @@ impl HarnessPage {
                 }
                 let mut line = pane::line(t, "To fix", value);
                 if o.failure.is_some() {
-                    let selector = format!("agents-sync-failure-{node}-{name}");
+                    let selector = format!("agents-sync-failure-{node}-{path}");
                     line = line.debug_selector(move || selector);
                 }
                 lines = div().flex().flex_col().child(line).child(lines);

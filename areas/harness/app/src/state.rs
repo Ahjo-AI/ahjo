@@ -275,15 +275,25 @@ pub enum Fix {
 /// skills it gives, with what is wrong and its fix.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Off {
-    /// The harness's or the checkout's name.
+    /// What the harness or the checkout is called.
     pub subject: String,
-    /// The checkout's name, for a checkout.
+    /// The checkout's path, for a checkout.
     pub checkout: Option<String>,
     pub what: String,
     /// The sync failure's words, when a sync failed.
     pub failure: Option<String>,
     pub tone: Tone,
     pub fix: Fix,
+}
+
+/// What `c` is called: its name, or its path where another in `all` has
+/// that name too.
+pub fn called<'a>(c: &'a Checkout, all: impl IntoIterator<Item = &'a Checkout>) -> &'a str {
+    let is_twin = |x: &Checkout| x.name == c.name && x.path != c.path;
+    match all.into_iter().any(is_twin) {
+        true => &c.path,
+        false => &c.name,
+    }
 }
 
 fn names(list: &std::collections::BTreeSet<String>) -> String {
@@ -386,8 +396,8 @@ pub fn off(r: &Report) -> Vec<Off> {
             })
         };
         out.push(Off {
-            subject: c.name.clone(),
-            checkout: Some(c.name.clone()),
+            subject: called(c, &r.checkouts).to_owned(),
+            checkout: Some(c.path.clone()),
             what: parts.join("; "),
             failure,
             tone,
@@ -430,7 +440,7 @@ pub enum Chosen {
     /// What is off across the agents, with its fixes.
     Overview,
     Tool(String),
-    /// A checkout by name: the same checkout on every device.
+    /// A checkout by path: the same checkout on every device.
     Checkout(String),
 }
 
