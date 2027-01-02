@@ -313,6 +313,30 @@ impl Terminals {
         !self.send.sending.is_empty() || self.send.uploading || self.send.waiting.is_some()
     }
 
+    /// A message is under way, or waits for the agent being launched for it.
+    fn is_on_its_way(&self) -> bool {
+        self.busy() || self.send.launch.is_some()
+    }
+
+    /// While a message is on its way Send takes up no other, and says so:
+    /// what it shows is that one. The keyboard is in the panel but in no
+    /// field, so what the user writes for the other joins neither that
+    /// message nor a terminal.
+    fn refuses_another(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.is_on_its_way() {
+            return false;
+        }
+        self.send_waits.is_due = false;
+        self.show_in_panel(surface::SEND, window, cx);
+        window.focus(&self.send_area, cx);
+        self.report(
+            "Send is still sending; hand it this again once it has.",
+            true,
+            None,
+        );
+        true
+    }
+
     fn open_send_from(
         &mut self,
         reference: Option<String>,
@@ -325,6 +349,20 @@ impl Terminals {
         // Opened with nothing new to hand over, Send shows what an agent
         // handed over for the same session.
         let is_bare = reference.is_none() || names_a_session;
+        // Opened again for the one session it stands at, it has nothing to
+        // change: what is written there goes to that session next.
+        let is_there = target.is_some()
+            && self.send.draft_for == target
+            && !self.send.new_agent
+            && self.send_targets.iter().eq(&target);
+        if self.is_on_its_way() && is_bare && is_there {
+            self.send_waits.is_due = false;
+            self.show_in_panel(surface::SEND, window, cx);
+            return;
+        }
+        if self.refuses_another(window, cx) {
+            return;
+        }
         let mut waits = self.send_waits.all.iter();
         match waits.position(|w| is_bare && w.target == target) {
             Some(at) => self.take_waiting(at, cx),
@@ -373,7 +411,7 @@ impl Terminals {
 
     /// Send is drawn: the user sees the first of what waits, if it is due.
     fn show_waiting(&mut self, cx: &mut Context<Self>) {
-        if self.send_waits.is_due && !self.busy() && !self.send_waits.all.is_empty() {
+        if self.send_waits.is_due && !self.is_on_its_way() && !self.send_waits.all.is_empty() {
             self.take_waiting(0, cx);
             self.send_waits.is_due = false;
         }
@@ -381,7 +419,7 @@ impl Terminals {
 
     /// Makes the one at `at` of what waits what Send shows.
     fn take_waiting(&mut self, at: usize, cx: &mut Context<Self>) {
-        if self.busy() {
+        if self.is_on_its_way() {
             return;
         }
         let Handed { reference, target } = self.send_waits.all.remove(at);
@@ -399,7 +437,7 @@ impl Terminals {
         names_a_session: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.busy() {
+        if self.is_on_its_way() {
             return;
         }
         // Each session has its own draft, kept, put away with Escape or
@@ -478,9 +516,9 @@ impl Terminals {
     }
 
     /// Send's launcher is done and goes: the keyboard stays on the To line,
-    /// or is in the message.
+    /// or in no field (`refuses_another`), or is in the message.
     pub(super) fn send_keep_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_adding(window, cx) {
+        if !self.is_adding(window, cx) && !self.send_area.is_focused(window) {
             field::focus(&self.send_message, window, cx);
         }
     }
@@ -542,11 +580,13 @@ impl Terminals {
         self.send_to_scroll.scroll_to_bottom();
     }
 
-    /// Whom it goes to is another choice now: how the last send went is over.
+    /// Whom it goes to is another choice now: how the last send went is over,
+    /// but for an unknown outcome, while that session is on the line.
     fn send_changed(&mut self) {
         self.send.said = None;
-        self.send.missed.clear();
-        self.send.stuck = false;
+        if !self.send.stuck {
+            self.send.missed.clear();
+        }
         self.send.is_strayed = false;
     }
 
@@ -598,6 +638,7 @@ impl Terminals {
     fn send_drop(&mut self, k: &Key, window: &mut Window, cx: &mut Context<Self>) {
         self.send_targets.retain(|t| t != k);
         self.send.missed.retain(|(t, _)| t != k);
+        self.send.stuck &= !self.send.missed.is_empty();
         self.send.pane = None;
         if self.send_targets.is_empty() {
             self.send_to_line(window, cx);
@@ -1040,14 +1081,7 @@ impl Terminals {
     /// while the last send is on its way: what it carries is cleared once
     /// it arrives.
     fn send_from(&mut self, session: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.busy() {
-            self.show_in_panel(surface::SEND, window, cx);
-            self.report(
-                "Send is still sending; hand it this again once it has.",
-                true,
-                None,
-            );
-            cx.notify();
+        if self.refuses_another(window, cx) {
             return false;
         }
         if self.peek.as_ref().is_some_and(|p| p.key == session) {

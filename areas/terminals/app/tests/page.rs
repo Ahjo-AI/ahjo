@@ -7429,6 +7429,123 @@ fn a_launch_taken_off_the_to_line_leaves_the_message_alone(cx: &mut TestAppConte
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// While a message is on its way, Send opened for another session or handed
+/// something says that it cannot be, and what is written then joins neither
+/// that message nor a terminal. Opened for its own session it goes on.
+#[gpui::test]
+fn send_on_its_way_refuses_another_aloud(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-busy") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "send-busy", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
+    let key = |name: &str| Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: name.into(),
+    };
+    let hand_over = |cx: &mut gpui::App| {
+        let ask = Ask::Send {
+            reference: "handed over".into(),
+            target: None,
+        };
+        toy.ask(ask, cx).unwrap();
+    };
+    let refused = |cx: &mut VisualTestContext, when: &str| {
+        cx.update(|window, cx| {
+            let p = page.read(cx);
+            assert!(p.send_area.is_focused(window), "{when}: in no field");
+            assert!(p.send.reference.as_deref() != Some("handed over"), "{when}");
+            assert!(p.send_targets.iter().eq([&key("alpha")]), "{when}");
+        });
+        until(cx, when, |cx| cx.debug_bounds("status").is_some());
+        cx.simulate_input("secret");
+        page.read_with(cx, |p, cx| {
+            let text = &p.send_message.read(cx).text;
+            assert!(!text.contains("secret"), "{when}: {text}");
+        });
+        let screen = tmux(&running, &["capture-pane", "-p", "-t", "alpha"]);
+        assert!(!screen.contains("secret"), "{when}: {screen}");
+    };
+    // The node's answer is heard only between two looks at the app.
+    for (words, is_handed) in [("echo one", false), ("echo two", true)] {
+        cx.update(|window, cx| {
+            page.update(cx, |p, cx| p.open_send(key("alpha"), window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input(words);
+        cx.update(|window, cx| {
+            page.update(cx, |p, cx| {
+                p.send_now(true, window, cx);
+                assert!(!p.send.sending.is_empty(), "under way");
+                p.open_send(key("alpha"), window, cx);
+                let message = p.send_message.read(cx);
+                assert!(message.is_focused(window), "its own session's");
+                if !is_handed {
+                    p.open_send(key("beta"), window, cx);
+                }
+            });
+            if is_handed {
+                hand_over(cx);
+            }
+        });
+        refused(cx, words);
+        until(cx, "it arrived", |cx| {
+            page.read_with(cx, |p, _| p.send.sending.is_empty())
+        });
+    }
+    // A new agent being launched for the message keeps it.
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.open_send(key("alpha"), window, cx);
+            p.send.new_agent = true;
+            p.send_launching(&running.node, 4242);
+            p.open_send(key("beta"), window, cx);
+        });
+        hand_over(cx);
+    });
+    refused(cx, "launching");
+    page.read_with(cx, |p, _| {
+        assert!(p.send.launch.is_some() && p.send.new_agent);
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A session whose last send may have arrived stays said so while it is on
+/// the To line, whatever comes beside it or in its place for a while.
+#[gpui::test]
+fn an_unknown_outcome_is_not_forgotten_with_a_new_agent(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-send-unknown") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "send-unknown", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    cx.simulate_keystrokes("ctrl-shift-enter");
+    until(cx, "Send opened", |cx| {
+        cx.debug_bounds("send-aimed-alpha").is_some()
+    });
+    page.update(cx, |p, cx| {
+        let alpha = p.send_targets[0].clone();
+        p.send.missed.push((alpha, "No answer.".into()));
+        p.send.stuck = true;
+        cx.notify();
+    });
+    add_to_send(cx, "send-target-first".into());
+    until(cx, "the new agent", |cx| {
+        cx.debug_bounds("send-aimed-new-agent").is_some()
+    });
+    click(cx, "send-drop-new-agent".into());
+    until(cx, "alpha back", |cx| {
+        cx.debug_bounds("send-aimed-alpha").is_some()
+    });
+    page.read_with(cx, |p, _| assert!(p.send.stuck));
+    click(cx, format!("send-drop-{}::alpha", running.node));
+    page.read_with(cx, |p, _| assert!(!p.send.stuck, "it is off the line"));
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// Two nodes may each have a session of one name: each is told from the other
 /// on its chip and its row, taken off alone, and never added by the name.
 #[gpui::test]

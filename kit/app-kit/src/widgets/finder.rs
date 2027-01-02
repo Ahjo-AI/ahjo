@@ -606,9 +606,12 @@ impl Render for Finder {
             let has_it = |c: &Choice| fuzzy::find(&words, &c.label).is_some();
             let said = match self.added.iter().find(|c| has_it(c)) {
                 Some(added) => format!("{} is added already", added.label),
+                // The first row stands there, and it is what they say.
+                None if self.first.as_ref().is_some_and(has_it) => return None,
                 None => format!("Nothing here matches “{}”", words.trim()),
             };
-            kit::note(&t, said, Some(t.dim)).px(px(8.)).py(px(4.))
+            let note = kit::note(&t, said, Some(t.dim));
+            Some(note.px(px(8.)).py(px(4.)))
         });
         let listed = !self.typed_only || !words.trim().is_empty() || self.lit().is_some();
         div()
@@ -632,7 +635,7 @@ impl Render for Finder {
                 )
             })
             .when(listed, |d| d.child(list))
-            .children(nothing)
+            .children(nothing.flatten())
     }
 }
 
