@@ -7,7 +7,8 @@
 //! which `bd` reads from it, with the prefix of its issues' ids
 //! (`issue_prefix`), by which an issue finds its project.
 //!
-//! Walked when asked, never on a timer: the first ask walks; a later one
+//! Walked when asked, never on a timer: the first ask walks, and who asks
+//! meanwhile shares that walk; a later one
 //! answers the last walk at once and, if it is older than [`FRESH`], walks
 //! again behind it, so a project made since shows on the next ask. A
 //! store's name and status are read again only once it changed (its Dolt
@@ -227,8 +228,11 @@ pub struct Projects {
     /// The folder `~` names, where the walk looks unless the launcher says.
     home: Option<PathBuf>,
     last: Mutex<Option<Walked>>,
-    /// A walk behind an answer is running.
+    /// A walk behind an answer is running, or waits for its turn.
     walking: Mutex<bool>,
+    /// Held by the one walk that runs. Let go however it ends, so that who
+    /// waits for it walks in its place if it found nothing.
+    turn: tokio::sync::Mutex<()>,
     /// Each store's register as last read, with its marker then.
     registers: Mutex<HashMap<String, (Vec<u8>, Register)>>,
     /// Told when a walk ends, and when what a session's folder is changes.
@@ -243,6 +247,7 @@ impl Projects {
             home,
             last: Mutex::new(None),
             walking: Mutex::new(false),
+            turn: tokio::sync::Mutex::new(()),
             registers: Mutex::new(HashMap::new()),
             found: watch::channel(()).0,
         }
@@ -285,7 +290,7 @@ impl Projects {
         let search = self.clone();
         tokio::spawn(async move {
             let roots = search.roots();
-            search.walk(roots).await;
+            search.walk(roots, Instant::now()).await;
             *search.walking.lock().unwrap() = false;
             search.tell();
         });
@@ -306,6 +311,7 @@ impl Projects {
     /// walk if there was one of these roots, walking again behind it once
     /// it is older than [`FRESH`]; else a walk now.
     pub async fn list(self: &Arc<Self>) -> Arc<Vec<ProjectSummary>> {
+        let asked = Instant::now();
         let roots = self.roots();
         let (known, stale) = {
             let last = self.last.lock().unwrap();
@@ -320,17 +326,26 @@ impl Projects {
             }
             return projects;
         }
-        self.walk(roots).await
+        self.walk(roots, asked).await
     }
 
-    /// Walks `roots` and reads each store found, keeping the answer.
-    async fn walk(self: &Arc<Self>, roots: Vec<PathBuf>) -> Arc<Vec<ProjectSummary>> {
+    /// Walks `roots` and reads each store found, keeping the answer. One walk
+    /// runs at a time, and answers all who `asked` before it ended.
+    async fn walk(&self, roots: Vec<PathBuf>, asked: Instant) -> Arc<Vec<ProjectSummary>> {
+        let _turn = self.turn.lock().await;
+        if let Some(w) = self.last.lock().unwrap().as_ref()
+            && w.roots == roots
+            && w.at >= asked
+        {
+            return w.projects.clone();
+        }
         let began = Instant::now();
-        let paths = {
+        let found = {
             let roots = roots.clone();
-            tokio::task::spawn_blocking(move || find(&roots))
-                .await
-                .unwrap_or_default()
+            tokio::task::spawn_blocking(move || find(&roots)).await
+        };
+        let Ok(paths) = found else {
+            return Arc::default();
         };
         let projects: Vec<ProjectSummary> = futures_util::stream::iter(paths)
             .map(|path| self.project(path))
@@ -572,6 +587,51 @@ mod tests {
             "/srv/games/valjas"
         );
         assert_eq!(matching(&projects, "", false).len(), 2);
+    }
+
+    /// Who asks while the first walk runs shares it (ahjo-a1koh), and is not
+    /// left waiting when the one who began it goes away.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn three_who_ask_during_the_first_walk_share_it() {
+        let dir = ahjo_testkit::fresh_dir("projects-shared");
+        let bd = ahjo_testkit::beads::fake_bd(&dir);
+        let folder = dir.join("srv/store");
+        ahjo_testkit::beads::store(&folder, "st");
+        let conf = dir.join("launch.conf");
+        std::fs::write(&conf, format!("root {}\n", dir.join("srv").display())).unwrap();
+        let fresh = || {
+            let launcher = Arc::new(Launcher::load(conf.clone()).unwrap());
+            Arc::new(Projects::new(launcher, bd.display().to_string(), None))
+        };
+        // Each walk tells who watches once.
+        let walks = |projects: &Arc<Projects>| {
+            let mut told = projects.watch();
+            let count = Arc::new(Mutex::new(0));
+            let counted = count.clone();
+            tokio::spawn(async move {
+                while told.changed().await.is_ok() {
+                    *counted.lock().unwrap() += 1;
+                }
+            });
+            count
+        };
+
+        let projects = fresh();
+        let count = walks(&projects);
+        let (a, b, c) = tokio::join!(projects.list(), projects.list(), projects.list());
+        assert_eq!(a.len(), 1);
+        assert!(Arc::ptr_eq(&a, &b) && Arc::ptr_eq(&b, &c), "one answer");
+        tokio::task::yield_now().await;
+        assert_eq!(*count.lock().unwrap(), 1);
+
+        let projects = fresh();
+        let mut gone = Box::pin(projects.list());
+        assert!(futures_util::FutureExt::now_or_never(&mut gone).is_none());
+        let (b, c, ()) = tokio::join!(projects.list(), projects.list(), async { drop(gone) });
+        assert_eq!(b.len(), 1);
+        assert!(Arc::ptr_eq(&b, &c), "the next one's walk, shared");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
