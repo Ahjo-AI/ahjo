@@ -367,7 +367,7 @@ impl HarnessPage {
         let selector = format!("agents-sync-{node}-{name}");
         let b = kit::button(
             t,
-            SharedString::from(format!("sync-{node}-{name}")),
+            SharedString::from(format!("sync-{node}-{path}")),
             if busy { "Syncing…" } else { "Sync" },
             Kind::Plain,
         )
@@ -394,7 +394,7 @@ impl HarnessPage {
         let selector = format!("agents-link-{node}-{name}");
         let b = kit::button(
             t,
-            SharedString::from(format!("link-{node}-{name}")),
+            SharedString::from(format!("link-{node}-{path}")),
             if busy { "Linking…" } else { "Link" },
             Kind::Plain,
         )

@@ -140,7 +140,7 @@ fn agent_view_reads_a_folder_and_saves_an_instruction_in_place(cx: &mut TestAppC
         r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl -u me:wren x"}]}]}}"#;
     std::fs::write(&settings_file, written).unwrap();
     click(cx, "shape-refresh");
-    click(cx, "shape-hook-Stop-0-0");
+    click(cx, "shape-hook-~/.claude/settings.json-Stop-0-0");
     click(cx, "shape-hook-field-Timeout");
     cx.simulate_input("7");
     click(cx, "shape-hook-save");
@@ -156,7 +156,7 @@ fn agent_view_reads_a_folder_and_saves_an_instruction_in_place(cx: &mut TestAppC
     let file = settings_file.clone();
     let reload = |cx: &mut VisualTestContext, matcher: &str, run: &str, second: &'static str| {
         let hook = |run: &str| serde_json::json!({"type": "command", "command": run});
-        let event = second.split('-').nth(2).unwrap();
+        let event = second.split('-').nth(3).unwrap();
         let hooks = serde_json::json!({
             "Stop": [{"matcher": matcher, "hooks": [hook(run)]}],
             event: [{"hooks": [hook("x")]}],
@@ -166,8 +166,13 @@ fn agent_view_reads_a_folder_and_saves_an_instruction_in_place(cx: &mut TestAppC
         click(cx, "shape-refresh");
         until(cx, second, |cx| cx.debug_bounds(second).is_some());
     };
-    reload(cx, "", "curl -u me:wren x", "shape-hook-PreCompact-0-0");
-    click(cx, "shape-hook-Stop-0-0");
+    reload(
+        cx,
+        "",
+        "curl -u me:wren x",
+        "shape-hook-~/.claude/settings.json-PreCompact-0-0",
+    );
+    click(cx, "shape-hook-~/.claude/settings.json-Stop-0-0");
     until(cx, "the hook open", |cx| {
         cx.debug_bounds("shape-hook-save").is_some()
     });
@@ -175,7 +180,7 @@ fn agent_view_reads_a_folder_and_saves_an_instruction_in_place(cx: &mut TestAppC
         cx,
         "Bash",
         "curl -u me:robin x",
-        "shape-hook-SubagentStop-0-0",
+        "shape-hook-~/.claude/settings.json-SubagentStop-0-0",
     );
     closed(cx, "the hook whose place another took");
     // The folder is remembered for the next start.
@@ -345,9 +350,10 @@ fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppConte
     });
     assert!(cx.debug_bounds("shape-setting-add").is_some());
     click(cx, "shape-harness-agy");
+    let hook = "shape-hook-~/.gemini/config/hooks.json-a-Stop-0-0";
     let changes = [
         "shape-hook-add",
-        "shape-hook-Stop-0-0-switch",
+        &*format!("{hook}-switch").leak(),
         "shape-setting-add",
         "shape-edit",
         "shape-save",
@@ -362,7 +368,7 @@ fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppConte
         }
     };
     until(cx, "Antigravity's hook", |cx| {
-        cx.debug_bounds("shape-hook-Stop-0-0").is_some()
+        cx.debug_bounds(hook).is_some()
     });
     none(cx, "nothing open");
     click(cx, "shape-instruction-1");
@@ -380,7 +386,7 @@ fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppConte
     });
     none(cx, "a file open");
     for (part, shown) in [
-        ("shape-hook-Stop-0-0", "shape-shown-Hook"),
+        (hook, "shape-shown-Hook"),
         ("shape-setting-0", "shape-shown-Setting"),
     ] {
         click(cx, part);
@@ -424,7 +430,10 @@ fn a_hook_keeps_what_its_form_leaves_and_loses_what_was_emptied(cx: &mut TestApp
         (saved["hooks"]["PreToolUse"].clone(), text)
     };
     let mut last = String::new();
-    for row in ["shape-hook-PreToolUse-0-0", "shape-hook-PreToolUse-0-2"] {
+    for row in [
+        "shape-hook-~/.claude/settings.json-PreToolUse-0-0",
+        "shape-hook-~/.claude/settings.json-PreToolUse-0-2",
+    ] {
         // Whole at once: the page may still be reading it after the last save.
         let next = file.with_extension("next");
         std::fs::write(&next, &text).unwrap();
@@ -434,7 +443,7 @@ fn a_hook_keeps_what_its_form_leaves_and_loses_what_was_emptied(cx: &mut TestApp
         assert_eq!(hooks, before, "{row}");
         last = now;
     }
-    click(cx, "shape-hook-PreToolUse-0-1");
+    click(cx, "shape-hook-~/.claude/settings.json-PreToolUse-0-1");
     for field in ["shape-hook-field-Matching", "shape-hook-field-Timeout"] {
         click(cx, field);
         cx.simulate_keystrokes("ctrl-a backspace");
@@ -505,13 +514,14 @@ fn a_switched_hook_leaves_the_open_edit_and_forms_take_the_keyboard(cx: &mut Tes
     click(cx, "shape-edit");
     cx.simulate_keystrokes("ctrl-end");
     cx.simulate_input("Say why.");
-    click(cx, "shape-hook-Stop-0-0-switch");
+    click(cx, "shape-hook-~/.claude/settings.json-Stop-0-0-switch");
     until(cx, "the hook switched off", |_| {
         !on_disk().contains("echo stop")
     });
     // The list read again after the switch is what used to close the file.
     until(cx, "the hook shown as off", |cx| {
-        cx.debug_bounds("shape-hook-Stop-0-0-off").is_some()
+        cx.debug_bounds("shape-hook-~/.claude/settings.json-Stop-0-0-off")
+            .is_some()
     });
     assert!(
         cx.debug_bounds("shape-save").is_some(),
@@ -731,8 +741,44 @@ fn a_file_is_saved_while_a_hook_is_being_saved(cx: &mut TestAppContext) {
     });
     late.release.store(1, SeqCst);
     until(cx, "the hook on the page", |cx| {
-        cx.debug_bounds("shape-hook-SessionStart-0-0").is_some()
+        cx.debug_bounds("shape-hook-~/.claude/settings.json-SessionStart-0-0")
+            .is_some()
     });
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// The same event hooked in the user's settings and in the project's: each
+/// row's switch changes its own file and leaves the other's (ahjo-s3kcz).
+#[gpui::test]
+fn a_hooks_switch_changes_its_own_file_alone(cx: &mut TestAppContext) {
+    let running = start();
+    let settings = fresh_dir("ahjo-harness-page-two-files");
+    let mine = running.home.join(".claude/settings.json");
+    let project = running.home.join("proj/.claude/settings.json");
+    std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+    for (file, run) in [(&mine, "echo mine"), (&project, "echo ours")] {
+        let hook = serde_json::json!({"type": "command", "command": run});
+        let hooks = serde_json::json!({"hooks": {"Stop": [{"hooks": [hook]}]}});
+        std::fs::write(file, hooks.to_string()).unwrap();
+    }
+    let cx = on_the_project(&running, &settings, cx);
+    let read = |file: &Path| std::fs::read_to_string(file).unwrap();
+    for (row, file, run, other) in [
+        ("~/.claude/settings.json", &mine, "echo mine", &project),
+        ("./.claude/settings.json", &project, "echo ours", &mine),
+    ] {
+        let left = read(other);
+        let hook = format!("shape-hook-{row}-Stop-0-0");
+        for (at, on) in [(hook.clone(), false), (format!("{hook}-off"), true)] {
+            app::click(cx, &format!("{at}-switch"));
+            until(cx, &format!("{row} switched, on: {on}"), |_| {
+                read(file).contains(run) == on
+            });
+            assert_eq!(read(other), left, "{row} changed the other file");
+        }
+        // Shown as on again, so the page has read both files since.
+        until(cx, "the hook back on", |cx| bounds(cx, &hook).is_some());
+    }
     std::fs::remove_dir_all(settings).unwrap();
 }
 
@@ -809,8 +855,8 @@ fn a_narrow_window_keeps_every_row_whole(cx: &mut TestAppContext) {
             "shape-instruction-1-name",
             "shape-skill-0-about",
             "shape-event-Stop",
-            "shape-hook-Stop-0-0",
-            "shape-hook-Stop-0-0-switch",
+            "shape-hook-~/.claude/settings.json-Stop-0-0",
+            "shape-hook-~/.claude/settings.json-Stop-0-0-switch",
         ] {
             let at = cx.debug_bounds(part).expect(part);
             assert!(at.right() <= px(width), "{part} at {width}: {at:?}");
@@ -821,7 +867,7 @@ fn a_narrow_window_keeps_every_row_whole(cx: &mut TestAppContext) {
             );
         }
     }
-    click(cx, "shape-hook-Stop-0-0");
+    click(cx, "shape-hook-~/.claude/settings.json-Stop-0-0");
     // The form's title is whole, below what stands beside it if need be.
     for width in [500., 450., narrowest] {
         cx.simulate_resize(size(px(width), px(2400.)));
@@ -950,7 +996,8 @@ fn an_open_skill_stays_when_its_device_is_back(cx: &mut TestAppContext) {
     )
     .unwrap();
     click(two.cx, "harness-sub-skills");
-    click(two.cx, "skill-solo");
+    let solo = format!("skill-{}", skill.join("SKILL.md").display());
+    app::click(two.cx, &solo);
     // Its text is there once it can be edited.
     until(two.cx, "its text", |cx| {
         click(cx, "skill-edit");
@@ -960,16 +1007,12 @@ fn an_open_skill_stays_when_its_device_is_back(cx: &mut TestAppContext) {
     until(two.cx, "only read", |cx| bounds(cx, "skill-edit").is_some());
     cut_off(&mut two);
     click(two.cx, "agents-refresh");
-    until(two.cx, "no list of it", |cx| {
-        bounds(cx, "skill-solo").is_none()
-    });
+    until(two.cx, "no list of it", |cx| bounds(cx, &solo).is_none());
     bring_back(&mut two);
     // Twice: the Agent view's own read, begun before these, is in by then.
-    until(two.cx, "the list", |cx| bounds(cx, "skill-solo").is_some());
+    until(two.cx, "the list", |cx| bounds(cx, &solo).is_some());
     click(two.cx, "agents-refresh");
-    until(two.cx, "the list again", |cx| {
-        bounds(cx, "skill-solo").is_some()
-    });
+    until(two.cx, "the list again", |cx| bounds(cx, &solo).is_some());
     click(two.cx, "skill-edit");
     until(two.cx, "its editor", |cx| {
         bounds(cx, "skill-save").is_some()
@@ -981,6 +1024,80 @@ fn an_open_skill_stays_when_its_device_is_back(cx: &mut TestAppContext) {
         std::fs::read_to_string(skill.join("SKILL.md")).is_ok_and(|t| t.ends_with("Typed"))
     });
     std::fs::remove_dir_all(two.dir).unwrap();
+}
+
+/// The laptop's Skills are asked for and the desk chosen before it answers:
+/// that it never did is not said on the desk's list (ahjo-s3kcz).
+#[gpui::test]
+fn one_devices_late_failure_is_not_said_on_anothers_skills(cx: &mut TestAppContext) {
+    let mut two = on_a_laptop_of_two(cx);
+    // A folder both have, as the same path.
+    let shared = two.dir.join("both");
+    let skill = shared.join(".claude/skills/tidy/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(&skill, "---\nname: tidy\ndescription: Tidies\n---\n").unwrap();
+    click(two.cx, "shape-folder");
+    two.cx.simulate_input(&shared.to_string_lossy());
+    two.cx.simulate_keystrokes("enter");
+    let chosen = format!("shape-dir-{}", shared.display());
+    until(two.cx, "the folder both have", |cx| {
+        bounds(cx, &chosen).is_some()
+    });
+    two.door.set(Way::Hung);
+    click(two.cx, "harness-sub-skills");
+    two.cx.run_until_parked();
+    click(two.cx, "harness-sub-agent");
+    app::click(two.cx, &format!("shape-node-{}", two.nodes[1].id));
+    click(two.cx, "harness-sub-skills");
+    let tidy = format!("skill-{}", skill.display());
+    until(two.cx, "the desk's skills", |cx| {
+        bounds(cx, &tidy).is_some()
+    });
+    // What the laptop was asked fails now.
+    cut_off(&mut two);
+    for _ in 0..50 {
+        two.cx.run_until_parked();
+        assert!(bounds(two.cx, "skills-error").is_none());
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(bounds(two.cx, &tidy).is_some());
+    std::fs::remove_dir_all(two.dir).unwrap();
+}
+
+/// The user's skill and the project's may have one name: each row opens its
+/// own (ahjo-s3kcz).
+#[gpui::test]
+fn two_skills_of_one_name_each_open_their_own(cx: &mut TestAppContext) {
+    let running = start();
+    let settings = fresh_dir("ahjo-harness-page-one-name");
+    let skills = ["", "proj/"].map(|at| {
+        let skill = running.home.join(format!("{at}.claude/skills/tidy"));
+        std::fs::create_dir_all(&skill).unwrap();
+        let text = "---\nname: tidy\ndescription: Tidies\n---\n";
+        std::fs::write(skill.join("SKILL.md"), text).unwrap();
+        skill.join("SKILL.md")
+    });
+    let cx = on_the_project(&running, &settings, cx);
+    let chosen = format!("shape-dir-{}", running.home.join("proj").display());
+    until(cx, "the project", |cx| bounds(cx, &chosen).is_some());
+    click(cx, "harness-sub-skills");
+    for skill in &skills {
+        app::click(cx, &format!("skill-{}", skill.display()));
+        until(cx, "its text to edit", |cx| {
+            click(cx, "skill-edit");
+            bounds(cx, "skill-save").is_some()
+        });
+        cx.simulate_keystrokes("ctrl-end");
+        cx.simulate_input("Mine");
+        click(cx, "skill-save");
+        until(cx, "what was typed, in this one", |_| {
+            std::fs::read_to_string(skill).unwrap().ends_with("Mine")
+        });
+        until(cx, "the editor closed", |cx| {
+            bounds(cx, "skill-edit").is_some()
+        });
+    }
+    std::fs::remove_dir_all(settings).unwrap();
 }
 
 /// A file picked while its device is away is read once it is back.

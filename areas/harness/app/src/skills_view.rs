@@ -14,7 +14,9 @@ use gpui::{Context, Div, SharedString, div, prelude::*, px};
 /// What the catalog read: each harness's view of one folder.
 #[derive(Default)]
 pub(crate) struct Catalog {
-    pub dir: String,
+    /// The read it shows, or waits for: what an earlier one answers, of
+    /// another folder or device, is not for it.
+    pub read: u64,
     pub shapes: Vec<Shape>,
     pub error: Option<String>,
     /// The skill opened, by its file.
@@ -101,6 +103,10 @@ impl HarnessPage {
     /// Reads every harness's skills for the Agent view's folder, or the
     /// home folder before one is picked.
     pub(crate) fn catalog_load(&mut self, cx: &mut Context<Self>) {
+        let read = self.shape.next_read();
+        self.catalog.read = read;
+        self.catalog.shapes.clear();
+        self.catalog.error = None;
         let dir = if self.shape.dir.is_empty() {
             "~".to_owned()
         } else {
@@ -112,18 +118,15 @@ impl HarnessPage {
                 None => return,
             }
         }
-        self.catalog.dir = dir.clone();
-        self.catalog.shapes.clear();
         let node = self.shape.node.clone();
         for harness in sh::HARNESSES.iter().filter(|h| h.reads) {
             let input = ahjo_harness_contract::commands::ShowShape {
                 dir: dir.clone(),
                 harness: Some(harness.id.into()),
             };
-            let asked = dir.clone();
             self.harness_call(&node, input, cx, move |page, answer, cx| {
                 let c = &mut page.catalog;
-                if c.dir != asked {
+                if c.read != read {
                     return;
                 }
                 match answer {
@@ -175,14 +178,16 @@ impl HarnessPage {
                 .child(kit::count(t, shown.len())),
         );
         if let Some(e) = &self.catalog.error {
-            rows = rows.child(div().px(px(size::ROW_PAD)).child(kit::note(
-                t,
-                e.clone(),
-                Some(t.error),
-            )));
+            rows = rows.child(
+                div()
+                    .debug_selector(|| "skills-error".into())
+                    .px(px(size::ROW_PAD))
+                    .child(kit::note(t, e.clone(), Some(t.error))),
+            );
         }
         for e in shown {
-            let selector = format!("skill-{}", e.name);
+            // Two skills may have one name.
+            let selector = format!("skill-{}", e.path);
             let path = e.path.clone();
             let chosen = self.catalog.chosen.as_deref() == Some(&e.path);
             let marks = if e.seen.is_empty() {

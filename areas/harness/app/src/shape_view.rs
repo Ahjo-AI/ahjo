@@ -282,6 +282,19 @@ fn facts(t: &Theme, shape: &Shape, fit: Fit) -> Div {
     section
 }
 
+/// What a hook's row is known by: its file and its place there, as two files
+/// may hook one event, and one file may name two hooks at one place.
+fn hook_id(h: &sh::Hook, shape: &Shape) -> String {
+    let file = sh::short(&h.file, shape.root.as_deref(), &shape.home_dir);
+    let at = &h.at;
+    let name = (at.name.as_ref()).map_or_else(String::new, |name| format!("-{name}"));
+    let off = if at.parked { "-off" } else { "" };
+    format!(
+        "shape-hook-{file}{name}-{}-{}-{}{off}",
+        at.event, at.group, at.index
+    )
+}
+
 /// A hook of a harness that is only shown, line by line.
 fn hook_lines(h: &sh::Hook) -> Vec<(&'static str, String)> {
     let mut lines = vec![("In", h.file.clone()), ("When", h.event.clone())];
@@ -1433,13 +1446,7 @@ impl HarnessPage {
             );
             for h in hooks {
                 let at = h.at.clone();
-                let id = format!(
-                    "shape-hook-{}-{}-{}{}",
-                    at.event,
-                    at.group,
-                    at.index,
-                    if at.parked { "-off" } else { "" }
-                );
+                let id = hook_id(h, shape);
                 let switch = {
                     let (file, at, was, on) = (h.file.clone(), at.clone(), h.run.clone(), h.on);
                     kit::toggle(t, SharedString::from(format!("{id}-switch")), on)

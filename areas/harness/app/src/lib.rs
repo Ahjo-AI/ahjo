@@ -284,7 +284,8 @@ impl Page for HarnessPage {
                     {
                         self.file_read(path.clone(), cx);
                     }
-                    if self.catalog.error.is_some() {
+                    let unread = self.catalog.error.is_some() || self.catalog.shapes.is_empty();
+                    if self.sub == Sub::Skills && unread {
                         self.catalog_load(cx);
                     }
                 }
@@ -296,6 +297,9 @@ impl Page for HarnessPage {
                     self.shape.node.clear();
                     let dir = self.shape.dir.clone();
                     self.shape_open(None, dir, None, cx);
+                    if self.sub == Sub::Skills {
+                        self.catalog_load(cx);
+                    }
                 }
                 None
             }
