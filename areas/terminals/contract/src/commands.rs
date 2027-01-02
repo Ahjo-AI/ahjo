@@ -90,7 +90,7 @@ pub const LAUNCH_TIMEOUT: std::time::Duration =
 pub struct SessionLaunch {
     /// An absolute folder, one under ~, or a fragment of a project's name as project search takes it.
     pub folder: String,
-    /// The agent's first message. Include the goal, decisions, constraints, what counts as done and links.
+    /// The agent's first message, as to a colleague: what is wanted and why, what is known or unsure, and room to disagree.
     #[schemars(extend("x-ahjo-cli-positional" = true))]
     pub brief: Option<String>,
     /// The issue the session is started for; refused when there is no such issue. The session is marked with it, and a brief ends with it. Without a brief, an agent is told to lead the issue.

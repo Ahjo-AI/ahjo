@@ -250,11 +250,14 @@ fn connector_rules(node: &NodeSection) -> String {
         "Hand work to an agent only when the user asks for it. First look for a session or \
         issue that already has it. If one does, send it there with session_reply, or \
         issue_comment through command_change. Else session_launch in the project's folder. \
-        The agent has not seen this chat, so the brief holds all it needs: what the user \
-        wants and why, the user's own words for each decision, what you know and where \
-        from, what you only guess, and what counts as done. Leave how to do it to the \
-        agent.{brief} Then check with session_show that it has taken the brief. Put \
-        anything more in one message and wait for its answer (wait long-polls).\n\n\
+        The agent is usually a stronger model than you, and has not seen this chat. Write \
+        to it as to a colleague you respect: relaxed, in whole sentences, with no headings \
+        or list of steps. Tell it what the user wants in the end and why, what they \
+        decided, in their own words, and what they only wondered about, what you know and \
+        where from, and what you are unsure of. Ask what it thinks, and leave it room to \
+        question the idea and find its own way. Add no conditions or approvals that the \
+        user did not ask for.{brief} Then check with session_show that it has taken the \
+        brief. Put anything more in one message and wait for its answer (wait long-polls).\n\n\
         command_search finds every command not listed here, such as project_search, issue_edit \
         and file_write, and tools to write and edit Brain pages: run one that only reads with \
         command_read, and a change with command_change. On the Desk, where agents ask the user \
@@ -644,7 +647,7 @@ mod tests {
                 assert!(!told.contains(word), "{}: {word} in {told}", set.name);
             }
             assert!(
-                told.contains("Leave how to do it to the agent. Then check"),
+                told.contains("that the user did not ask for. Then check"),
                 "{told}"
             );
         }
