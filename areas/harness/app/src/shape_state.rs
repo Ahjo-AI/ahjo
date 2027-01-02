@@ -107,6 +107,16 @@ impl ShapeView {
         holds(shape, &self.pick) && hook()
     }
 
+    /// `hook` as a change to it names it: its matcher only to a node that
+    /// takes one.
+    pub fn was(&self, hook: &Hook) -> HookWas {
+        let takes = self.shape.as_ref().is_some_and(|s| s.takes_matcher);
+        HookWas {
+            run: hook.run.clone(),
+            matcher: takes.then(|| hook.matcher.clone().unwrap_or_default()),
+        }
+    }
+
     pub fn hook(&self) -> Option<&Hook> {
         let Pick::Hook(file, at) = &self.pick else {
             return None;
@@ -431,6 +441,37 @@ pub fn harness_of(command: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An older node refuses a change that names a matcher, so it is sent
+    /// none (ahjo-8n1wd).
+    #[test]
+    fn a_matcher_is_named_to_a_node_that_takes_one() {
+        let hook = Hook::default();
+        for (takes_matcher, matcher) in [(false, None), (true, Some(String::new()))] {
+            let shape = Shape {
+                takes_matcher,
+                ..Shape::default()
+            };
+            let state = ShapeView {
+                shape: Some(shape),
+                ..ShapeView::default()
+            };
+            assert_eq!(state.was(&hook).matcher, matcher);
+        }
+        let switch = ahjo_harness_contract::commands::SwitchHook {
+            harness: "claude".into(),
+            file: "f".into(),
+            event: "Stop".into(),
+            group: 0,
+            index: 0,
+            was: "x".into(),
+            matcher: None,
+            parked: None,
+            on: true,
+        };
+        let sent = serde_json::to_value(&switch).unwrap();
+        assert!(sent.get("matcher").is_none(), "{sent}");
+    }
 
     #[test]
     fn a_reason_names_files_as_the_user_reads_them() {

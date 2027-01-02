@@ -443,10 +443,7 @@ pub fn hooks_in(file: &str, origin: Origin, v: &Value, on: bool) -> Vec<Hook> {
     };
     for (event, groups) in events {
         for (g, group) in groups.as_array().into_iter().flatten().enumerate() {
-            let matcher = group["matcher"]
-                .as_str()
-                .filter(|m| !m.is_empty() && *m != "*")
-                .map(str::to_owned);
+            let matcher = super::edit::group_matcher(group).map(str::to_owned);
             for (i, h) in group["hooks"].as_array().into_iter().flatten().enumerate() {
                 out.push(hook(file, origin, event, matcher.clone(), h, on, g, i));
             }

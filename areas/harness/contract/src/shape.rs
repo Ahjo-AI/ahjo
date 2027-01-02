@@ -331,6 +331,10 @@ pub struct Shape {
     /// What holds for the agent besides these: its model, its trust.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub facts: Vec<Fact>,
+    /// A change to a hook may name its matcher. An older node refuses one
+    /// that does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub takes_matcher: bool,
 }
 
 /// An instruction file, in the order the harness reads them.
@@ -536,27 +540,35 @@ pub struct HookSpec {
     pub timeout: Option<u64>,
 }
 
+/// A hook as it was read: one at its place that is not this has moved or
+/// changed since, and is not touched.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[serde(default)]
+pub struct HookWas {
+    pub run: String,
+    /// Empty for none. None where the caller does not say, as an older app.
+    pub matcher: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum HookChange {
     Add {
         hook: HookSpec,
     },
-    /// `was` is what the hook ran when it was read: a hook that has moved
-    /// or changed since is not touched.
     Set {
         at: HookAt,
-        was: String,
+        was: HookWas,
         hook: HookSpec,
     },
     Remove {
         at: HookAt,
-        was: String,
+        was: HookWas,
     },
     /// Off keeps the hook where Ahjo can put it back.
     Switch {
         at: HookAt,
-        was: String,
+        was: HookWas,
         on: bool,
     },
 }

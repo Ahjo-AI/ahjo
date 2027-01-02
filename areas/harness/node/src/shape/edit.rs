@@ -13,7 +13,7 @@ use ahjo_core::Error;
 use ahjo_harness_contract::commands::{HookEdited, SettingEdited};
 use ahjo_harness_contract::shape::Hook;
 use ahjo_harness_contract::shape::{
-    Harness, HookAt, HookChange, HookEdit, HookSpec, INVALID, NOT_FOUND, Origin, STALE,
+    Harness, HookAt, HookChange, HookEdit, HookSpec, HookWas, INVALID, NOT_FOUND, Origin, STALE,
     SettingEdit, Text, Write,
 };
 use ahjo_node_kit::whole_file;
@@ -267,6 +267,27 @@ pub fn runs(file: &str, event: &str, h: &Value, was: &str) -> bool {
     same(&run) || same(&kept::command(file, event, &run))
 }
 
+/// Whether `h`, a hook of `event` in `file` with its matcher, is the one that
+/// was read as `was`.
+pub fn is_it(file: &str, event: &str, (matcher, h): (Option<&str>, &Value), was: &HookWas) -> bool {
+    let has = matcher.unwrap_or_default();
+    let same_matcher = was.matcher.as_deref().is_none_or(|was| {
+        let was = some_matcher(was.trim()).unwrap_or_default();
+        was == has.trim() || was == kept::matcher(file, event, has).trim()
+    });
+    same_matcher && runs(file, event, h, &was.run)
+}
+
+/// What the hooks of `group`, a group in a settings file, match; none when
+/// that is everything.
+pub fn group_matcher(group: &Value) -> Option<&str> {
+    some_matcher(group["matcher"].as_str()?)
+}
+
+fn some_matcher(matcher: &str) -> Option<&str> {
+    Some(matcher).filter(|m| !m.is_empty() && *m != "*")
+}
+
 /// A new hook with its matcher.
 pub fn new_hook(spec: &HookSpec) -> Result<(Option<String>, Value), Error> {
     let mut h = json!({});
@@ -379,7 +400,7 @@ pub fn insert(v: &mut Value, event: &str, matcher: Option<&str>, h: Value) {
         v["hooks"][event] = json!([]);
     }
     let groups = v["hooks"][event].as_array_mut().expect("an array");
-    let same = |g: &Value| g["matcher"].as_str().filter(|m| !m.is_empty() && *m != "*") == matcher;
+    let same = |g: &Value| group_matcher(g) == matcher;
     if let Some(g) = groups.iter_mut().find(|g| same(g)) {
         if !g["hooks"].is_array() {
             g["hooks"] = json!([]);
@@ -395,14 +416,14 @@ pub fn insert(v: &mut Value, event: &str, matcher: Option<&str>, h: Value) {
 }
 
 /// Changes the hook at `at` in the settings value `v` of `file` to what
-/// `spec` asks, if it still runs `was`. It stays at its place, which others
+/// `spec` asks, if it is still `was`. It stays at its place, which others
 /// know it by, unless its event or matcher changes; then it goes where a new
 /// one would.
 pub fn set(
     v: &mut Value,
     file: &str,
     at: &HookAt,
-    was: &str,
+    was: &HookWas,
     spec: &HookSpec,
 ) -> Result<(), Error> {
     let mut without = v.clone();
@@ -419,12 +440,12 @@ pub fn set(
 }
 
 /// Takes the hook at `at` out of the settings value `v` of `file`, if it
-/// still runs `was`, with its matcher. Empty groups and events go with it.
+/// is still `was`, with its matcher. Empty groups and events go with it.
 pub fn take(
     v: &mut Value,
     file: &str,
     at: &HookAt,
-    was: &str,
+    was: &HookWas,
 ) -> Result<(Option<String>, Value), Error> {
     let gone = || {
         Error::new(
@@ -437,13 +458,10 @@ pub fn take(
     };
     let groups = v["hooks"][&at.event].as_array_mut().ok_or_else(gone)?;
     let group = groups.get_mut(at.group).ok_or_else(gone)?;
-    let matcher = group["matcher"]
-        .as_str()
-        .filter(|m| !m.is_empty() && *m != "*")
-        .map(str::to_owned);
+    let matcher = group_matcher(group).map(str::to_owned);
     let list = group["hooks"].as_array_mut().ok_or_else(gone)?;
     let h = list.get(at.index).ok_or_else(gone)?;
-    if !runs(file, &at.event, h, was) {
+    if !is_it(file, &at.event, (matcher.as_deref(), h), was) {
         return Err(gone());
     }
     let h = list.remove(at.index);
@@ -487,9 +505,11 @@ fn edited(named: &str, file: &str) -> Result<&'static Harness, Error> {
 fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
     let file = path(roots, &edit.file)?;
     let named = shown(&file);
-    let parked_at = |at: &HookAt, was: &str, list: &[Parked]| -> Result<usize, Error> {
+    let parked_at = |at: &HookAt, was: &HookWas, list: &[Parked]| -> Result<usize, Error> {
         let p = list.get(at.index).filter(|p| {
-            p.harness == "claude" && p.file == named && runs(&p.file, &p.event, &p.hook, was)
+            let hook = (p.matcher.as_deref(), &p.hook);
+            (p.harness == "claude" && p.file == named && p.event == at.event)
+                && is_it(&p.file, &p.event, hook, was)
         });
         p.map(|_| at.index).ok_or_else(|| {
             Error::new(
@@ -801,16 +821,23 @@ mod tests {
         );
         assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][1]["command"], "b");
         assert_eq!(v["hooks"]["PreToolUse"][1]["hooks"][0]["command"], "c");
+        let ran = |run: &str| HookWas {
+            run: run.into(),
+            matcher: None,
+        };
         let at = |group, index| HookAt {
             event: "PreToolUse".into(),
             group,
             index,
             ..HookAt::default()
         };
-        assert_eq!(take(&mut v, "", &at(0, 0), "b").unwrap_err().code, STALE);
-        take(&mut v, "", &at(1, 0), "c").unwrap();
-        take(&mut v, "", &at(0, 1), "b").unwrap();
-        let (m, h) = take(&mut v, "", &at(0, 0), "a").unwrap();
+        assert_eq!(
+            take(&mut v, "", &at(0, 0), &ran("b")).unwrap_err().code,
+            STALE
+        );
+        take(&mut v, "", &at(1, 0), &ran("c")).unwrap();
+        take(&mut v, "", &at(0, 1), &ran("b")).unwrap();
+        let (m, h) = take(&mut v, "", &at(0, 0), &ran("a")).unwrap();
         assert_eq!((m.as_deref(), &h["command"]), (Some("Bash"), &json!("a")));
         assert_eq!(v, json!({"model": "x"}));
     }

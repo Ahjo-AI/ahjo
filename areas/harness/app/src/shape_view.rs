@@ -717,7 +717,8 @@ impl HarnessPage {
                     group: at.group,
                     index: at.index,
                     parked: Some(at.parked),
-                    was,
+                    was: was.run,
+                    matcher: was.matcher,
                     new_event: Some(hook.event),
                     new_matcher: hook.matcher,
                     new_command: hook.command,
@@ -735,7 +736,8 @@ impl HarnessPage {
                     group: at.group,
                     index: at.index,
                     parked: Some(at.parked),
-                    was,
+                    was: was.run,
+                    matcher: was.matcher,
                 },
                 cx,
                 done,
@@ -749,7 +751,8 @@ impl HarnessPage {
                     group: at.group,
                     index: at.index,
                     parked: Some(at.parked),
-                    was,
+                    was: was.run,
+                    matcher: was.matcher,
                     on,
                 },
                 cx,
@@ -799,7 +802,7 @@ impl HarnessPage {
                 let matcher = hook.matcher.take().unwrap_or_default();
                 hook.matcher = (matcher != had).then_some(matcher);
                 hook.timeout = (hook.timeout != now.timeout).then(|| hook.timeout.unwrap_or(0));
-                let was = now.run.clone();
+                let was = self.shape.was(now);
                 self.hook_send(sh::HookChange::Set { at, was, hook }, file, cx)
             }
             _ => {}
@@ -1493,7 +1496,7 @@ impl HarnessPage {
                 let at = h.at.clone();
                 let id = hook_id(h, shape);
                 let switch = {
-                    let (file, at, was, on) = (h.file.clone(), at.clone(), h.run.clone(), h.on);
+                    let (file, at, was, on) = (h.file.clone(), at.clone(), self.shape.was(h), h.on);
                     kit::toggle(t, SharedString::from(format!("{id}-switch")), on)
                         .debug_selector({
                             let s = format!("{id}-switch");
@@ -1907,7 +1910,7 @@ impl HarnessPage {
                 }
                 let mut head = bar(cx).child(title(if new { "New hook" } else { "Hook" }.into()));
                 if let (Some(h), false) = (&hook, new) {
-                    let (file, at, was) = (h.file.clone(), h.at.clone(), h.run.clone());
+                    let (file, at, was) = (h.file.clone(), h.at.clone(), v.was(h));
                     head = head.child(
                         pane::act(t, "shape-hook-remove", "Remove")
                             .debug_selector(|| "shape-hook-remove".into())

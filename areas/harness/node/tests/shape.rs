@@ -979,6 +979,76 @@ async fn a_matcher_and_codex_trust_outlive_an_edit() {
     ended(node, &w).await;
 }
 
+/// Of hooks that run one command, a change reaches the one it names by its
+/// matcher, or none. An older app names no matcher, and is taken at its place
+/// as before (ahjo-8n1wd).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_never_reaches_another_hook_that_runs_the_same() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/hooks.json");
+    let node = started(&w).await;
+    let group = |matcher: &str| json!({"matcher": matcher, "hooks": [{"type": "command", "command": "echo same"}]});
+    let bare = json!({"hooks": [{"type": "command", "command": "echo same"}]});
+    let changes = [
+        ("harness_switch_hook", json!({"on": false})),
+        ("harness_edit_hook", json!({"new_command": "echo other"})),
+        ("harness_delete_hook", json!({})),
+    ];
+    for (harness, file) in [("claude", &claude), ("codex", &codex)] {
+        let named = |place: usize, more: &Value, matcher: Option<&str>| {
+            let mut input = json!({"harness": harness, "file": file, "event": "PreToolUse",
+                                   "group": place, "index": 0, "was": "echo same"});
+            let fields = input.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            fields.extend(matcher.map(|m| ("matcher".to_owned(), json!(m))));
+            input
+        };
+        for (command, more) in &changes {
+            // Bash's hook went on disk, so the others moved up.
+            let moved = json!({"hooks": {"PreToolUse": [group("Edit"), bare]}});
+            put(file, &moved.to_string());
+            for (place, was) in [(0, "Bash"), (0, ""), (1, "Edit")] {
+                let input = named(place, more, Some(was));
+                let refused = node.call(command, input).await.unwrap_err();
+                assert_eq!(refused.code, "harness_stale", "{harness} {command}");
+                assert_eq!(settings_in(file), moved);
+            }
+            for (place, was) in [(0, Some("Edit")), (1, Some("")), (1, Some("*")), (0, None)] {
+                put(file, &moved.to_string());
+                let input = named(place, more, was);
+                node.call(command, input).await.unwrap();
+            }
+        }
+    }
+    // Nor is one that was switched off.
+    put(
+        &claude,
+        &json!({"hooks": {"PreToolUse": [group("Bash"), group("Edit")]}}).to_string(),
+    );
+    let call = |place: usize, parked: bool, on: bool, matcher: &str| {
+        let input = json!({"harness": "claude", "file": claude, "event": "PreToolUse",
+                           "group": 0, "index": place, "was": "echo same", "parked": parked,
+                           "on": on, "matcher": matcher});
+        node.call("harness_switch_hook", input)
+    };
+    let asked = json!({"dir": w.dir, "harness": "claude"});
+    let seen = node.call("harness_show_shape", asked).await.unwrap();
+    assert_eq!(seen["takes_matcher"], true);
+    let all = seen["hooks"].as_array().unwrap();
+    let kept = all.iter().filter(|h| h["at"]["parked"] == true).count();
+    call(0, false, false, "Bash").await.unwrap();
+    call(0, false, false, "Edit").await.unwrap();
+    let refused = call(kept, true, true, "Edit").await.unwrap_err();
+    assert_eq!(refused.code, "harness_stale");
+    call(kept, true, true, "Bash").await.unwrap();
+    assert_eq!(
+        settings_in(&claude)["hooks"]["PreToolUse"],
+        json!([group("Bash")])
+    );
+    ended(node, &w).await;
+}
+
 /// What rests on a settings file names it in full, so that a chat which may
 /// not see the file is not told either.
 #[tokio::test(flavor = "multi_thread")]

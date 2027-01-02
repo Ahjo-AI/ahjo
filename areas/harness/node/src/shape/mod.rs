@@ -118,6 +118,7 @@ pub fn read(roots: &Roots, dir: &str, named: &str) -> Result<Shape, Error> {
     }
     shape.dir = dir.to_string_lossy().into_owned();
     shape.harness = harness.id.to_owned();
+    shape.takes_matcher = harness.edits;
     shape.home_dir = roots.home.dir.to_string_lossy().into_owned();
     Ok(shape)
 }

@@ -132,6 +132,10 @@ pub struct EditHook {
     pub index: usize,
     /// The command as harness show-shape gave it, or as the file has it.
     pub was: String,
+    /// The hook’s current matcher as harness show-shape gave it, "" for none.
+    /// Another hook at that place is then refused, also one that runs the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
     /// Whether the hook was switched off and kept aside.
     pub parked: Option<bool>,
     /// The replacement event. Omit it to keep the current event.
@@ -162,6 +166,10 @@ pub struct DeleteHook {
     pub index: usize,
     /// The command as harness show-shape gave it, or as the file has it.
     pub was: String,
+    /// The hook’s current matcher as harness show-shape gave it, "" for none.
+    /// Another hook at that place is then refused, also one that runs the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
     /// Whether the hook was switched off and kept aside.
     pub parked: Option<bool>,
 }
@@ -182,6 +190,10 @@ pub struct SwitchHook {
     pub index: usize,
     /// The command as harness show-shape gave it, or as the file has it.
     pub was: String,
+    /// The hook’s current matcher as harness show-shape gave it, "" for none.
+    /// Another hook at that place is then refused, also one that runs the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
     /// Whether the hook was switched off and kept aside.
     pub parked: Option<bool>,
     /// Whether the hook should be on.

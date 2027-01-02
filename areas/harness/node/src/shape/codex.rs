@@ -813,8 +813,10 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
             edit::take(&mut v, &key_file, at, was)?;
         }
         HookChange::Switch { at, was, on } => {
-            let h = &v["hooks"][&at.event][at.group]["hooks"][at.index];
-            if !edit::runs(&key_file, &at.event, h, was) {
+            let group = &v["hooks"][&at.event][at.group];
+            let h = &group["hooks"][at.index];
+            let matcher = edit::group_matcher(group);
+            if !edit::is_it(&key_file, &at.event, (matcher, h), was) {
                 return Err(Error::new(
                     STALE,
                     "the hook changed since it was read; read it again",

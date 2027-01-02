@@ -830,6 +830,62 @@ fn a_switched_hook_stays_under_the_pointer(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(settings).unwrap();
 }
 
+/// Three hooks run one command. The first is switched off, and the second is
+/// pressed before the folder is read again, when the third stands at its place
+/// in the file: that one stays as it is, and the page says why (ahjo-8n1wd).
+#[gpui::test]
+fn a_switch_never_changes_another_hook_that_runs_the_same(cx: &mut TestAppContext) {
+    let two = on_a_laptop_of_two(cx);
+    let file = two.nodes[0].home.join(".claude/settings.json");
+    let group = |matcher: &str| {
+        serde_json::json!({"matcher": matcher,
+            "hooks": [{"type": "command", "command": "echo same"}]})
+    };
+    let hooks = ["Bash", "Edit", "Write"].map(group);
+    let hooks = serde_json::json!({"hooks": {"PreToolUse": hooks}});
+    std::fs::write(&file, hooks.to_string()).unwrap();
+    click(two.cx, "shape-refresh");
+    let switch = |at: &str| format!("shape-hook-~/.claude/settings.json-PreToolUse-{at}-switch");
+    until(two.cx, "the hooks", |cx| {
+        bounds(cx, &switch("2-0")).is_some()
+    });
+    let matchers = || -> Vec<String> {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let groups = saved["hooks"]["PreToolUse"].as_array().unwrap().iter();
+        groups
+            .map(|g| g["matcher"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    *two.late.asks.lock().unwrap() = "harness_show_shape";
+    two.late.hold.store(1, SeqCst);
+    app::click(two.cx, &switch("0-0"));
+    until(two.cx, "the folder's reading held", |_| {
+        two.late.held.load(SeqCst) == 1
+    });
+    assert_eq!(matchers(), ["Edit", "Write"]);
+    app::click(two.cx, &switch("1-0"));
+    let shell = two.shell.clone();
+    until(two.cx, "why it was not switched", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            let said = frame.status_shown().map(|said| said.text.as_str());
+            said.is_some_and(|said| said.starts_with("The hook was not changed: "))
+        })
+    });
+    assert_eq!(matchers(), ["Edit", "Write"]);
+    // Read again, the same row is the hook it shows.
+    two.late.release.store(1, SeqCst);
+    until(two.cx, "the folder read again", |cx| {
+        bounds(cx, &switch("0-0")).is_some() && bounds(cx, &switch("2-0")).is_none()
+    });
+    app::click(two.cx, &switch("0-0"));
+    until(two.cx, "the second switched off", |_| {
+        matchers() == ["Write"]
+    });
+    std::fs::remove_dir_all(two.dir).unwrap();
+}
+
 /// The list beside the detail is dragged wider by its edge, keeps that width,
 /// and takes its first one back with a double press (ahjo-e7re).
 #[gpui::test]

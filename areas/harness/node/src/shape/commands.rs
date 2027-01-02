@@ -9,7 +9,7 @@ use ahjo_harness_contract::commands::{
     ReadSkill, SearchSkills, ShowShape, SkillRead, SkillsFound, SwitchHook,
 };
 use ahjo_harness_contract::shape::{
-    HookAt, HookChange, HookEdit, HookSpec, INVALID, Instruction, Load, NOT_FOUND, STALE,
+    HookAt, HookChange, HookEdit, HookSpec, HookWas, INVALID, Instruction, Load, NOT_FOUND, STALE,
     SeenSkill, SettingEdit, Shape, Write,
 };
 use ahjo_node_kit::mcp::{self, Commands};
@@ -92,7 +92,10 @@ pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec
                             parked: a.parked.unwrap_or_default(),
                             name: None,
                         },
-                        was: a.was,
+                        was: HookWas {
+                            run: a.was,
+                            matcher: a.matcher,
+                        },
                         hook: HookSpec {
                             event: a.new_event.unwrap_or(a.event),
                             matcher: a.new_matcher,
@@ -119,7 +122,10 @@ pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec
                             parked: a.parked.unwrap_or_default(),
                             name: None,
                         },
-                        was: a.was,
+                        was: HookWas {
+                            run: a.was,
+                            matcher: a.matcher,
+                        },
                     },
                 )
             },
@@ -150,7 +156,10 @@ pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec
                             parked: a.parked.unwrap_or_default(),
                             name: None,
                         },
-                        was: a.was,
+                        was: HookWas {
+                            run: a.was,
+                            matcher: a.matcher,
+                        },
                         on: a.on,
                     },
                 )
