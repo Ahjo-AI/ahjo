@@ -666,6 +666,8 @@ fn a_session_that_was_not_told_is_said_once_and_told_by_hand(cx: &mut gpui::Test
         cx.debug_bounds("tell-now").is_some() && cx.debug_bounds("tell-nobody").is_some()
     });
     pick(cx);
+    // What was not told is out of sight from the press on.
+    until(cx, "the other told", |_| server.told().len() == 3);
     until(cx, "it gone", |cx| {
         cx.run_until_parked();
         cx.debug_bounds("untold").is_none()
