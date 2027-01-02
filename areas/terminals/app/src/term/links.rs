@@ -20,8 +20,9 @@
 //! Some paths name their file only with the device's help, which the click
 //! asks for: one an agent shortened with `…` (`areas/termin…/x.rs`) is
 //! found by its ends, and one followed by more words may go on over the
-//! spaces (`/tmp/space name.txt`, [`Link::spaced`]). A path in quotes is
-//! the whole quoted text, spaces and all.
+//! spaces (`/tmp/space name.txt`, [`Link::spaced`]), or broke over rows at
+//! a space (`/tmp/space` then `name.txt`), which looks the same as a break
+//! inside a name. A path in quotes is the whole quoted text, spaces and all.
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
@@ -46,9 +47,9 @@ pub struct Link {
     /// The column named after a path's line (`main.rs:12:5`).
     pub column: Option<u32>,
     /// Longer readings of a path, over the spaces after it or before it
-    /// (`/tmp/space name.txt` clicked on either word), longest first: a
-    /// file's name may hold spaces, and only the device can say whether it
-    /// does.
+    /// (`/tmp/space name.txt` clicked on either word), longest first, then
+    /// the path with a row break in it read as a space: a file's name may
+    /// hold spaces, and only the device can say whether it does.
     pub spaced: Vec<String>,
 }
 
@@ -156,6 +157,8 @@ struct Text {
     chars: Vec<char>,
     /// The cell of each character; `None` for the break between two rows.
     cells: Vec<Option<Point>>,
+    /// Where a path goes on after a break taken out of it ([`Text::join`]).
+    joins: Vec<usize>,
     /// Where each row read, from `first`, has its text: its first column
     /// that is not a space, and the column of the text after a bullet
     /// there, if it starts with one ([`margin`]).
@@ -223,6 +226,7 @@ impl Text {
         let mut t = Text {
             chars: Vec::new(),
             cells: Vec::new(),
+            joins: Vec::new(),
             margins: Vec::new(),
             first,
             cols,
@@ -278,6 +282,7 @@ impl Text {
             {
                 chars.truncate(keep);
                 cells.truncate(keep);
+                self.joins.push(keep);
                 k = next;
                 continue;
             }
@@ -411,6 +416,38 @@ impl Text {
             || (self.cut_after && self.chars[i + n..].iter().all(|c| TRAILING.contains(*c)))
     }
 
+    /// The text `from..to` with each break taken out of it read as a space
+    /// and as none, the one with none last. A break beside a slash is never
+    /// a space, and past the first few breaks none is.
+    fn readings(&self, from: usize, to: usize) -> Vec<String> {
+        const BREAKS: usize = 4;
+        let t = &self.chars;
+        let breaks = self
+            .joins
+            .iter()
+            .filter(|&&j| from < j && j < to && t[j - 1] != '/' && t[j] != '/')
+            .take(BREAKS);
+        let mut out = vec![String::new()];
+        let mut at = from;
+        for &j in breaks {
+            let part: String = t[at..j].iter().collect();
+            out = out
+                .iter()
+                .flat_map(|head| [format!("{head}{part} "), format!("{head}{part}")])
+                .collect();
+            at = j;
+        }
+        let rest: String = t[at..to].iter().collect();
+        // A break left in the text is a space, with its indentation.
+        out.iter()
+            .map(|head| {
+                let rows = format!("{head}{rest}");
+                let rows: Vec<&str> = rows.split('\n').map(str::trim_start).collect();
+                rows.join(" ")
+            })
+            .collect()
+    }
+
     fn links(&self) -> Vec<Link> {
         let chars = &self.chars;
         let mut links: Vec<Link> = urls(chars)
@@ -465,8 +502,14 @@ impl Text {
             );
             link.column = column_after(after);
             if !quoted.contains(&(i, n)) {
-                link.spaced = spaced(chars, i, n);
+                for (from, to) in spaced(chars, i, n) {
+                    link.spaced.extend(self.readings(from, to));
+                }
             }
+            // The last reading is the path as printed, the target itself.
+            let mut own = self.readings(i, i + n);
+            own.pop();
+            link.spaced.extend(own);
             links.push(link);
         }
         // A URL or path takes precedence over a work-like substring.
@@ -677,28 +720,47 @@ fn quoted_paths(t: &[char]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Where the word after the gap at `k` starts: one space, or a row's end
+/// and the next row's indentation, as a program breaks a line at a space.
+fn over_gap(t: &[char], k: usize) -> Option<usize> {
+    match t.get(k)? {
+        ' ' => Some(k + 1),
+        '\n' => Some(k + 1 + t[k + 1..].iter().take_while(|c| **c == ' ').count()),
+        _ => None,
+    }
+}
+
+/// Where the gap before the word at `k` starts ([`over_gap`]).
+fn gap_before(t: &[char], k: usize) -> Option<usize> {
+    let spaces = t[..k].iter().rev().take_while(|c| **c == ' ').count();
+    match k.checked_sub(spaces + 1) {
+        Some(end) if t[end] == '\n' => Some(end),
+        _ => (spaces == 1).then(|| k - 1),
+    }
+}
+
 /// The longer readings of the path at `i..i + n` over the spaces around it
-/// ([`Link::spaced`]), longest first: up to three words after it, ending on
-/// one that names a file (`/tmp/space` then `name.txt`), and, for a
-/// relative path, the words before it back to one that starts a path
-/// (`name.txt` after `/tmp/space`). Each word is made of path characters
-/// and set off by one space, on the same line.
-fn spaced(t: &[char], i: usize, n: usize) -> Vec<String> {
+/// ([`Link::spaced`]), as (start, end), longest first: up to three words
+/// after it, ending on one that names a file (`/tmp/space` then
+/// `name.txt`), and, for a relative path, the words before it back to one
+/// that starts a path (`name.txt` after `/tmp/space`). Each word is made of
+/// path characters and set off by one gap ([`over_gap`]).
+fn spaced(t: &[char], i: usize, n: usize) -> Vec<(usize, usize)> {
     const WORDS: usize = 3;
     let mut out = Vec::new();
     let mut k = i + n;
     for _ in 0..WORDS {
-        if t.get(k) != Some(&' ') {
+        let Some(next) = over_gap(t, k) else {
+            break;
+        };
+        let w = run(t, next);
+        if w == next {
             break;
         }
-        let w = run(t, k + 1);
-        if w == k + 1 {
-            break;
-        }
-        let end = k + 1 + trailing_trimmed(&t[k + 1..w]);
-        let word: String = t[k + 1..end].iter().collect();
+        let end = next + trailing_trimmed(&t[next..w]);
+        let word: String = t[next..end].iter().collect();
         if names_a_file(&word) {
-            out.push(t[i..end].iter().collect());
+            out.push((i, end));
         }
         if end < w {
             break;
@@ -709,19 +771,14 @@ fn spaced(t: &[char], i: usize, n: usize) -> Vec<String> {
     if t[i] != '/' && t[i] != '~' {
         let mut k = i;
         for _ in 0..WORDS {
-            if k < 2 || t[k - 1] != ' ' {
+            let Some(gap) = gap_before(t, k) else {
                 break;
-            }
-            let start = (0..k - 1)
-                .rev()
-                .take_while(|&j| path_char(t[j]))
-                .last()
-                .unwrap_or(k - 1);
-            if start == k - 1 {
+            };
+            let Some(start) = (0..gap).rev().take_while(|&j| path_char(t[j])).last() else {
                 break;
-            }
+            };
             if t[start] == '/' || (t[start] == '~' && t.get(start + 1) == Some(&'/')) {
-                out.insert(0, t[start..i + n].iter().collect());
+                out.insert(0, (start, i + n));
                 break;
             }
             k = start;
@@ -1520,6 +1577,53 @@ mod tests {
         assert_eq!(
             link(&s, 1, 28).unwrap().spaced,
             vec!["/tmp/x see.md".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_row_break_in_a_path_may_be_a_space_of_its_name() {
+        // The shape of Codex's answer in the report (ahjo-oynu).
+        const FOLDER: &str = "/home/someone/lake-sound-experiment";
+        let s = screen(
+            88,
+            3,
+            &format!("• Open the lake sound design prototype ({FOLDER}/Island\n  sounds.html)"),
+        );
+        for (row, col) in [(0, 50), (1, 4)] {
+            let l = link(&s, row, col).unwrap();
+            assert_eq!(
+                l.target,
+                Target::Path(format!("{FOLDER}/Islandsounds.html"), None)
+            );
+            assert_eq!(l.spaced, vec![format!("{FOLDER}/Island sounds.html")]);
+        }
+        // The words after the break name the file only together.
+        let s = screen(30, 3, "  at /srv/reports/My Big\n  Report.pdf and more");
+        let whole = vec!["/srv/reports/My Big Report.pdf".to_string()];
+        for (row, col) in [(0, 8), (1, 4)] {
+            assert_eq!(link(&s, row, col).unwrap().spaced, whole);
+        }
+        // In quotes too, where the joined name is a reading of its own.
+        let s = screen(30, 3, "  \"/srv/My Files/Island\n  sounds.html\"");
+        let l = link(&s, 1, 4).unwrap();
+        assert_eq!(
+            l.target,
+            Target::Path("/srv/My Files/Islandsounds.html".into(), None)
+        );
+        assert_eq!(l.spaced, vec!["/srv/My Files/Island sounds.html"]);
+        // Each break is a space or none; one beside a slash is none.
+        let s = screen(
+            20,
+            5,
+            "/srv/reports/Island-\nsounds/of/the/lake/\nshore-and-the-big-\nisland.html",
+        );
+        assert_eq!(
+            link(&s, 0, 3).unwrap().spaced,
+            vec![
+                "/srv/reports/Island- sounds/of/the/lake/shore-and-the-big- island.html",
+                "/srv/reports/Island- sounds/of/the/lake/shore-and-the-big-island.html",
+                "/srv/reports/Island-sounds/of/the/lake/shore-and-the-big- island.html",
+            ]
         );
     }
 

@@ -4491,6 +4491,58 @@ fn terminal_links_open_url_and_wrapped_quoted_path(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// A path broken over two rows opens the file that stands on the device:
+/// with the break read as a space, or without one (ahjo-oynu).
+#[gpui::test]
+fn a_path_broken_at_a_space_opens_the_file_that_stands(cx: &mut TestAppContext) {
+    let Some(running) = start_config("terminals-broken-path", false, false, true, false) else {
+        return;
+    };
+    let spaced = running.fixture.join("Island sounds.html");
+    let joined = running.fixture.join("Lakesounds.html");
+    let (_shell, cx, settings) = open_with_alpha(&running, "broken-path", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let cols = page.read_with(cx, |p, _| {
+        let at = p.slot_pane(0).unwrap();
+        let session = p.fleet.session_of_pane(&at.node, at.pane).unwrap();
+        let pane = session.panes.iter().find(|pane| pane.id == at.pane);
+        usize::from(pane.unwrap().cols)
+    });
+    for (file, first) in [(&spaced, "Island"), (&joined, "Lake")] {
+        std::fs::write(file, "<p>sounds</p>").unwrap();
+        // The row ends where the file's second word no longer fits.
+        let path = running.fixture.join(first).display().to_string();
+        let lead = "x".repeat(cols - 4 - path.len());
+        let command = format!("printf '\\033[2J\\033[H  {lead} {path}\\n  sounds.html\\n'");
+        tmux(&running, &["send-keys", "-t", "alpha", &command, "Enter"]);
+        let position = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, _| {
+                let text = p.window_text(0)?;
+                let rows: Vec<&str> = text.lines().collect();
+                let row = rows.iter().position(|l| l.trim_end() == "  sounds.html")?;
+                if !rows[row.checked_sub(1)?].trim_end().ends_with(&path) {
+                    return None;
+                }
+                let geo = p.geo.borrow()[0];
+                let (origin, cell) = (geo.origin?, geo.cell?);
+                Some(gpui::point(
+                    origin.x + cell.width * 4. + px(2.),
+                    origin.y + cell.height * row as f32 + px(2.),
+                ))
+            })
+        };
+        until(cx, "the broken path printed", |cx| position(cx).is_some());
+        ITEM_ASK.with(|slot| *slot.borrow_mut() = None);
+        let at = position(cx).expect("printed");
+        cx.simulate_click(at, Modifiers::none());
+        let want = file.display().to_string();
+        until(cx, "the file that stands opened", |_| {
+            ITEM_ASK.with(|slot| matches!(&*slot.borrow(), Some(Ask::OpenPath { path: got, beside: true, .. }) if got == &want))
+        });
+    }
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 #[gpui::test]
 fn a_picture_named_in_a_session_shows_small_and_opens_beside(cx: &mut TestAppContext) {
     let Some(running) = start_config("terminals-pictures", false, false, true, false) else {
