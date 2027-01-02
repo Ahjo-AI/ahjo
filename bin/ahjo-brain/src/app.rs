@@ -161,7 +161,7 @@ impl Bench {
 const OWNER: &str = "brain";
 /// The note over the sky, on the frame's stack.
 const NOTE: &str = "brain/note";
-/// The folded actions' chip, beside the theme's mark.
+/// The folded actions' chip, beside the raven.
 const MORE: &str = "▾";
 
 /// What stands at the top right, beside the search.

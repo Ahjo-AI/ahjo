@@ -13,14 +13,16 @@ use ahjo_app_kit::panel::{self, Act, EdgeColumn, Panel, PartId, Section};
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{self, Theme, size, theme};
 use ahjo_app_kit::widgets::kit::{GripEdge, Phase};
-use ahjo_app_kit::widgets::{boundary, kit};
+use ahjo_app_kit::widgets::{boundary, kit, marks};
 use ahjo_app_kit::zoom::Zoom;
 use gpui::{AnyElement, Context, KeyDownEvent, MouseButton, Window, deferred, div, prelude::*, px};
 use std::rc::Rc;
 
-/// The padding of the words at the bar's right end (Keys, a link that is
+/// The padding of what stands at the bar's right end (Keys, a link that is
 /// not open).
 const END_PAD: f32 = 12.;
+/// What Keys says beside its keyboard while the shortcuts are off.
+const KEYS_OFF: &str = "Keys off";
 /// Room kept on the bar for each page that draws its own tabs (the
 /// terminals' workspace tabs and their `+`): they shrink and scroll to it.
 const OWN_TABS_LEAST: f32 = 130.;
@@ -161,9 +163,10 @@ impl Shell {
         });
         let link = link.map(|(_, colour)| colour);
         let address = here.base.clone();
-        let keys_words = if keys_on { "Keys" } else { "Keys off" };
+        let keys_words = (!keys_on).then_some(KEYS_OFF);
         let update = self.update_badge(cx);
-        let end_w = Self::words_w(window, keys_words)
+        let end_w = marks::KEYBOARD_W
+            + keys_words.map_or(0., |w| Self::words_w(window, w) + kit::TAB_GAP)
             + END_PAD * 2.
             + theme::art::MARK
             + theme::art::MARK_PAD * 2.
@@ -202,11 +205,10 @@ impl Shell {
                 div()
                     .flex_none()
                     .px(px(theme::art::MARK_PAD))
-                    .pb(px(size::TAB_CARD_TOP))
                     .flex()
                     .items_center()
                     .debug_selector(|| "app-mark".into())
-                    .child(kit::mark(&t)),
+                    .child(marks::raven(&t, theme::art::MARK)),
             );
         for (i, own) in drawn {
             if let Some(tabs) = own {
@@ -285,6 +287,7 @@ impl Shell {
             .child(
                 kit::tab(&t, "keys-toggle", false, cx)
                     .debug_selector(|| "keys-toggle".into())
+                    .group("keys-toggle")
                     .flex_none()
                     .px(px(END_PAD))
                     .text_color(if keys_on { t.text2 } else { t.accent })
@@ -296,7 +299,10 @@ impl Shell {
                             keys_file::hint("app.keys", cx).unwrap_or_default()
                         )
                     }))
-                    .child(keys_words)
+                    // The keyboard stands at the end, so it keeps its place
+                    // when the words come and go.
+                    .children(keys_words)
+                    .child(marks::keyboard(&t, keys_on, "keys-toggle"))
                     .on_click(cx.listener(move |s, _, window, cx| {
                         if keys_on {
                             s.toggle_keys(window, cx);

@@ -1,10 +1,9 @@
 //! The raven drawn in a theme's own colours, for the themes that have no
-//! painted art: the app's mark as a disc of the accent with the raven on
-//! it, a raven perched over an empty place, and two flying past behind an
-//! empty terminal window. Flat shapes, so they read at a tab's size and
-//! on a light ground as well as a dark one.
+//! painted art: a raven perched over an empty place, and two flying past
+//! behind an empty terminal window. Flat shapes, so they read on a light
+//! ground as well as a dark one.
 
-use super::{Art, Palette, luminance, mix, rgb};
+use super::{Art, Palette, mix};
 use gpui::{Image, ImageFormat};
 use std::sync::Arc;
 
@@ -25,25 +24,6 @@ fn hex(c: u32) -> String {
 
 fn svg(text: String) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Svg, text.into_bytes()))
-}
-
-/// The darker of the ground and the ink: a raven is black on any theme.
-fn raven(p: &Palette) -> u32 {
-    if luminance(rgb(p.bg)) <= luminance(rgb(p.text)) {
-        p.bg
-    } else {
-        p.text
-    }
-}
-
-/// The mark: the raven on a disc of the accent, its eye the accent.
-pub(super) fn mark_svg(p: &Palette) -> String {
-    let (ex, ey, er) = EYE;
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64"><circle cx="32" cy="32" r="31" fill="{disc}"/><path fill="{raven}" d="{PERCHED}"/><circle cx="{ex}" cy="{ey}" r="{er}" fill="{disc}"/></svg>"#,
-        disc = hex(p.accent),
-        raven = hex(raven(p)),
-    )
 }
 
 /// Over an empty place: the raven in a quiet tone of the ground, only its
@@ -71,7 +51,6 @@ pub(super) fn art(p: &Palette) -> Art {
     Art {
         window: svg(window_svg(p)),
         empty: svg(empty_svg(p)),
-        mark: svg(mark_svg(p)),
         window_show: 1.,
         empty_show: 1.,
     }

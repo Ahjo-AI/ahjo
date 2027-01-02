@@ -505,7 +505,7 @@ pub mod chrome {
     pub const SEARCH_LEAST: f32 = 220.;
     /// How much of the theme's window picture shows behind a launch.
     pub const BACKDROP: f32 = 0.9;
-    /// The theme's mark in the switch.
+    /// The raven in the theme's colours, in the switch.
     pub const MARK: f32 = 18.;
     pub const PANEL_ALPHA: f32 = 0.88;
     pub const RADIUS: f32 = 8.;

@@ -60,7 +60,7 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
                                  nothing
               shot <name>        captured as <app>-<name>.png
             Keys with Alt or Ctrl cannot be sent to a window that is not in
-            front: run a chord from the Keys panel (click Keys, then its row).
+            front: run a chord from the Keys panel (click the keyboard at the tab bar's right, then its row).
             The desk Try's asks: a choice (T1), a document (T2), a
             published HTML page (T3), one whose session is gone (T4,
             ahjo-vr6w), a clip (T5, --clip), a grilling round with that

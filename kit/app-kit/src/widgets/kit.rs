@@ -1,10 +1,10 @@
 //! The shared kit: every control is drawn from here, at CHROTE's measures,
 //! never improvised in a view.
 
-use crate::theme::{Theme, art, size, ty};
+use crate::theme::{Theme, size, ty};
 use gpui::{
     AnimationExt, App, BoxShadow, Div, ElementId, FontWeight, Hsla, SharedString, Stateful,
-    StyleRefinement, Window, div, img, point, prelude::*, px,
+    StyleRefinement, Window, div, point, prelude::*, px,
 };
 
 /// A field's or a section's label: the theme's group label, quieter.
@@ -104,11 +104,6 @@ pub fn count(t: &Theme, n: usize) -> Div {
         .text_size(px(size::SMALL - 1.))
         .text_color(t.text2)
         .child(n.to_string())
-}
-
-/// The app's mark, the theme's ravens.
-pub fn mark(t: &Theme) -> gpui::Img {
-    img(t.art.mark.clone()).flex_none().size(px(art::MARK))
 }
 
 /// The bar at a page's head, as high as the tab bar: its title, a note,
@@ -366,6 +361,8 @@ impl gpui::Global for TabStyle {}
 /// A tab's padding either side, spaced out and compact.
 pub const TAB_PAD: f32 = 16.;
 pub const TAB_PAD_COMPACT: f32 = 10.;
+/// Between what stands on a tab.
+pub const TAB_GAP: f32 = 6.;
 
 fn compact(cx: &App) -> bool {
     cx.try_global::<TabStyle>().is_some_and(|s| s.compact)
@@ -394,7 +391,7 @@ pub fn tab(t: &Theme, id: impl Into<ElementId>, active: bool, cx: &App) -> State
         }))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(TAB_GAP))
         .cursor_pointer()
         .text_size(px(size::TEXT))
         .font_weight(if active {

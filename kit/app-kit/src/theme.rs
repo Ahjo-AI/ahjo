@@ -247,7 +247,7 @@ pub mod art {
     pub const EMPTY: f32 = 220.;
     pub const EMPTY_ROOM: f32 = 360.;
     /// The app's mark at the tab bar's start, and its room.
-    pub const MARK: f32 = 26.;
+    pub const MARK: f32 = 28.;
     pub const MARK_PAD: f32 = 12.;
 }
 
@@ -397,13 +397,12 @@ pub struct Type {
 }
 
 /// A direction's pictures: behind an empty terminal window, over an empty
-/// place, and the app's mark. The ravens' own are painted; a well-known
-/// theme's are drawn in its colours ([`drawn`]).
+/// place. The ravens' own are painted; a well-known theme's are drawn in its
+/// colours ([`drawn`]).
 #[derive(Clone, Debug)]
 pub struct Art {
     pub window: Arc<Image>,
     pub empty: Arc<Image>,
-    pub mark: Arc<Image>,
     /// How much of the window's picture shows behind what stands on it.
     pub window_show: f32,
     /// How much of an empty place's picture shows.
@@ -681,10 +680,6 @@ macro_rules! art {
                 ImageFormat::Webp,
                 include_bytes!(concat!("../assets/art/", $name, "-empty.webp")),
             ),
-            mark: picture(
-                ImageFormat::Png,
-                include_bytes!(concat!("../assets/art/", $name, "-mark.png")),
-            ),
             window_show: 1.,
             empty_show: 1.,
         })
@@ -870,6 +865,19 @@ impl Theme {
             self.bg
         } else {
             self.text
+        }
+    }
+
+    /// A raven's black: the ink of a light theme, and deeper than the ground
+    /// of a dark one, so that the bird stands out on a grey ground too.
+    pub fn raven(&self) -> Hsla {
+        if self.light {
+            self.text
+        } else {
+            Hsla {
+                l: self.bg.l * 0.55,
+                ..self.bg
+            }
         }
     }
 
@@ -1200,15 +1208,13 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_drawn_without_art_draws_the_raven_in_its_colours() {
-        let p = known::palette(Direction::GithubLight);
-        let mark = drawn::mark_svg(p);
-        // A black raven on the blue disc: on a light theme the raven is
-        // the ink, not the white ground.
-        assert!(mark.contains(r##"fill="#0968d8""##), "{mark}");
-        assert!(mark.contains(r##"fill="#1f2328""##), "{mark}");
-        let p = known::palette(Direction::Dracula);
-        assert!(drawn::mark_svg(p).contains(r##"fill="#282a36""##));
+    fn a_raven_is_darker_than_every_ground_and_its_eye_reads_on_it() {
+        for t in Direction::ALL.map(Theme::new) {
+            let name = t.direction.label();
+            assert!(luminance(t.raven()) < luminance(t.bg), "{name}");
+            let eye = if t.light { t.bg } else { t.text };
+            assert!(contrast(eye, t.raven()) >= 4.5, "{name}");
+        }
     }
 
     #[test]

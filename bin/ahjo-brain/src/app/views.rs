@@ -3,8 +3,8 @@
 //! the note.
 
 use super::*;
-use ahjo_app_kit::widgets::cursor;
 use ahjo_app_kit::widgets::pick::{Pick, Rows};
+use ahjo_app_kit::widgets::{cursor, marks};
 use gpui::{Div, Stateful};
 
 // ---- Overlays over the sky.
@@ -808,7 +808,7 @@ impl BrainApp {
                 .hover(|s| s.text_color(t.text).bg(t.raised))
                 .child(pointer::watch())
         };
-        let mark = || img(t.art.mark.clone()).size(px(chrome::MARK));
+        let mark = || marks::raven(t, chrome::MARK);
         let mut row = div()
             .id("actions")
             .debug_selector(|| "actions".into())
