@@ -1,7 +1,7 @@
 //! The answers he stored and has not sent: in a group of their own under
 //! what waits, over all desks. There he ticks some and sends them, each as
-//! an answer sent at once goes, or shares them with one session to discuss
-//! them. The desk keeps them: none is an agent's to see before that.
+//! an answer sent at once goes, drops them, or shares them with one session
+//! to discuss them. The desk keeps them: none is an agent's to see before that.
 
 use crate::answer::{Draft, Gist, Said, UNCLEAR};
 use crate::app::{DeskApp, Key, List};
@@ -17,17 +17,21 @@ use ahjo_app_kit::popup::{self, OpensPopup, OpensPopupOnClick, Popup, PopupId, S
 use ahjo_app_kit::theme::{Theme, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::finder::{self, Finder, FinderEvent, Lead};
-use ahjo_app_kit::widgets::kit::{self, Kind};
+use ahjo_app_kit::widgets::kit::{self, GripEdge, Kind, Phase};
 use ahjo_app_kit::widgets::pane;
 use ahjo_desk_contract::Discussion;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, Focusable, MouseButton,
     SharedString, Subscription, Window, div, prelude::*, px,
 };
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
 
 /// Another answer was stored on another device while he was writing one.
 const ELSEWHERE: &str = "Stored elsewhere since you began yours";
+
+const TICK_FIRST: &str = "Tick the answers first";
 
 /// The stored answers' group in the list.
 #[derive(Default)]
@@ -37,6 +41,8 @@ pub struct Group {
     /// Those on their way: they are neither ticked nor sent again.
     going: HashSet<(String, String)>,
     pub(crate) scroll: gpui::ScrollHandle,
+    /// How tall it is drawn.
+    seen: Rc<Cell<f32>>,
     discuss: Option<Discuss>,
 }
 
@@ -297,6 +303,11 @@ impl DeskApp {
         cx.notify();
     }
 
+    pub(crate) fn untick(&mut self, key: &Key) {
+        let named = self.at(key);
+        self.group.ticked.remove(&named);
+    }
+
     fn tick_all(&mut self, cx: &mut Context<Self>) {
         let all = self.stored_asks();
         let all: HashSet<_> = (all.iter().map(|key| self.at(key)))
@@ -315,7 +326,7 @@ impl DeskApp {
     fn chosen(&self) -> Result<Vec<Shown>, String> {
         let ticked = self.ticked();
         if ticked.is_empty() {
-            return Err("Tick the answers first".into());
+            return Err(TICK_FIRST.into());
         }
         let changed: Vec<&str> = (ticked.iter().filter(|key| self.is_changed_since(key)))
             .map(|key| key.1.as_str())
@@ -368,6 +379,15 @@ impl DeskApp {
             });
         })
         .detach();
+    }
+
+    /// Drops the ticked answers without sending them.
+    fn drop_ticked(&mut self, cx: &mut Context<Self>) {
+        let ticked = self.ticked();
+        if ticked.is_empty() {
+            return self.fail(TICK_FIRST, cx);
+        }
+        self.unstore(&ticked, cx);
     }
 
     /// What became of the answers he sent; whether all of them went.
@@ -762,6 +782,7 @@ impl DeskApp {
         &mut self,
         t: &Theme,
         width: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.list != List::Waiting {
@@ -798,15 +819,40 @@ impl DeskApp {
                 0.
             };
             let face = self.theme_of(key.0, t);
+            let why = why.map(|(why, ink)| {
+                div()
+                    .debug_selector(|| "stored-why".into())
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(CAP_TEXT))
+                    .text_color(ink)
+                    .child(why)
+            });
+            // Its ask takes no answer any more: all that is left is to drop it.
+            let drop = (!ask.is_open()).then(|| {
+                let (its, at) = (key.clone(), format!("drop-{}", key.1));
+                button(t, "drop-row", "Drop", Kind::Plain)
+                    .debug_selector(move || at.clone())
+                    .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        // The next row comes under the second press of a double click.
+                        if e.click_count() < 2 {
+                            app.unstore(std::slice::from_ref(&its), cx)
+                        }
+                    }))
+            });
+            let foot = (why.is_some() || drop.is_some()).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(GAP_SMALL))
+                    .children(why)
+                    .children(drop)
+            });
             let row = self
                 .ask_row(t, &face, key, &ask, (width, lit, 1.), cx)
-                .children(why.map(|(why, ink)| {
-                    div()
-                        .debug_selector(|| "stored-why".into())
-                        .text_size(px(CAP_TEXT))
-                        .text_color(ink)
-                        .child(why)
-                }));
+                .children(foot);
             let (ticks, opens) = (key.clone(), key.clone());
             let id = format!("{}-{}", key.0, key.1);
             let box_at = format!("tick-{}", key.1);
@@ -880,12 +926,30 @@ impl DeskApp {
                         cx.entity().downgrade(),
                         |app, spot, window, cx| app.open_discuss(spot, window, cx),
                     )),
+            )
+            .child(
+                button(t, "drop-ticked", "Drop", Kind::Plain)
+                    .debug_selector(|| "drop-ticked".into())
+                    .on_click(cx.listener(|app, e: &ClickEvent, _, cx| {
+                        if e.click_count() < 2 {
+                            app.drop_ticked(cx);
+                        }
+                    })),
             );
+        let grip = self.stored_grip(t, window, cx);
+        let seen = self.group.seen.clone();
+        let most = match self.config.stored_h {
+            Some(dragged) => px(dragged.max(tokens::STORED_MIN)).into(),
+            None => gpui::relative(tokens::STORED_SHARE),
+        };
         Some(
             div()
                 .debug_selector(|| "stored-group".into())
-                .flex_none()
-                .max_h(gpui::relative(tokens::STORED_SHARE))
+                .relative()
+                // It gives way before the asks over it lose their last row.
+                .flex_initial()
+                .min_h_0()
+                .max_h(most)
                 .flex()
                 .flex_col()
                 .border_t_1()
@@ -901,7 +965,40 @@ impl DeskApp {
                         .children(rows),
                 )
                 .child(acts)
+                .child(crate::moving::measured(move |at| {
+                    seen.set(f32::from(at.size.height));
+                }))
+                .child(grip)
                 .into_any_element(),
+        )
+    }
+
+    /// The group's top edge, dragged to show more or fewer of its rows, up to
+    /// all of them; a double click puts it back at its share of the list.
+    fn stored_grip(
+        &self,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Deferred {
+        let tall = self.group.seen.get();
+        let whole = tall + f32::from(self.group.scroll.max_offset().y);
+        let me = cx.entity().downgrade();
+        kit::grip(
+            t,
+            "grip-stored",
+            GripEdge::Top,
+            tall,
+            (tokens::STORED_MIN, whole),
+            window,
+            cx,
+            move |h, phase, _, cx| {
+                let _ = me.update(cx, |app, cx| match phase {
+                    Phase::Moving => app.size_stored(Some(h), false, cx),
+                    Phase::Kept => app.size_stored(Some(h), true, cx),
+                    Phase::Reset => app.size_stored(None, true, cx),
+                });
+            },
         )
     }
 
@@ -963,7 +1060,7 @@ impl DeskApp {
                             button(t, "drop-stored", "Drop", Kind::Quiet)
                                 .debug_selector(|| "drop-stored".into())
                                 .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
-                                    app.unstore(&key, cx)
+                                    app.unstore(std::slice::from_ref(&key), cx)
                                 }))
                         })
                         .children(is_open.then(|| {

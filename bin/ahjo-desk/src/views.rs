@@ -566,7 +566,7 @@ impl DeskApp {
                 )
             })
             .child(
-                div().flex_1().min_h_0().flex().child(
+                div().flex_1().min_h(px(tokens::WAITING_MIN)).flex().child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -578,6 +578,7 @@ impl DeskApp {
                         }))
                         .child(
                             pane::scroll("rail")
+                                .debug_selector(|| "list-rows".into())
                                 .track_scroll(&self.rail)
                                 .flex_1()
                                 .p(px(tokens::LIST_PAD))
@@ -599,7 +600,7 @@ impl DeskApp {
                         .children(fades(&self.rail, t.surface)),
                 ),
             )
-            .children(self.stored_group(t, width, cx))
+            .children(self.stored_group(t, width, window, cx))
             // What he answered last, under what waits.
             .children(
                 (!answered_list)

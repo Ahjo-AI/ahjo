@@ -94,6 +94,10 @@ pub struct Config {
     /// window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer_h: Option<f32>,
+    /// How tall the stored answers' group stands at most before it scrolls,
+    /// as he dragged its top edge; none, a share of the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored_h: Option<f32>,
     /// The node that reaches the sessions; empty, the one Ahjo Swarm
     /// talks to.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -151,6 +155,7 @@ impl Default for Config {
             list_w: None,
             talk_w: None,
             answer_h: None,
+            stored_h: None,
             node: String::new(),
             agent: String::new(),
             shown: Default::default(),

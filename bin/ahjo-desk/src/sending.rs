@@ -24,7 +24,7 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, ClickEvent, Context, FontWeight, Hsla, IntoElement,
     PathBuilder, Window, canvas, div, point, prelude::*, px,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How he put an ask away.
@@ -114,6 +114,9 @@ enum Stage {
 struct Latest {
     key: Key,
     draft: DraftKey,
+    /// How many were put away at once: more than one only when he drops
+    /// several stored answers.
+    count: usize,
     title: String,
     gist: Gist,
     way: Way,
@@ -125,7 +128,8 @@ struct Latest {
 /// What of his is on its way, and what came back.
 #[derive(Default)]
 pub struct Outgoing {
-    undoable: Option<Answer>,
+    /// The last one, or the stored ones dropped together.
+    undoable: Vec<Answer>,
     /// Which undo is under way: the time of one before it ends nothing.
     undo: u64,
     line: VecDeque<Answer>,
@@ -193,7 +197,7 @@ impl Outgoing {
     /// Something of his is still to be done: an answer can be undone or is
     /// on its way, or what follows one is.
     pub fn is_busy(&self) -> bool {
-        self.undoable.is_some()
+        !self.undoable.is_empty()
             || !self.posting.is_empty()
             || !self.line.is_empty()
             || self.following > 0
@@ -201,13 +205,13 @@ impl Outgoing {
 
     /// The desks have all of his, and notes to sessions are still to go.
     fn has_only_notes(&self) -> bool {
-        let is_sent = self.undoable.is_none() && self.posting.is_empty() && self.line.is_empty();
+        let is_sent = self.undoable.is_empty() && self.posting.is_empty() && self.line.is_empty();
         is_sent && self.notes > 0 && self.following == self.notes
     }
 
     /// His last answer can still be taken back.
     pub fn can_undo(&self) -> bool {
-        self.undoable.is_some()
+        !self.undoable.is_empty()
     }
 }
 
@@ -257,7 +261,8 @@ impl DeskApp {
             payload,
             way,
         };
-        self.put_away(answer, &ask, &draft, cx);
+        let gist = Gist::of_draft(&draft, &ask);
+        self.put_away(vec![answer], ask.title, gist, cx);
     }
 
     /// Drops the ask in front, unanswered: it leaves his list and nobody
@@ -282,35 +287,47 @@ impl DeskApp {
             payload: serde_json::Value::String(draft.words.trim().to_string()),
             way: Way::Dropped,
         };
-        self.put_away(answer, &ask, &draft, cx);
+        let gist = Gist::of_draft(&draft, &ask);
+        self.put_away(vec![answer], ask.title, gist, cx);
     }
 
-    /// Drops the answer stored for `key` without sending it: his words go
-    /// with it, so it can be undone first.
-    pub fn unstore(&mut self, key: &Key, cx: &mut Context<Self>) {
-        let (Some(ask), Some(stored)) = (self.ask(key).cloned(), self.stored(key)) else {
-            return;
-        };
-        let at = (
-            self.desks[key.0].place.url.clone(),
-            ask.id.clone(),
-            ask.round(),
-        );
-        if self.outgoing.has(&at) {
-            return;
+    /// Drops the answers stored for `keys` without sending them: his words
+    /// go with them, so they can be undone first, all at once.
+    pub fn unstore(&mut self, keys: &[Key], cx: &mut Context<Self>) {
+        let mut answers = vec![];
+        let mut last = None;
+        for key in keys {
+            let (Some(ask), Some(stored)) = (self.ask(key), self.stored(key)) else {
+                continue;
+            };
+            let url = self.desks[key.0].place.url.clone();
+            let at = (url, ask.id.clone(), ask.round());
+            if self.outgoing.has(&at) {
+                continue;
+            }
+            last = Some((ask.title.clone(), stored.gist(ask)));
+            answers.push(Answer {
+                changed: false,
+                stored: stored.change,
+                key: key.clone(),
+                draft: at,
+                revision: ask.revision,
+                marks: vec![],
+                payload: serde_json::Value::Null,
+                way: Way::Unstored,
+            });
         }
-        let (change, draft) = (stored.change, stored.draft(&ask));
-        let answer = Answer {
-            changed: false,
-            stored: change,
-            key: key.clone(),
-            draft: at,
-            revision: ask.revision,
-            marks: vec![],
-            payload: serde_json::Value::Null,
-            way: Way::Unstored,
+        let Some((title, gist)) = last else {
+            return;
         };
-        self.put_away(answer, &ask, &draft, cx);
+        for answer in &answers {
+            self.untick(&answer.key);
+        }
+        let (title, gist) = match answers.len() {
+            1 => (title, gist),
+            n => (format!("{n} stored answers"), Gist::default()),
+        };
+        self.put_away(answers, title, gist, cx);
     }
 
     /// The stored answer to `key` is being dropped, or can still be kept.
@@ -325,35 +342,54 @@ impl DeskApp {
         (ask.is_open() && !self.outgoing.has(&at)).then_some((key, ask, at))
     }
 
-    /// Puts an ask away with `answer`, and, when it is in front, opens the one
-    /// after it in the list, or else the one before.
-    fn put_away(&mut self, answer: Answer, ask: &Ask, draft: &Draft, cx: &mut Context<Self>) {
+    /// Puts asks away with their `answers`, all given the same way, and, when
+    /// one of them is in front, opens the one after it in the list, or else
+    /// the one before. Its card says `title` and `gist`.
+    fn put_away(
+        &mut self,
+        answers: Vec<Answer>,
+        title: String,
+        gist: Gist,
+        cx: &mut Context<Self>,
+    ) {
+        // The last is the last the desk takes.
+        let Some(last) = answers.last() else {
+            return;
+        };
+        let (key, draft, way) = (last.key.clone(), last.draft.clone(), last.way.clone());
+        let goes = |key: &Key| answers.iter().any(|answer| answer.key == *key);
         if let Some(at) = self.unready.take() {
             self.frame.update(cx, |f, cx| f.withdraw(at, cx));
         }
         // Its neighbour among what waits, or among the stored ones.
+        let front = self.current.as_ref().filter(|key| goes(key));
         let beside = |all: Vec<Key>| {
-            let i = all.iter().position(|k| *k == answer.key)?;
-            all.get(i + 1).or(all.get(i.wrapping_sub(1))).cloned()
+            let i = all.iter().position(|k| Some(k) == front)?;
+            let mut near = all[i..].iter().chain(all[..i].iter().rev());
+            near.find(|k| !goes(k)).cloned()
         };
         let next = beside(self.queue()).or_else(|| beside(self.stored_asks()));
-        let next = next.or_else(|| self.queue().into_iter().find(|k| *k != answer.key));
-        let in_front = self.current.as_ref() == Some(&answer.key);
-        if answer.way == Way::Unstored {
-            self.outgoing.drops.push(answer.key.clone());
+        let next = next.or_else(|| self.queue().into_iter().find(|k| !goes(k)));
+        let in_front = front.is_some();
+        if way == Way::Unstored {
+            let keys = answers.iter().map(|answer| answer.key.clone());
+            self.outgoing.drops.extend(keys);
         }
         // Answering on before the undo ran out lets the waiting one go.
         self.let_go();
         let gesture = self.gesture_from_here(cx);
-        self.outgoing.refused.remove(&answer.draft);
+        for answer in &answers {
+            self.outgoing.refused.remove(&answer.draft);
+        }
         let now = cx.background_executor().now();
-        let undoable = answer.way.waits_out_undo();
+        let undoable = way.waits_out_undo();
         self.outgoing.latest = Some(Latest {
-            key: answer.key.clone(),
-            draft: answer.draft.clone(),
-            title: ask.title.clone(),
-            gist: Gist::of_draft(draft, ask),
-            way: answer.way.clone(),
+            key,
+            draft,
+            count: answers.len(),
+            title,
+            gist,
+            way,
             stage: if undoable {
                 Stage::Undo(now)
             } else {
@@ -365,10 +401,10 @@ impl DeskApp {
             },
         });
         if undoable {
-            self.outgoing.undoable = Some(answer);
+            self.outgoing.undoable = answers;
             self.wait_out(cx);
         } else {
-            self.outgoing.line.push_back(answer);
+            self.outgoing.line.extend(answers);
         }
         if in_front {
             self.open(next, cx);
@@ -378,17 +414,15 @@ impl DeskApp {
         self.post_next(cx);
     }
 
-    /// The answer that could be undone goes now.
+    /// What could be undone goes now.
     fn let_go(&mut self) {
-        let Some(answer) = self.outgoing.undoable.take() else {
-            return;
-        };
+        let answers = std::mem::take(&mut self.outgoing.undoable);
         if let Some(latest) = &mut self.outgoing.latest
-            && latest.draft == answer.draft
+            && answers.iter().any(|answer| answer.draft == latest.draft)
         {
             latest.stage = Stage::Sending;
         }
-        self.outgoing.line.push_back(answer);
+        self.outgoing.line.extend(answers);
     }
 
     /// Lets the answer that can be undone go when its time is up, the ring
@@ -405,7 +439,7 @@ impl DeskApp {
                 cx.background_executor().timer(step.min(left)).await;
                 let waits = this.update(cx, |app, cx| {
                     let outgoing = &app.outgoing;
-                    if outgoing.undo != undo || outgoing.undoable.is_none() {
+                    if outgoing.undo != undo || outgoing.undoable.is_empty() {
                         return false;
                     }
                     cx.notify();
@@ -424,21 +458,24 @@ impl DeskApp {
         .detach();
     }
 
-    /// Takes back the answer that can still be undone, and opens its ask
-    /// again as he left it.
+    /// Takes back what can still be undone, and opens its ask again as he
+    /// left it: the first, of several.
     pub fn undo_answer(&mut self, cx: &mut Context<Self>) {
-        let Some(answer) = self.outgoing.undoable.take() else {
+        let answers = std::mem::take(&mut self.outgoing.undoable);
+        let back: Vec<Key> = answers.into_iter().map(|answer| answer.key).collect();
+        let Some(first) = back.first().cloned() else {
             return;
         };
         self.stays(cx);
-        self.outgoing.drops.retain(|key| *key != answer.key);
+        self.outgoing.drops.retain(|key| !back.contains(key));
         let gesture = self.gesture_from_here(cx);
         self.outgoing.latest = None;
         self.list = List::Waiting;
-        let d = answer.key.0;
-        self.only = self.only.filter(|only| *only == d);
-        self.open(Some(answer.key), cx);
-        self.carry_drafts(d, cx);
+        (self.only).take_if(|only| back.iter().any(|key| key.0 != *only));
+        self.open(Some(first), cx);
+        for d in back.iter().map(|key| key.0).collect::<BTreeSet<_>>() {
+            self.carry_drafts(d, cx);
+        }
         self.begin(gesture, true, Card::Stays);
     }
 
@@ -935,7 +972,7 @@ impl DeskApp {
                 )
             })
             .child(self.stage_line(t, latest, now, cx))
-            .when(is_sent && rests, |d| {
+            .when(is_sent && rests && latest.count == 1, |d| {
                 d.cursor_pointer()
                     .hover(|d| d.border_color(t.dim))
                     .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.open_latest(cx)))
@@ -1094,7 +1131,10 @@ impl Latest {
 
     fn way_now(&self) -> &'static str {
         match self.stage {
+            // Its title says what of.
+            Stage::Undo(_) | Stage::Sent { .. } if self.count > 1 => Way::Dropped.done(),
             Stage::Undo(_) => self.way.undoable(),
+            Stage::Sending if matches!(self.way, Way::Dropped | Way::Unstored) => "Dropping",
             Stage::Sending if self.way == Way::Stored => "Storing",
             Stage::Sending => "Sending",
             Stage::Sent { .. } => self.way.done(),

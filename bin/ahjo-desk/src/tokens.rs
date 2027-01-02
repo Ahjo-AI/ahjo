@@ -55,8 +55,13 @@ pub const LIST_THUMBS: f32 = 280.;
 /// The room around the list's rows, which stand as cards (half of it
 /// between them).
 pub const LIST_PAD: f32 = 6.;
-/// The most of the list's height the stored answers take before they scroll.
+/// The most of the list's height the stored answers take before they scroll,
+/// unless he dragged their top edge.
 pub const STORED_SHARE: f32 = 0.45;
+/// The least they are dragged to: their head, a row and their buttons.
+pub const STORED_MIN: f32 = 200.;
+/// What the asks over them keep, however they were dragged: a row.
+pub const WAITING_MIN: f32 = 120.;
 /// The room of a stored answer's tick, before its row.
 pub const TICK_ROOM: f32 = 26.;
 /// How a row shows while its answer is on its way.

@@ -11,7 +11,7 @@ use ahjo_desk_contract::{
     AskEnd, Draft, DraftDoc, End, Status, StoredDiscuss, StoredList, StoredRef, StoredSave,
     StoredSend, Verdict,
 };
-use gpui::{Entity, VisualTestContext};
+use gpui::{Entity, Modifiers, MouseButton, VisualTestContext, point, px};
 use home::{Server, open, show, titled};
 use support::*;
 
@@ -389,13 +389,7 @@ fn words_stored_for_an_ask_since_withdrawn_are_shown_until_dropped(cx: &mut gpui
     let server = asked(&dir, &["Which wood?", "Which wick?"]);
     let (app, cx) = open(&server, None, &dir, cx);
     store(&app, cx, "L1", "Oak");
-    server.call(&AskEnd {
-        desk: Some("lamps".into()),
-        id: "L1".into(),
-        how: End::Withdraw,
-        round: None,
-        comment: String::new(),
-    });
+    end(&server, "L1", End::Withdraw);
     app.update(cx, |a, cx| a.refresh_all(cx));
     until(cx, "why", |cx| cx.debug_bounds("stored-why").is_some());
     open_stored(&app, cx, "L1");
@@ -409,6 +403,153 @@ fn words_stored_for_an_ask_since_withdrawn_are_shown_until_dropped(cx: &mut gpui
     undo_runs_out(cx);
     until(cx, "it to be gone", |_| on_the_desk(&server).is_empty());
     assert!(on_the_desk(&server).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn end(server: &Server, id: &str, how: End) {
+    server.call(&AskEnd {
+        desk: Some("lamps".into()),
+        id: id.into(),
+        how,
+        round: None,
+        comment: String::new(),
+    });
+}
+
+#[gpui::test]
+fn a_row_whose_ask_is_over_is_dropped_from_the_row(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-drop-row");
+    let server = asked(&dir, &["Which wood?", "Which wick?", "Which oil?"]);
+    let (app, cx) = open(&server, None, &dir, cx);
+    store(&app, cx, "L1", "Oak");
+    store(&app, cx, "L2", "Cotton");
+    assert!(cx.debug_bounds("drop-L1").is_none(), "its ask is open");
+    end(&server, "L1", End::Withdraw);
+    end(&server, "L2", End::Close);
+    app.update(cx, |a, cx| a.refresh_all(cx));
+    until(cx, "a way out of both", |cx| {
+        cx.debug_bounds("drop-L1").is_some() && cx.debug_bounds("drop-L2").is_some()
+    });
+    let in_front = app.read_with(cx, |a, _| a.current.clone());
+
+    click(cx, "drop-L1");
+    assert_eq!(stored(&app, cx), ["L2"]);
+    let still = app.read_with(cx, |a, _| a.current.clone());
+    assert_eq!(still, in_front, "the press did not open it");
+    press(cx, "ctrl-z");
+    assert_eq!(stored(&app, cx), ["L1", "L2"], "his words are back");
+    assert_eq!(on_the_desk(&server).len(), 2);
+
+    click(cx, "drop-L1");
+    click(cx, "drop-L2");
+    undo_runs_out(cx);
+    until(cx, "both to be gone", |_| on_the_desk(&server).is_empty());
+    assert!(stored(&app, cx).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn ticked_answers_are_dropped_together_and_undone_together(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-drop-ticked");
+    let server = asked(&dir, &["Which wood?", "Which wick?", "Which oil?"]);
+    let (app, cx) = open(&server, None, &dir, cx);
+    store(&app, cx, "L1", "Oak");
+    let first = stored_change(&server);
+    store(&app, cx, "L2", "Cotton");
+    store(&app, cx, "L3", "Rapeseed");
+    click(cx, "drop-ticked");
+    assert_eq!(stored(&app, cx).len(), 3, "none is ticked");
+    end(&server, "L2", End::Withdraw);
+    app.update(cx, |a, cx| a.refresh_all(cx));
+    until(cx, "why", |cx| cx.debug_bounds("stored-why").is_some());
+
+    click(cx, "tick-all");
+    click(cx, "drop-ticked");
+    assert!(stored(&app, cx).is_empty());
+    click(cx, "undo");
+    assert_eq!(stored(&app, cx), ["L1", "L2", "L3"], "all of them are back");
+    undo_runs_out(cx);
+    assert_eq!(on_the_desk(&server).len(), 3, "the desk kept them");
+
+    click(cx, "tick-all");
+    click(cx, "drop-ticked");
+    store_elsewhere(&server, "Ash", first);
+    undo_runs_out(cx);
+    until(cx, "only the one stored since", |_| {
+        on_the_desk(&server) == [("L1".into(), "Ash".into())]
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The settings are written once he has let them be for a moment.
+fn settings_settle(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_groups_top_edge_drags_it_and_the_height_is_kept(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-height");
+    let server = asked(
+        &dir,
+        &["Wood?", "Wick?", "Oil?", "Glass?", "Stand?", "Box?"],
+    );
+    let (app, cx) = open(&server, None, &dir, cx);
+    for id in ["L1", "L2", "L3", "L4", "L5"] {
+        store(&app, cx, id, "Yes");
+    }
+    let tall = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("stored-group").unwrap().size.height
+    };
+    let drag = |cx: &mut VisualTestContext, by: f32| {
+        let from = centre(cx, "grip-stored");
+        let to = from + point(px(0.), px(by));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    };
+    let first = tall(cx);
+    drag(cx, -80.);
+    let taller = tall(cx);
+    assert!(taller > first + px(40.), "{first:?} became {taller:?}");
+    drag(cx, 120.);
+    let shorter = tall(cx);
+    assert!(shorter < taller - px(60.), "{taller:?} became {shorter:?}");
+    let kept = || {
+        let text = std::fs::read_to_string(dir.join("desk.json")).unwrap_or_default();
+        serde_json::from_str::<ahjo_app_desk::desk::Config>(&text)
+            .ok()
+            .and_then(|config| config.stored_h)
+    };
+    let set = app.read_with(cx, |a, _| a.config.stored_h);
+    assert!(set.is_some());
+    settings_settle(cx);
+    until(cx, "it to be kept", |_| kept() == set);
+
+    // However far it is dragged, the asks that wait keep a row.
+    drag(cx, -2000.);
+    let (group, waits) = (
+        cx.debug_bounds("stored-group").unwrap(),
+        cx.debug_bounds("list-rows").unwrap(),
+    );
+    assert!(waits.size.height >= px(ahjo_app_desk::tokens::WAITING_MIN));
+    assert!(waits.bottom() <= group.top() + px(1.));
+
+    let at = centre(cx, "grip-stored");
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    assert!((tall(cx) - first).abs() < px(2.), "back where it stood");
+    settings_settle(cx);
+    until(cx, "it to be forgotten", |_| kept().is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 

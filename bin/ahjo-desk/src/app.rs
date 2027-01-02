@@ -4352,6 +4352,16 @@ impl DeskApp {
         cx.notify();
     }
 
+    /// The stored answers' group as tall as he dragged it; none puts it
+    /// back at its share of the list.
+    pub fn size_stored(&mut self, tall: Option<f32>, keep: bool, cx: &mut Context<Self>) {
+        self.config.stored_h = tall;
+        if keep {
+            self.keep_config(cx);
+        }
+        cx.notify();
+    }
+
     /// Question `at`'s field as tall as he dragged it; none leaves it as
     /// tall as his words.
     pub(crate) fn size_field(
