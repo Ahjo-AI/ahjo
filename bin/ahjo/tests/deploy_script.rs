@@ -840,3 +840,14 @@ fn after_a_deploy_this_machines_own_step_runs() {
     assert_eq!(trial.node(), newest);
     assert!(trial.last("told").contains("after-deploy failed"));
 }
+
+/// What a push starts on an origin of this machine can outlive the deploy, as
+/// git's upkeep does, and would hold the next one off (ahjo-52z2k).
+#[test]
+fn the_tags_push_is_not_given_the_lock() {
+    let trial = Trial::new(2);
+    let hook = "#!/bin/sh\n[ -e /proc/$$/fd/9 ] && echo given > \"$TRIAL/lock\" || echo kept > \"$TRIAL/lock\"\n";
+    write_script(&trial.dir.join("origin/hooks/post-receive"), hook);
+    trial.deploys(1, 2);
+    assert_eq!(trial.last("lock"), "kept");
+}

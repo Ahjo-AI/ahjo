@@ -215,7 +215,7 @@ esac
 cd "$DEPLOY"
 # One deploy at a time: two would share this worktree and the node. The lock is
 # this process's and ends with it, however it ends, so what outlives it (the
-# build's compiler cache, a fetch's upkeep) is not given it: 9>&-. A build or
+# build's compiler cache, the upkeep of a fetch or push) is not given it: 9>&-. A build or
 # upgrade that goes on after its deploy was killed has cargo's lock or the
 # upgrade's own.
 LOCK=$(git rev-parse --absolute-git-dir)/deploying
@@ -332,7 +332,7 @@ git update-ref -d "refs/upgrade-failed/$TAG"
 switch_back
 done_line=$(check "$C") || fail "the check failed"
 # A tag kept from a deploy that failed is not there yet; one that is stays.
-git push -q origin "refs/tags/$TAG" || fail "the node runs $TAG, but its tag is not on origin"
+git push -q origin "refs/tags/$TAG" 9>&- || fail "the node runs $TAG, but its tag is not on origin"
 echo "${done_line} as Ahjo ${TAG#v}"
 # The next deploy need not wait for this machine's own step.
 exec 9>&-
