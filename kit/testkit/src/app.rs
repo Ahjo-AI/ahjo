@@ -119,6 +119,130 @@ impl<T> Drop for Served<T> {
     }
 }
 
+/// What a [`Door`] does with what comes to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    Open,
+    /// The node is out of reach, its links cut.
+    Shut,
+    /// Taken, and never answered.
+    Hung,
+    /// The node was upgraded past this app: its link is refused, and what it
+    /// is asked over HTTP still done.
+    Newer,
+}
+
+/// The way to a node from the app, which runs on whatever the door does and
+/// answers at the same address once it opens again.
+pub struct Door {
+    pub url: String,
+    way: tokio::sync::watch::Sender<Way>,
+    /// What the app asked the node to do, each by its address.
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    _runtime: tokio::runtime::Runtime,
+}
+impl Door {
+    /// A door of its own, open, to the node at `node`.
+    pub fn to(node: &str) -> Door {
+        let node = node.trim_start_matches("http://").to_owned();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (way, watched) = tokio::sync::watch::channel(Way::Open);
+        let asked = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let heard = asked.clone();
+        runtime.spawn(async move {
+            while let Ok((mut from, _)) = listener.accept().await {
+                let (node, mut watched) = (node.clone(), watched.clone());
+                let heard = heard.clone();
+                tokio::spawn(async move {
+                    let way = *watched.borrow_and_update();
+                    let pass = async {
+                        match way {
+                            Way::Shut => return,
+                            Way::Hung => std::future::pending().await,
+                            Way::Open | Way::Newer => {}
+                        }
+                        let Ok(mut to) = tokio::net::TcpStream::connect(node).await else {
+                            return;
+                        };
+                        let ((mut asks, mut answers), (mut node, mut to)) =
+                            (from.split(), to.split());
+                        let said = async {
+                            if way == Way::Open {
+                                let _ = tokio::io::copy(&mut node, &mut answers).await;
+                            } else {
+                                as_newer(&mut node, &mut answers).await;
+                            }
+                        };
+                        tokio::select! {
+                            _ = hears(&mut asks, &mut to, &heard) => {}
+                            _ = said => {}
+                        }
+                    };
+                    tokio::select! {
+                        _ = pass => {}
+                        _ = watched.changed() => {}
+                    }
+                });
+            }
+        });
+        Door {
+            url,
+            way,
+            asked,
+            _runtime: runtime,
+        }
+    }
+    pub fn set(&self, way: Way) {
+        self.way.send(way).unwrap();
+    }
+    /// Whether the app asked the node for `what`.
+    pub fn was_asked(&self, what: &str) -> bool {
+        self.asked.lock().unwrap().iter().any(|a| a.contains(what))
+    }
+}
+
+/// Passes on what the app asks, and keeps the address of each thing done.
+async fn hears(
+    app: &mut (impl tokio::io::AsyncRead + Unpin),
+    node: &mut (impl tokio::io::AsyncWrite + Unpin),
+    heard: &std::sync::Mutex<Vec<String>>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = vec![0; 65536];
+    while let Ok(n @ 1..) = app.read(&mut buf).await {
+        let said = String::from_utf8_lossy(&buf[..n]);
+        let done = said.lines().next().filter(|l| l.starts_with('P'));
+        heard.lock().unwrap().extend(done.map(str::to_owned));
+        if node.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Passes on what a node says, its hello naming the next protocol.
+async fn as_newer(
+    node: &mut (impl tokio::io::AsyncRead + Unpin),
+    app: &mut (impl tokio::io::AsyncWrite + Unpin),
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let said = |protocol: u32| format!("\"protocol\":{protocol}").into_bytes();
+    let (own, next) = (said(ahjo_core::PROTOCOL), said(ahjo_core::PROTOCOL + 1));
+    assert_eq!(own.len(), next.len());
+    let mut buf = vec![0; 65536];
+    while let Ok(n @ 1..) = node.read(&mut buf).await {
+        if let Some(at) = buf[..n].windows(own.len()).position(|w| w == own) {
+            buf[at..at + own.len()].copy_from_slice(&next);
+        }
+        if app.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
 /// Waits until `ok` holds, letting the app run between looks, and fails
 /// naming `what` after [`UNTIL`] (scaled). Each look delivers the window a
 /// frame, as a platform does, so what animates (a panel sliding) moves on

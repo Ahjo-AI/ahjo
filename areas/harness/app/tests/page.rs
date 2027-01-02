@@ -1,7 +1,7 @@
 //! The Harness page reads an isolated node and offers its tool details.
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::{Ask, Host};
-use ahjo_testkit::app::{Served, Started, serve, until};
+use ahjo_testkit::app::{self, Door, Served, Started, Way, bounds, serve, until};
 use ahjo_testkit::{fresh_dir, node::Node, sessions};
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::path::{Path, PathBuf};
@@ -871,4 +871,57 @@ fn a_narrow_window_keeps_every_row_whole(cx: &mut TestAppContext) {
         "{at:?}"
     );
     std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// The device shown goes offline: what was read of it stays, the other is a
+/// click away, and one chosen while it was away is read once it is back.
+#[gpui::test]
+fn a_device_that_goes_offline_keeps_its_place_in_the_choice(cx: &mut TestAppContext) {
+    let nodes = [start(), start()];
+    let door = Door::to(&nodes[0].url);
+    let dir = fresh_dir("ahjo-harness-page-offline");
+    let mut saved = serde_json::json!({"node": door.url, "others": [nodes[1].url]});
+    for (node, name) in nodes.iter().zip(["laptop", "desk"]) {
+        saved["nodes"][&node.id] =
+            serde_json::json!({"name": name, "device": name, "environment": "linux"});
+    }
+    let settings = dir.join("app.json");
+    std::fs::write(&settings, saved.to_string()).unwrap();
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[ahjo_harness_app::build], None, Some(settings), window, cx)
+    });
+    let [laptop, desk] = [0, 1].map(|n| format!("shape-node-{}", nodes[n].id));
+    let offline = format!("{laptop}-offline");
+    let read = "shape-instruction-0";
+    app::click(cx, &laptop);
+    until(cx, "what it gives an agent", |cx| {
+        bounds(cx, read).is_some()
+    });
+
+    door.set(Way::Shut);
+    until(cx, "said to be offline", |cx| {
+        bounds(cx, &offline).is_some()
+    });
+    app::click(cx, "shape-refresh");
+    until(cx, "why it is not read again", |cx| {
+        let said = shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            frame.status_shown().map(|said| said.text.clone())
+        });
+        said.as_deref() == Some("laptop is offline")
+    });
+    assert!(bounds(cx, read).is_some(), "as last read");
+    app::click(cx, &desk);
+    until(cx, "the other's", |cx| bounds(cx, read).is_some());
+
+    app::click(cx, &laptop);
+    until(cx, "nothing read of it", |cx| bounds(cx, read).is_none());
+    door.set(Way::Open);
+    shell.update(cx, |s, cx| s.hub().update(cx, |hub, cx| hub.redial(cx)));
+    until(cx, "read once it is back", |cx| bounds(cx, read).is_some());
+    assert!(bounds(cx, &offline).is_none());
+    drop(nodes);
+    std::fs::remove_dir_all(dir).unwrap();
 }

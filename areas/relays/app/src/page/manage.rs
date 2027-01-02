@@ -788,15 +788,20 @@ impl RelaysPage {
             go = go.on_click(cx.listener(|page, _, _, cx| page.submit_manage(cx)));
         }
         let page = cx.entity().downgrade();
+        // A device that is away can make nothing: it shows only while it is
+        // the one chosen, so that another can be chosen instead.
+        let mut nodes = self.host.followed(cx);
+        nodes.retain(|n| n.trouble.is_none() || n.id.as_str() == form.node);
         let nodes = kit::node_choice(
             t,
             "relay-form-node",
-            &self.host.nodes(cx),
+            &nodes,
             &form.node,
             move |node, _, cx| {
                 let _ = page.update(cx, |page, cx| {
                     if let Some(form) = page.manage.form.as_mut().filter(|form| !form.busy) {
                         form.node = node.to_string();
+                        form.problem = None;
                         cx.notify();
                     }
                 });

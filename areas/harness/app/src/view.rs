@@ -68,7 +68,7 @@ impl HarnessPage {
                     .text_color(t.error)
                     .child(ahjo_app_kit::widgets::select::label(
                         ("frame-error", i),
-                        format!("{}: {error}", self.node_name(node)),
+                        format!("{}: {error}", self.host.node_name(node, cx)),
                     ))
             })
             .collect();
@@ -174,7 +174,7 @@ impl HarnessPage {
                 div().flex().flex_col().children(errors),
             )
         } else if reports.is_empty() {
-            let nodes: Vec<String> = self.nodes.keys().map(|n| self.node_name(n)).collect();
+            let nodes: Vec<String> = self.host.nodes(cx).into_iter().map(|n| n.name).collect();
             let words = if nodes.is_empty() {
                 "No device answers yet.".to_string()
             } else {
@@ -291,7 +291,7 @@ impl HarnessPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let subject = if several {
-            format!("{} on {}", o.subject, self.node_name(node))
+            format!("{} on {}", o.subject, self.host.node_name(node, cx))
         } else {
             o.subject.clone()
         };
@@ -506,7 +506,7 @@ impl HarnessPage {
                 .filter(|o| o.checkout.is_none() && o.subject == tl.name)
                 .collect();
             let mut part = if several {
-                pane::section(t, self.node_name(node))
+                pane::section(t, self.host.node_name(node, cx))
             } else {
                 div().flex().flex_col()
             };
@@ -619,7 +619,7 @@ impl HarnessPage {
                 lines = div().flex().flex_col().child(line).child(lines);
             }
             body = body.child(if several {
-                pane::section(t, self.node_name(node)).child(lines)
+                pane::section(t, self.host.node_name(node, cx)).child(lines)
             } else {
                 lines
             });

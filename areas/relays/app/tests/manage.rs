@@ -487,3 +487,50 @@ fn designs_a_multi_gate_relay_and_shows_findings_on_the_canvas(cx: &mut TestAppC
     let selector = format!("validation-card-{}", doc["step"][0]["id"].as_str().unwrap());
     until(cx, "finding on a step card", |cx| has(cx, &selector));
 }
+
+/// The device a new relay was to be made on goes offline: the form still
+/// says so, keeps what was typed, and makes it on the other when told to.
+/// An offline device is not offered to a form that did not choose it.
+#[gpui::test]
+fn a_new_relay_can_be_moved_off_a_device_that_went_offline(cx: &mut TestAppContext) {
+    let (laptop, desk) = (start(), start());
+    let choice = |node: &Served<()>| format!("relay-form-node-{}", node.id);
+    let (on_laptop, on_desk) = (choice(&laptop), choice(&desk));
+    let dir = ahjo_testkit::fresh_dir("ahjo-manage-offline");
+    let mut saved = serde_json::json!({"node": laptop.url, "others": [desk.url]});
+    for (node, name) in [(&laptop, "laptop"), (&desk, "desk")] {
+        saved["nodes"][&node.id] =
+            serde_json::json!({"name": name, "device": name, "environment": "linux"});
+    }
+    let settings = dir.join("app.json");
+    std::fs::write(&settings, saved.to_string()).unwrap();
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[ahjo_relays_app::build], None, Some(settings), window, cx)
+    });
+    click(cx, "new-relay");
+    until(cx, "both devices", |cx| {
+        has(cx, &on_laptop) && has(cx, &on_desk)
+    });
+    click(cx, &on_laptop);
+    click(cx, "relay-form-name");
+    cx.simulate_input("Release");
+
+    drop(laptop);
+    until(cx, "said to be offline", |cx| {
+        has(cx, &format!("{on_laptop}-offline"))
+    });
+    click(cx, "relay-form-submit");
+    until(cx, "why it is not made", |cx| has(cx, "relay-form-error"));
+    click(cx, &on_desk);
+    until(cx, "the offline one no longer offered", |cx| {
+        !has(cx, &on_laptop) && !has(cx, "relay-form-error")
+    });
+    click(cx, "relay-form-submit");
+    until(cx, "made on the other", |cx| {
+        !has(cx, "relay-form") && has(cx, "pane-title-Release")
+    });
+    drop(desk);
+    std::fs::remove_dir_all(dir).unwrap();
+}

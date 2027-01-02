@@ -162,21 +162,46 @@ impl Answer {
 /// that node's own address. It works from any thread.
 #[derive(Clone)]
 pub struct Reach {
-    /// Each node's id and address, the first one first.
-    nodes: Vec<(String, String)>,
+    /// The first one first.
+    nodes: Vec<Reached>,
     rt: tokio::runtime::Handle,
 }
 
+/// A node in a [`Reach`].
+#[derive(Clone)]
+struct Reached {
+    id: String,
+    /// What it is called on screen; its address until it has said who it is.
+    name: String,
+    base: String,
+    /// Whether it had stopped answering when the [`Reach`] was taken.
+    is_offline: bool,
+}
+
+impl Reached {
+    /// What every page says of a request this node did not answer.
+    fn no_answer(&self, e: http::NoAnswer) -> Error {
+        let code = if e.maybe_done {
+            "unanswered"
+        } else {
+            "unreachable"
+        };
+        let (name, why) = (&self.name, ahjo_core::plain(&e.message));
+        let words = if self.is_offline {
+            format!("{name} is offline")
+        } else {
+            format!("{name} did not answer: {why}")
+        };
+        Error::new(code, words)
+    }
+}
+
 impl Reach {
-    /// The address of `node`; empty names the first one.
-    fn base(&self, node: &NodeId) -> Result<&str, http::NoAnswer> {
-        let named = (self.nodes.iter())
-            .find(|(id, _)| node.as_str().is_empty() || id == node.as_str())
-            .map(|(_, base)| base.as_str());
-        named.ok_or_else(|| http::NoAnswer {
-            message: "Ahjo is not connected to that node.".into(),
-            maybe_done: false,
-        })
+    /// `node` as it is reached; empty names the first one.
+    fn to(&self, node: &NodeId) -> Result<&Reached, Error> {
+        (self.nodes.iter())
+            .find(|n| node.as_str().is_empty() || n.id == node.as_str())
+            .ok_or_else(|| Error::new("unreachable", "Ahjo is not connected to that node."))
     }
 
     /// Reads what the GET `r` asks for, its body to come as it is sent
@@ -187,32 +212,27 @@ impl Reach {
     ) -> impl std::future::Future<Output = Result<http::Streamed, Error>> + Send + 'static {
         let reach = self.clone();
         let opened = self.rt.spawn(async move {
-            let base = reach.base(&r.node)?;
+            let to = reach.to(&r.node)?;
             let headers: Vec<(&str, &str)> = r
                 .headers
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
-            http::open(base, &r.path, &headers, r.within).await
+            let opened = http::open(&to.base, &r.path, &headers, r.within).await;
+            opened.map_err(|e| to.no_answer(e))
         });
-        async move {
-            match opened.await {
-                Ok(Ok(streamed)) => Ok(streamed),
-                Ok(Err(e)) => Err(Error::new("unreachable", e.message)),
-                Err(e) => Err(Error::new("unreachable", e.to_string())),
-            }
-        }
+        async move { (opened.await).map_err(|e| Error::new("unreachable", e.to_string()))? }
     }
 
     /// Whether `node`'s files are this computer's own: it is reached on
     /// this computer's own address.
     pub fn on_this_computer(&self, node: &str) -> bool {
-        let Ok(base) = self.base(&NodeId(node.to_string())) else {
+        let Ok(Reached { base, .. }) = self.to(&NodeId(node.to_string())) else {
             return false;
         };
         let host = base
             .split_once("://")
-            .map_or(base, |(_, rest)| rest)
+            .map_or(base.as_str(), |(_, rest)| rest)
             .split('/')
             .next()
             .unwrap_or_default();
@@ -352,21 +372,18 @@ impl Host {
         };
         cx.background_executor().spawn(async move {
             let sent = reach.rt.clone().spawn(async move {
-                let base = reach.base(&r.node)?;
+                let to = reach.to(&r.node)?;
                 let headers: Vec<(&str, &str)> = r
                     .headers
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.as_str()))
                     .collect();
                 let body = r.body.as_ref().map(|(t, b)| (t.as_str(), b.as_slice()));
-                http::send(base, r.method, &r.path, &headers, body, r.within).await
+                let sent = http::send(&to.base, r.method, &r.path, &headers, body, r.within).await;
+                sent.map_err(|e| to.no_answer(e))
             });
-            match sent.await {
-                Ok(Ok((status, body))) => Ok(Answer { status, body }),
-                Ok(Err(e)) if e.maybe_done => Err(Error::new("unanswered", e.message)),
-                Ok(Err(e)) => Err(Error::new("unreachable", e.message)),
-                Err(e) => Err(Error::new("unreachable", e.to_string())),
-            }
+            let sent = (sent.await).map_err(|e| Error::new("unreachable", e.to_string()))?;
+            sent.map(|(status, body)| Answer { status, body })
         })
     }
 
@@ -375,7 +392,16 @@ impl Host {
     pub fn reach(&self, cx: &App) -> Option<Reach> {
         self.read(cx, |h| Reach {
             nodes: (h.fleet.clients().iter())
-                .map(|c| (c.node(), c.base.clone()))
+                .map(|c| {
+                    let (id, base) = (c.node(), c.base.clone());
+                    let name = crate::settings::label(&h.settings.nodes, &id);
+                    Reached {
+                        name: if name.is_empty() { base.clone() } else { name },
+                        is_offline: c.is_offline(),
+                        id,
+                        base,
+                    }
+                })
                 .collect(),
             rt: h.fleet.here().runtime().clone(),
         })

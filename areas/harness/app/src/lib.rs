@@ -45,7 +45,6 @@ use ahjo_harness_contract::commands::{LinkSkills, SyncSkills};
 use ahjo_terminals_contract::SessionList;
 use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Window, div, prelude::*};
 use state::{Asked, HarnessState, Synced, WATCH};
-use std::collections::BTreeMap;
 
 /// The page's views: what an agent gets and the skills.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,7 +58,6 @@ pub struct HarnessPage {
     host: Host,
     sub: Sub,
     state: HarnessState,
-    nodes: BTreeMap<String, String>,
     shape: shape_state::ShapeView,
     kept: shape_state::Kept,
     inputs: shape_view::Inputs,
@@ -90,7 +88,6 @@ impl HarnessPage {
             host,
             sub: Sub::Agent,
             state: HarnessState::default(),
-            nodes: BTreeMap::new(),
             shape,
             kept,
             sessions,
@@ -138,12 +135,6 @@ impl HarnessPage {
             }
         }
         cx.notify();
-    }
-    fn node_name(&self, node: &str) -> String {
-        self.nodes
-            .get(node)
-            .cloned()
-            .unwrap_or_else(|| node.to_owned())
     }
     fn harness_reports(&self) -> Vec<(&str, &state::Report)> {
         self.state
@@ -284,7 +275,16 @@ impl Page for HarnessPage {
         cx: &mut Context<Self>,
     ) {
         let closed = match state {
-            Some(LinkState::Open) => self.host.closed(node, "harness", cx),
+            Some(LinkState::Open) => {
+                // It may have changed, or not been read, while it was away.
+                if self.shape.node == node.as_str() {
+                    self.shape_load(cx);
+                    if self.catalog.error.is_some() {
+                        self.catalog_load(cx);
+                    }
+                }
+                self.host.closed(node, "harness", cx)
+            }
             None => {
                 self.state.forget(node.as_str());
                 if self.shape.node == node.as_str() && !self.shape.editing {
@@ -302,13 +302,7 @@ impl Page for HarnessPage {
 }
 impl Render for HarnessPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.nodes = self
-            .host
-            .nodes(cx)
-            .into_iter()
-            .map(|n| (n.id.to_string(), n.name))
-            .collect();
-        if !self.started && !self.nodes.is_empty() {
+        if !self.started && self.host.first(cx).is_some() {
             self.started = true;
             // The folder looked at last; on first use a running session's,
             // else the home folder: what every agent here starts with.

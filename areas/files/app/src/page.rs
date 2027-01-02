@@ -384,6 +384,8 @@ fn message(status: u16, body: &[u8]) -> String {
                 // No route at all: the node runs without its files area.
                 ("", 404) => "This node does not serve files.".to_string(),
                 ("", _) => format!("The node answered {status} and gave no reason."),
+                // No answer: the Host's own words.
+                (said, 0) => said.to_owned(),
                 (said, _) => format!("Request failed ({status}): {said}"),
             }
         })
@@ -1722,8 +1724,7 @@ impl FilesPage {
         cx.spawn(async move |this, cx| {
             let found = task.await;
             let _ = this.update(cx, |p, cx| {
-                let offline = p.offline(&p.tree.node, cx);
-                let found = found.map_err(|error| offline.unwrap_or(error.message));
+                let found = found.map_err(|error| error.message);
                 if let Some(find) = p.find.as_mut() {
                     match part {
                         Part::Beside => find.answer_beside(revision, found),
@@ -2168,7 +2169,6 @@ impl FilesPage {
                         return;
                     }
                     let size = p.tree.row(&path).map(|r| r.size);
-                    let offline = p.offline(&node, cx).filter(|_| s == 0);
                     if let Some(o) = p.opened.as_mut() {
                         // Too large to read here: still the file's own
                         // program, or a download, a press away.
@@ -2180,7 +2180,7 @@ impl FilesPage {
                                 None => "Too large to show here".into(),
                             })
                         } else {
-                            Show::Failed(offline.unwrap_or_else(|| message(s, &b)))
+                            Show::Failed(message(s, &b))
                         };
                     }
                     // A file deleted since the last commit still has what
@@ -2858,10 +2858,6 @@ impl FilesPage {
         names
     }
     pub fn delete(&mut self, (node, path): Key, cx: &mut Context<Self>) {
-        if let Some(offline) = self.offline(&node, cx) {
-            self.fail(format!("Not deleted: {offline}"), cx);
-            return;
-        }
         self.call(
             NodeId(node.clone()),
             FileDelete {
@@ -3753,9 +3749,7 @@ impl FilesPage {
                 if p.place_on != node || p.place.as_deref() != Some(folder.as_str()) {
                     return;
                 }
-                let offline = p.offline(&node, cx);
-                let files = answer.map(|r| r.files);
-                p.place_recent = Some(files.map_err(|error| offline.unwrap_or(error.message)));
+                p.place_recent = Some(answer.map(|r| r.files).map_err(|error| error.message));
                 cx.notify();
             },
             cx,

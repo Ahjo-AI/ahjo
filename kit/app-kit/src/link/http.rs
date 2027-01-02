@@ -61,7 +61,7 @@ pub async fn send(
     };
     let answer = match tokio::time::timeout(within, fetch).await {
         Ok(a) => a,
-        Err(_) => Err(format!("{NO_ANSWER} {} s", within.as_secs())),
+        Err(_) => Err(late(within)),
     };
     answer.map_err(|message| NoAnswer {
         message,
@@ -90,7 +90,7 @@ pub async fn open(
             maybe_done: false,
         }),
         Err(_) => Err(NoAnswer {
-            message: format!("{NO_ANSWER} {} s", within.as_secs()),
+            message: late(within),
             maybe_done: false,
         }),
     }
@@ -118,7 +118,7 @@ impl Streamed {
         let within = self.body.within;
         tokio::time::timeout(within, self.body.piece())
             .await
-            .map_err(|_| format!("{NO_ANSWER} {} s", within.as_secs()))?
+            .map_err(|_| late(within))?
     }
 
     /// The rest of the body, refused once it would pass `most` bytes.
@@ -332,9 +332,10 @@ impl Body {
     }
 }
 
-/// How a request that timed out begins its reason, so a caller can tell a
-/// silence (the node may still be acting) from a refusal.
-pub const NO_ANSWER: &str = "no answer in";
+/// Why there was no answer, when none came `within`.
+fn late(within: Duration) -> String {
+    format!("it took over {} s", within.as_secs())
+}
 
 /// The node's `{error}` words for a failed answer, or its status. The
 /// error is the node's shape, `{"code","message"}`, or plain words.

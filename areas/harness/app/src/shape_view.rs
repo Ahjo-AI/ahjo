@@ -406,6 +406,13 @@ impl HarnessPage {
                         page.file_read(path, cx);
                     }
                 }
+                // The node did not answer: what was read of it stays.
+                Err(e)
+                    if v.shape.is_some()
+                        && matches!(e.code.as_str(), "unreachable" | "unanswered") =>
+                {
+                    page.host.report(Status::failure(e.message), cx)
+                }
                 Err(e) => {
                     v.shape = None;
                     v.error = Some(e.message);
@@ -830,7 +837,7 @@ impl HarnessPage {
         let nodes = kit::node_choice(
             &t,
             "shape-node",
-            &self.host.nodes(cx),
+            &self.host.followed(cx),
             &self.shape.node,
             move |node, _, cx| {
                 let _ = page.update(cx, |s, cx| {
