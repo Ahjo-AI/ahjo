@@ -218,6 +218,9 @@ pub const TOAST_MS: u64 = 3200;
 /// How long an answer that says nothing of its own (answered elsewhere)
 /// waits for an undo before it is posted.
 pub const UNDO_MS: u64 = 6000;
+/// How long after the node did not say which projects are paused it is
+/// asked again.
+pub const NODE_AGAIN_MS: u64 = 30_000;
 /// The longest a key held down is silent between two of its repeats: the wait
 /// before the first is the longest, up to 660 ms on X11.
 pub const KEY_REPEATS_MS: u64 = 1000;

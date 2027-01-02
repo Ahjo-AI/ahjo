@@ -94,8 +94,8 @@ pub struct DeskState {
     reads: u64,
     /// What was read of it is about to be kept on disk.
     keeping: bool,
-    /// Its project's status in the register (`paused`, `retired`); none
-    /// for an active one, or one whose status is not known.
+    /// Its project's status in the register (`paused`, `retired`), as the
+    /// node last said; none for an active one, or one it said nothing of.
     pub status: Option<String>,
     /// Shown and read: on by his choice in Settings, else unless its
     /// project is paused or retired. A desk off is never asked anything.
@@ -121,8 +121,8 @@ impl DeskState {
             reads: 0,
             keeping: false,
             status: None,
-            // One named by its repository waits for its status first.
-            shown: place.repo.is_empty(),
+            // `settle` turns it on, and reads it.
+            shown: false,
             place,
         }
     }
@@ -434,14 +434,15 @@ pub struct DeskApp {
     /// The stage at rest, moving.
     pub(crate) rest: crate::rest::Rest,
     play_gen: u64,
-    /// He has chosen an ask; until then the queue's first is in front.
+    /// He has chosen an ask, or begun to answer the one in front; until then
+    /// the queue's first is in front.
     chosen: bool,
     /// The one desk whose asks the list shows, chosen on the rail; none
     /// shows every desk's.
     pub only: Option<usize>,
     /// The projects paused or retired in the register, by folder, as the
-    /// node said; none until it has answered, empty when it could not.
-    statuses: Option<Vec<(String, String)>>,
+    /// node last said, which may have been in an earlier run.
+    statuses: desk::Statuses,
     /// What each desk server is connected to, by its address.
     pub connections: ahjo_app_kit::connections::Connections,
     /// Ahjo Swarm's node has answered.
@@ -628,6 +629,8 @@ impl DeskApp {
                 });
             }
         }
+        let statuses = config.path().map(desk::statuses_path);
+        let statuses = statuses.map_or_else(Default::default, |at| desk::read_statuses(&at));
         let (drafts, drafts_at, notice) = match config.path().map(desk::drafts_path) {
             Some(path) => match desk::read_drafts(&path) {
                 Ok(drafts) => (drafts, Some(path), notice),
@@ -737,7 +740,7 @@ impl DeskApp {
             play_gen: 0,
             chosen: false,
             only: None,
-            statuses: None,
+            statuses,
             connections: Default::default(),
             swarm_found: false,
             list: List::Waiting,
@@ -753,24 +756,21 @@ impl DeskApp {
             page_said,
             page_files,
         };
+        for d in 0..app.desks.len() {
+            app.settle(d, cx);
+        }
         // As last read, at once: whether its home is there shows in a moment.
         if let Some(first) = app.listed().first().cloned() {
             app.show(Some(first), cx);
         }
         app.read_statuses(cx);
         app.discover(cx);
-        app.refresh_all(cx);
         app.follow(cx);
         settings_file::watch(&mut app, cx);
         app
     }
 
     // ---- The queue ----
-
-    /// Whether the node has said which projects are paused or retired.
-    pub fn statuses_known(&self) -> bool {
-        self.statuses.is_some()
-    }
 
     /// The desks shown, each with its place in [`Self::desks`].
     pub fn on(&self) -> impl Iterator<Item = (usize, &DeskState)> {
@@ -970,6 +970,8 @@ impl DeskApp {
             return None;
         }
         let k = self.draft_key()?;
+        // The one he answers is his choice, however it came to the front.
+        self.chosen = true;
         // What he changes begins as it stands: as he stored it, if he did.
         let now = self.draft();
         self.drafts_changed = true;
@@ -3254,51 +3256,70 @@ impl DeskApp {
     }
 
     /// Asks the node which projects are paused or retired, to know which
-    /// desks are off unless he turned them on. A node that does not answer
-    /// leaves every desk on.
+    /// desks are off unless he turned them on. Nothing waits for it: until it
+    /// answers, what it last said holds. When it does not, every desk is on,
+    /// as an ask he never sees is worse than one too many, and it is asked
+    /// again until it does.
     fn read_statuses(&mut self, cx: &mut Context<Self>) {
-        let node = self.config.node();
         cx.spawn(async move |this, cx| {
-            let got = desk::off(desk::statuses(node)).await;
-            let _ = this.update(cx, |app, cx| {
-                if let Err(e) = &got {
-                    log::warn!("the desks' projects are not known: {}", e.message);
+            let mut is_said = false;
+            while let Ok(node) = this.read_with(cx, |app, _| app.config.node()) {
+                let got = desk::off(desk::statuses(node)).await;
+                let is_known = got.is_ok();
+                if let Err(e) = &got
+                    && !std::mem::replace(&mut is_said, true)
+                {
+                    log::warn!("which projects are paused is not known: {}", e.message);
                 }
-                app.swarm_found = got.is_ok();
-                app.tell_connections(cx);
-                app.statuses = Some(got.unwrap_or_default());
-                for d in 0..app.desks.len() {
-                    app.settle(d, cx);
+                let _ = this.update(cx, |app, cx| app.take_statuses(got, cx));
+                if is_known {
+                    return;
                 }
-                app.follow(cx);
-            });
+                let moment = Duration::from_millis(tokens::NODE_AGAIN_MS);
+                cx.background_executor().timer(moment).await;
+            }
         })
         .detach();
     }
 
-    /// Decides whether desk `d` is shown, once its project's status is
-    /// known, and reads it when it is. His choice in Settings stands over
-    /// the register's: a paused or retired project's desk is off unless he
-    /// turned it on.
+    fn take_statuses(&mut self, got: Result<desk::Statuses, Error>, cx: &mut Context<Self>) {
+        self.swarm_found = got.is_ok();
+        self.tell_connections(cx);
+        if let Ok(said) = &got
+            && let Some(at) = self.config.path().map(desk::statuses_path)
+            && let Err(e) = desk::write_statuses(&at, said)
+        {
+            log::warn!("which projects are paused is not kept: {}", e.message);
+        }
+        let now = got.unwrap_or_default();
+        if now == self.statuses {
+            return;
+        }
+        self.statuses = now;
+        for d in 0..self.desks.len() {
+            self.settle(d, cx);
+        }
+        self.follow(cx);
+    }
+
+    /// Decides whether desk `d` is shown, and reads it once it is. His choice
+    /// in Settings stands over the register's: a paused or retired project's
+    /// desk is off unless he turned it on, or reads an ask of it now.
     fn settle(&mut self, d: usize, cx: &mut Context<Self>) {
-        let desk = &self.desks[d];
-        let status = match (&self.statuses, desk.place.repo.as_str()) {
-            (_, "") => None,
-            (None, _) => return,
-            (Some(known), repo) => (known.iter())
-                .find(|(path, _)| path.trim_end_matches('/') == repo.trim_end_matches('/'))
-                .map(|(_, status)| status.clone()),
-        };
-        let chosen = self.config.shown.get(&desk.place.url).copied();
-        let shown = chosen.unwrap_or(status.is_none());
-        let was = desk.shown;
+        let is_in_front = self.current.as_ref().is_some_and(|key| key.0 == d);
         let desk = &mut self.desks[d];
-        desk.status = status;
+        let status = self.statuses.get(desk::folder(&desk.place.repo)).cloned();
+        let chosen = self.config.shown.get(&desk.place.url).copied();
+        let was = desk.shown;
+        let shown = chosen.unwrap_or(status.is_none() || (was && is_in_front));
+        let was_paused = std::mem::replace(&mut desk.status, status).is_some();
         desk.shown = shown;
         if !shown && self.only == Some(d) {
             self.only = None;
         }
-        if shown && (!was || matches!(desk.reach, Reach::Loading)) {
+        if shown && !was {
+            // No longer paused: its asks come in behind the one he reads.
+            self.chosen |= was_paused && self.current.is_some();
             self.refresh(d, cx);
         }
         if was && !shown {

@@ -71,13 +71,7 @@ impl Render for DeskApp {
             // through.
             div().size_full().into_any_element()
         } else if self.on().next().is_none() {
-            // A desk waits for the word on its project before it shows.
-            let is_reading = !self.desks.is_empty() && !self.statuses_known();
-            let said = match is_reading {
-                true => pane::vacant(&t, READING_DESKS, None).into_any_element(),
-                false => no_desks(&t),
-            };
-            with_notices(self.notices(cx), said)
+            with_notices(self.notices(cx), no_desks(&t))
         } else if full {
             let stage = self.stage(None, window, cx);
             div()

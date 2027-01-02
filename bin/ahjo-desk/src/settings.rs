@@ -303,9 +303,6 @@ impl DeskApp {
                     t.dim,
                     match &desk.status {
                         Some(status) => format!("off · its project is {status}"),
-                        None if !desk.place.repo.is_empty() && !self.statuses_known() => {
-                            "reaching…".to_string()
-                        }
                         None => "off".to_string(),
                     },
                 ),

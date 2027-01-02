@@ -15,7 +15,7 @@ use ahjo_app_kit::link::http;
 pub use ahjo_app_kit::link::server::{OLDER, off, runtime};
 use ahjo_app_kit::link::server::{Product, is_away};
 use ahjo_app_kit::profile::{App, Profile};
-use ahjo_app_kit::settings_file::SettingsFile;
+use ahjo_app_kit::settings_file::{self, SettingsFile};
 use ahjo_desk_contract::StoredRef;
 pub use ahjo_desk_contract::Untold;
 use serde::{Deserialize, Serialize};
@@ -264,6 +264,39 @@ pub fn write_drafts(path: &std::path::Path, text: &str) -> Result<(), Error> {
 /// they are shown while their home cannot be reached.
 pub fn read_path(config: &std::path::Path) -> PathBuf {
     config.with_file_name("desk-read")
+}
+
+/// The projects paused or retired in the register, by their [`folder`], each
+/// with that word.
+pub type Statuses = BTreeMap<String, String>;
+
+/// A project's folder as [`Statuses`] has it.
+pub fn folder(path: &str) -> &str {
+    path.trim_end_matches('/')
+}
+
+/// What the node last said of them, beside `desk.json` at `config`: the desks
+/// to leave off before it answers.
+pub fn statuses_path(config: &std::path::Path) -> PathBuf {
+    config.with_file_name("desk-statuses.json")
+}
+
+/// The statuses kept at `path`; none when there are none to read, as the node
+/// says them again.
+pub fn read_statuses(path: &std::path::Path) -> Statuses {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Statuses::new();
+    };
+    serde_json::from_str(&text).unwrap_or_else(|e| {
+        log::warn!("{} does not read: {e}", path.display());
+        Statuses::new()
+    })
+}
+
+/// Keeps `statuses` at `path`, whole.
+pub fn write_statuses(path: &std::path::Path, statuses: &Statuses) -> Result<(), Error> {
+    let fail = |e| file_error("file_unwritable", path, e);
+    settings_file::write(path, &json(statuses)).map_err(fail)
 }
 
 /// The whole app's size once zoomed here (`zoom::app`), beside `desk.json`
@@ -657,9 +690,8 @@ pub async fn live(node: String) -> Result<Live, Error> {
     })
 }
 
-/// Each project on the node at `node` that is paused or retired in the
-/// register, by its folder, with that word.
-pub async fn statuses(node: String) -> Result<Vec<(String, String)>, Error> {
+/// The projects paused or retired on the node at `node`.
+pub async fn statuses(node: String) -> Result<Statuses, Error> {
     let listed = call(
         &node,
         "project_list",
@@ -673,7 +705,7 @@ pub async fn statuses(node: String) -> Result<Vec<(String, String)>, Error> {
         .flatten()
         .filter_map(|p| {
             let status = p["status"].as_str()?;
-            Some((p["path"].as_str()?.to_owned(), status.to_owned()))
+            Some((folder(p["path"].as_str()?).to_owned(), status.to_owned()))
         })
         .collect())
 }

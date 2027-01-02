@@ -681,6 +681,10 @@ pub struct NodeState {
     /// list names them only when asked for the retired too, as the
     /// node's does for a retired one.
     pub statuses: Vec<(String, String)>,
+    /// Who asks for the projects waits until this is let go.
+    pub holds_projects: bool,
+    /// It does not say which projects there are.
+    pub fails_projects: bool,
     /// The sessions started for an issue's work: name, and why it stays
     /// (empty for one that ends).
     pub work: Vec<(String, String)>,
@@ -751,6 +755,9 @@ fn read_body(stream: &std::net::TcpStream) -> Option<Vec<u8>> {
 
 /// A tool's result as the node's MCP gives it.
 fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
+    while params["name"] == "project_list" && state.lock().unwrap().holds_projects {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let mut s = state.lock().unwrap();
     let args = &params["arguments"];
     let done = |value: Value| json!({"content": [{"type": "text", "text": value.to_string()}], "isError": false, "structuredContent": value});
@@ -769,6 +776,7 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             let sessions: Vec<Value> = s.live.iter().enumerate().map(listed).collect();
             done(json!({"node": "test", "sessions": sessions, "unlisted": []}))
         }
+        "project_list" if s.fails_projects => failed("failed", "no list today".into()),
         "project_list" => {
             let mut projects: Vec<Value> = vec![];
             for (path, status) in &s.statuses {
